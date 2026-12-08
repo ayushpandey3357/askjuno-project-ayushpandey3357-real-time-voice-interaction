@@ -1,0 +1,315 @@
+// ============================================================================
+// ASK JUNO — Prisma schema
+// ============================================================================
+//
+// Relational database for the student admission platform. Uses SQLite for the
+// runnable development environment (PostgreSQL is not available in this
+// sandbox). The schema is PostgreSQL-compatible: switching to production
+// PostgreSQL is a one-line `provider` change + DATABASE_URL (see README).
+//
+// Tables:
+//   users              — student accounts
+//   student_profiles   — academic + personal profile (1:1 with user)
+//   admission_preferences — destination, budget, accommodation (1:1)
+//   academic_documents — uploaded scorecards / documents
+//   saved_colleges     — colleges a student saved
+//   college_recommendations — generated recommendations (persisted)
+//   scholarships       — scholarship catalogue
+//   student_scholarships — scholarships a student is tracking
+//   admission_progress — journey progress (current step, completed steps)
+//   applications       — application tracker (status per college)
+//   auth_tokens        — email verification / password-reset tokens
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Users / accounts
+// ---------------------------------------------------------------------------
+model User {
+  id            String   @id @default(cuid())
+  fullName      String
+  email         String   @unique
+  passwordHash  String
+  role          String   @default("student")
+  profileImage  String?
+  isVerified    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  profile          StudentProfile?
+  preferences      AdmissionPreferences?
+  documents        AcademicDocument[]
+  savedColleges    SavedCollege[]
+  recommendations  CollegeRecommendation[]
+  studentScholarships StudentScholarship[]
+  progress         AdmissionProgress?
+  applications     Application[]
+  authTokens       AuthToken[]
+  accountState     AccountState?
+
+  @@index([email])
+}
+
+// Complete conversational profile and history not represented by the
+// normalized dashboard tables. The JSON snapshot is always scoped to its user.
+model AccountState {
+  user_id        String   @id
+  stateJson      String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+}
+
+// ---------------------------------------------------------------------------
+// Student profile (personal + academic)
+// ---------------------------------------------------------------------------
+model StudentProfile {
+  id                  String   @id @default(cuid())
+  user_id             String   @unique
+  phone               String?
+  highestQualification String?
+  examinationName     String?
+  marks               Float?
+  percentage          Float?
+  cgpa                Float?
+  passingYear         String?
+  entranceExam        String?
+  entranceScore       Float?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Admission preferences
+// ---------------------------------------------------------------------------
+model AdmissionPreferences {
+  id                    String   @id @default(cuid())
+  user_id               String   @unique
+  destination           String?
+  preferredCountry      String?
+  preferredState        String?
+  preferredCity         String?
+  programmeLevel        String?
+  preferredCourse       String?
+  annualTuitionBudget   Float?
+  totalBudget           Float?
+  accommodationType     String?
+  accommodationBudget   Float?
+  services              String? // comma-separated additional services
+  needsScholarship      Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Academic documents (scorecard uploads)
+// ---------------------------------------------------------------------------
+model AcademicDocument {
+  id           String   @id @default(cuid())
+  user_id      String
+  documentName String
+  documentType String
+  storagePath  String
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Saved colleges
+// ---------------------------------------------------------------------------
+model SavedCollege {
+  id           String   @id @default(cuid())
+  user_id      String
+  collegeId    String
+  collegeName  String
+  location     String
+  savedAt      DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, collegeId])
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// College recommendations (persisted after generation)
+// ---------------------------------------------------------------------------
+model CollegeRecommendation {
+  id                  String   @id @default(cuid())
+  user_id             String
+  collegeId           String
+  collegeName         String
+  location            String
+  recommendationScore Float
+  recommendationCategory String
+  reasons             String? // JSON-ish comma list
+  createdAt           DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Scholarship catalogue
+// ---------------------------------------------------------------------------
+model Scholarship {
+  id             String   @id @default(cuid())
+  name           String   @unique
+  eligibility    String
+  amount         String
+  deadline       String
+  applicationUrl String
+  source         String?
+  forAbroad      Boolean  @default(false)
+  verified       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  students StudentScholarship[]
+
+  @@index([forAbroad])
+}
+
+// ---------------------------------------------------------------------------
+// Student <-> scholarship tracking
+// ---------------------------------------------------------------------------
+model StudentScholarship {
+  id               String   @id @default(cuid())
+  user_id          String
+  scholarship_id   String
+  applicationStatus String  @default("Interested")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user       User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  scholarship Scholarship @relation(fields: [scholarship_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, scholarship_id])
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Journey progress
+// ---------------------------------------------------------------------------
+model AdmissionProgress {
+  id             String   @id @default(cuid())
+  user_id        String   @unique
+  currentStep    String   @default("destination")
+  completedSteps String   @default("") // comma-separated step keys
+  journeyStatus  String   @default("in_progress")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+// ---------------------------------------------------------------------------
+// Application tracker
+// ---------------------------------------------------------------------------
+model Application {
+  id           String   @id @default(cuid())
+  user_id      String
+  collegeId    String
+  collegeName  String
+  location     String
+  status       String   @default("Interested")
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, collegeId])
+  @@index([user_id])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Legacy server-side guest session (current browser flow stores guest data locally)
+// ---------------------------------------------------------------------------
+// Retained for compatibility with the legacy /api/guest endpoints. The current
+// guest-first UI migrates a browser snapshot into AccountState on registration.
+// Server-side sessions expire after 7 days.
+model GuestSession {
+  id             String   @id
+  // Personal details collected late in the journey
+  fullName       String?
+  email          String?
+  phone          String?
+  // Academic
+  programmeLevel String?
+  preferredCourse String?
+  examinationName String?
+  marks          Float?
+  passingYear    String?
+  entranceExam   String?
+  entranceScore  Float?
+  // Admission preferences
+  destination    String?
+  preferredCountry String?
+  preferredState   String?
+  preferredCity    String?
+  annualTuitionBudget Float?
+  totalBudget     Float?
+  accommodationType  String?
+  accommodationBudget Float?
+  services       String? // comma-separated
+  needsScholarship Boolean @default(false)
+  // Progress
+  currentStep    String   @default("destination")
+  completedSteps String   @default("")
+  // Saved / compared college IDs (comma-separated)
+  savedCollegeIds     String @default("")
+  comparedCollegeIds  String @default("")
+  // Tracked scholarship IDs (comma-separated)
+  scholarshipIds      String @default("")
+  // Recommendation college IDs (comma-separated, in display order)
+  recommendationIds   String @default("")
+  // Expiration policy
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([email])
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Auth tokens (email verification, password reset)
+// ---------------------------------------------------------------------------
+model AuthToken {
+  id        String   @id @default(cuid())
+  user_id   String
+  token     String   @unique
+  purpose   String   // "verify_email" | "reset_password"
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([purpose])
+}

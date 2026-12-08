@@ -1,0 +1,1254 @@
+// ============================================================================
+// ASK JUNO — backend API server
+// ============================================================================
+//
+// Express API serving authentication, student profile, persistent journey,
+// colleges, scholarships, applications, documents and reports. All data is
+// persisted via Prisma (SQLite dev / PostgreSQL prod). Credentials and secrets
+// live only here on the backend (env vars), never in the frontend bundle.
+// ============================================================================
+import 'dotenv/config';
+import express from 'express';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { prisma } from './db.js';
+import { hashPassword, verifyPassword, signToken, requireAuth, isValidEmail } from './auth.js';
+import { recommend, getCollegeById, COLLEGES } from './catalog.js';
+import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal.js';
+import { deliverReportEmail, buildReportCSV } from './mailer.js';
+import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UPLOAD_DIR = path.join(__dirname, 'uploads');
+if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const PORT = Number(process.env.PORT) || 3001;
+const EMAIL_MODE = (process.env.EMAIL_MODE || 'mock').toLowerCase();
+
+const app = express();
+app.use(express.json({ limit: '5mb' }));
+
+// Wrap async handlers so rejections reach the error middleware reliably.
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function nullableText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function nullableNumber(value) {
+  if (value === '' || value == null) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function syncAccountSnapshot(tx, userId, state) {
+  const p = state.profile;
+  const profileData = {};
+  const profileFields = [
+    ['phone', 'phone', 'text'],
+    ['highestQualification', 'academicQualification', 'text'],
+    ['examinationName', 'examName', 'text'],
+    ['marks', 'marks', 'number'],
+    ['percentage', 'marks', 'number'],
+    ['passingYear', 'passingYear', 'text'],
+    ['entranceExam', 'examName', 'text'],
+    ['entranceScore', 'entranceScore', 'number'],
+  ];
+  for (const [field, source, kind] of profileFields) {
+    if (!Object.hasOwn(p, source)) continue;
+    const value = p[source];
+    profileData[field] = kind === 'text'
+      ? nullableText(value)
+      : nullableNumber(value);
+  }
+  await tx.studentProfile.upsert({
+    where: { user_id: userId },
+    update: profileData,
+    create: { user_id: userId, ...profileData },
+  });
+
+  const preferenceMap = {
+    destination: p.destination,
+    preferredCountry: p.destination === 'Abroad' ? p.location : undefined,
+    preferredCity: p.destination === 'India' ? p.location : undefined,
+    programmeLevel: p.level,
+    preferredCourse: p.course,
+    annualTuitionBudget: nullableNumber(p.budget),
+    totalBudget: nullableNumber(p.totalBudget),
+    accommodationType: p.accommodation,
+    accommodationBudget: nullableNumber(p.hostelBudget),
+    services: Array.isArray(p.services) ? p.services.join(',') : undefined,
+    needsScholarship: p.needsScholarship,
+  };
+  const preferences = {};
+  for (const [field, value] of Object.entries(preferenceMap)) {
+    if (value !== undefined) {
+      preferences[field] = ['annualTuitionBudget', 'totalBudget', 'accommodationBudget'].includes(field)
+        ? value
+        : field === 'needsScholarship' ? Boolean(value) : nullableText(value);
+    }
+  }
+  await tx.admissionPreferences.upsert({
+    where: { user_id: userId },
+    update: preferences,
+    create: { user_id: userId, ...preferences },
+  });
+
+  const savedIds = [...new Set(state.savedCollegeIds)].filter((id) => getCollegeById(id));
+  await tx.savedCollege.deleteMany({
+    where: savedIds.length
+      ? { user_id: userId, collegeId: { notIn: savedIds } }
+      : { user_id: userId },
+  });
+  for (const collegeId of savedIds) {
+    const college = getCollegeById(collegeId);
+    await tx.savedCollege.upsert({
+      where: { user_id_collegeId: { user_id: userId, collegeId } },
+      update: {},
+      create: {
+        user_id: userId,
+        collegeId,
+        collegeName: college.name,
+        location: `${college.city}, ${college.country}`,
+      },
+    });
+  }
+}
+
+async function loadAccountState(userId) {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) return null;
+  const stored = await prisma.accountState.findUnique({ where: { user_id: userId } });
+  let state;
+  try {
+    state = stored
+      ? normalizeAccountState(JSON.parse(stored.stateJson), user.role)
+      : defaultAccountState(user.role);
+  } catch {
+    throw new Error('Saved account data could not be read. Contact support before changing it.');
+  }
+
+  const [profile, preferences, saved, recommendations, documents] = await Promise.all([
+    prisma.studentProfile.findUnique({ where: { user_id: userId } }),
+    prisma.admissionPreferences.findUnique({ where: { user_id: userId } }),
+    prisma.savedCollege.findMany({ where: { user_id: userId }, orderBy: { savedAt: 'asc' } }),
+    prisma.collegeRecommendation.findMany({ where: { user_id: userId }, orderBy: { createdAt: 'asc' } }),
+    prisma.academicDocument.findMany({ where: { user_id: userId }, orderBy: { createdAt: 'asc' } }),
+  ]);
+  const mergedDocuments = new Map(
+    state.documentMetadata.map((document) => [`${document.name}:${document.type}`, document]),
+  );
+  for (const document of documents) {
+    const metadata = {
+      name: document.documentName,
+      type: document.documentType,
+      createdAt: document.createdAt.toISOString(),
+    };
+    mergedDocuments.set(`${metadata.name}:${metadata.type}`, metadata);
+  }
+  const normalized = normalizeAccountState({
+    ...state,
+    profile: {
+      ...state.profile,
+      ...(user.role === 'parent'
+        ? { parentName: user.fullName }
+        : { studentName: state.profile.studentName || user.fullName }),
+      phone: profile?.phone || '',
+      academicQualification: profile?.highestQualification || '',
+      examName: profile?.examinationName || '',
+      marks: profile?.marks ?? '',
+      passingYear: profile?.passingYear || '',
+      entranceScore: profile?.entranceScore ?? '',
+      destination: preferences?.destination || '',
+      location: preferences?.preferredCity || preferences?.preferredState || preferences?.preferredCountry || '',
+      level: preferences?.programmeLevel || '',
+      course: preferences?.preferredCourse || '',
+      budget: preferences?.annualTuitionBudget ?? '',
+      totalBudget: preferences?.totalBudget ?? '',
+      hostelBudget: preferences?.accommodationBudget ?? '',
+      accommodation: preferences?.accommodationType || '',
+      services: preferences?.services ? preferences.services.split(',').filter(Boolean) : [],
+      needsScholarship: preferences?.needsScholarship ?? false,
+    },
+    savedCollegeIds: saved.map((item) => item.collegeId),
+    recommendationIds: [...new Set([
+      ...state.recommendationIds,
+      ...recommendations.map((item) => item.collegeId),
+    ])],
+    documentMetadata: [...mergedDocuments.values()],
+  }, user.role);
+  await prisma.accountState.upsert({
+    where: { user_id: userId },
+    update: { stateJson: JSON.stringify(normalized) },
+    create: { user_id: userId, stateJson: JSON.stringify(normalized) },
+  });
+  return normalized;
+}
+
+// ---------------------------------------------------------------------------
+// File upload config (documents / scorecards)
+// ---------------------------------------------------------------------------
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+  filename: (_req, file, cb) => {
+    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${safe}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = [
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/jpg',
+    ].includes(file.mimetype);
+    cb(ok ? null : new Error('Only PDF, PNG or JPEG files are allowed.'), ok);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Health
+// ---------------------------------------------------------------------------
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    mode: EMAIL_MODE,
+    time: new Date().toISOString(),
+    portal: portalEnabled() ? 'configured' : 'disabled',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AUTH
+// ---------------------------------------------------------------------------
+app.post('/api/auth/register', wrap(async (req, res) => {
+  const { fullName, email, password, role, accountState } = req.body || {};
+  if (!fullName || !fullName.trim()) return res.status(400).json({ success: false, error: 'Full name is required.' });
+  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+  if (!password || password.length < 6) return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+  if (role != null && !['student', 'parent'].includes(role)) return res.status(400).json({ success: false, error: 'Choose a student or parent account perspective.' });
+
+  const existing = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (existing) return res.status(409).json({ success: false, error: 'An account with this email already exists.' });
+
+  const state = normalizeAccountState(accountState, role || 'student');
+  if (role) state.role = role;
+  const passwordHash = await hashPassword(password);
+  const user = await prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        passwordHash,
+        role: state.role,
+        profile: { create: {} },
+        preferences: { create: {} },
+        progress: { create: { currentStep: 'destination', completedSteps: '', journeyStatus: 'in_progress' } },
+        accountState: { create: { stateJson: JSON.stringify(state) } },
+      },
+    });
+    await syncAccountSnapshot(tx, created.id, state);
+    return created;
+  });
+
+  // Verification token + email.
+  const token = randomBytes(32).toString('hex');
+  await prisma.authToken.create({
+    data: { user_id: user.id, token, purpose: 'verify_email', expiresAt: new Date(Date.now() + 7 * 86400000) },
+  });
+  await sendVerificationEmail(user, token);
+
+  const jwt = signToken(user);
+  res.status(201).json({
+    success: true,
+    token: jwt,
+    user: publicUser(user),
+    accountState: state,
+    // In mock mode, surface the verification token so the flow is testable
+    // without real email. Not included in real (resend/smtp) mode.
+    verificationToken: EMAIL_MODE === 'mock' ? token : undefined,
+  });
+}));
+
+app.post('/api/auth/login', wrap(async (req, res) => {
+  const { email, password } = req.body || {};
+  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+  const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (!user || !(await verifyPassword(password || '', user.passwordHash))) {
+    return res.status(401).json({ success: false, error: 'Invalid email or password.' });
+  }
+  const jwt = signToken(user);
+  const accountState = await loadAccountState(user.id);
+  res.json({ success: true, token: jwt, user: publicUser(user), accountState });
+}));
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.json({ success: true });
+});
+
+app.get('/api/auth/me', requireAuth, wrap(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    include: { profile: true, preferences: true, progress: true },
+  });
+  if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+  const accountState = await loadAccountState(user.id);
+  res.json({ success: true, user: publicUser(user), profile: user.profile, preferences: user.preferences, progress: user.progress, accountState });
+}));
+
+app.get('/api/account/state', requireAuth, wrap(async (req, res) => {
+  const state = await loadAccountState(req.user.id);
+  if (!state) return res.status(404).json({ success: false, error: 'User not found.' });
+  res.json({ success: true, state });
+}));
+
+app.put('/api/account/state', requireAuth, wrap(async (req, res) => {
+  const state = normalizeAccountState(req.body?.state);
+  const encoded = JSON.stringify(state);
+  if (Buffer.byteLength(encoded, 'utf8') > 4_000_000) {
+    return res.status(413).json({ success: false, error: 'Saved account data is too large. Remove older conversation or reports and try again.' });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: req.user.id }, data: { role: state.role } });
+    await tx.accountState.upsert({
+      where: { user_id: req.user.id },
+      update: { stateJson: encoded },
+      create: { user_id: req.user.id, stateJson: encoded },
+    });
+    await syncAccountSnapshot(tx, req.user.id, state);
+  });
+  res.json({ success: true, state });
+}));
+
+app.post('/api/account/state/merge', requireAuth, wrap(async (req, res) => {
+  const current = await loadAccountState(req.user.id);
+  if (!current) return res.status(404).json({ success: false, error: 'User not found.' });
+  const merged = mergeAccountState(current, req.body?.state);
+  const encoded = JSON.stringify(merged);
+  if (Buffer.byteLength(encoded, 'utf8') > 4_000_000) {
+    return res.status(413).json({ success: false, error: 'Merged account data is too large. Remove older conversation or reports and try again.' });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.accountState.upsert({
+      where: { user_id: req.user.id },
+      update: { stateJson: encoded },
+      create: { user_id: req.user.id, stateJson: encoded },
+    });
+    await syncAccountSnapshot(tx, req.user.id, merged);
+  });
+  res.json({ success: true, state: merged });
+}));
+
+app.put('/api/account/compared-colleges', requireAuth, wrap(async (req, res) => {
+  const current = await loadAccountState(req.user.id);
+  if (!current) return res.status(404).json({ success: false, error: 'User not found.' });
+  const comparedCollegeIds = normalizeAccountState({
+    comparedCollegeIds: req.body?.ids,
+  }).comparedCollegeIds;
+  const state = normalizeAccountState({ ...current, comparedCollegeIds }, current.role);
+  await prisma.accountState.update({
+    where: { user_id: req.user.id },
+    data: { stateJson: JSON.stringify(state) },
+  });
+  res.json({ success: true, state });
+}));
+
+app.post('/api/auth/verify-email', wrap(async (req, res) => {
+  const { token } = req.body || {};
+  if (!token) return res.status(400).json({ success: false, error: 'Verification token is required.' });
+  const record = await prisma.authToken.findUnique({ where: { token } });
+  if (!record || record.purpose !== 'verify_email' || record.used || record.expiresAt < new Date()) {
+    return res.status(400).json({ success: false, error: 'Invalid or expired verification token.' });
+  }
+  await prisma.$transaction([
+    prisma.authToken.update({ where: { id: record.id }, data: { used: true } }),
+    prisma.user.update({ where: { id: record.user_id }, data: { isVerified: true } }),
+  ]);
+  res.json({ success: true, message: 'Email verified successfully.' });
+}));
+
+app.post('/api/auth/forgot-password', wrap(async (req, res) => {
+  const { email } = req.body || {};
+  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+  const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  // Always respond OK to avoid leaking which emails exist.
+  if (user) {
+    const token = randomBytes(32).toString('hex');
+    await prisma.authToken.create({
+      data: { user_id: user.id, token, purpose: 'reset_password', expiresAt: new Date(Date.now() + 60 * 60000) },
+    });
+    await sendResetEmail(user, token);
+    return res.json({
+      success: true,
+      message: 'If an account exists for that email, a reset link has been sent.',
+      resetToken: EMAIL_MODE === 'mock' ? token : undefined,
+    });
+  }
+  res.json({ success: true, message: 'If an account exists for that email, a reset link has been sent.' });
+}));
+
+app.post('/api/auth/reset-password', wrap(async (req, res) => {
+  const { token, newPassword } = req.body || {};
+  if (!token) return res.status(400).json({ success: false, error: 'Reset token is required.' });
+  if (!newPassword || newPassword.length < 6) return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+  const record = await prisma.authToken.findUnique({ where: { token } });
+  if (!record || record.purpose !== 'reset_password' || record.used || record.expiresAt < new Date()) {
+    return res.status(400).json({ success: false, error: 'Invalid or expired reset token.' });
+  }
+  const passwordHash = await hashPassword(newPassword);
+  await prisma.$transaction([
+    prisma.authToken.update({ where: { id: record.id }, data: { used: true } }),
+    prisma.user.update({ where: { id: record.user_id }, data: { passwordHash } }),
+  ]);
+  res.json({ success: true, message: 'Password reset successfully. Please log in.' });
+}));
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    profileImage: user.profileImage,
+    isVerified: user.isVerified,
+    createdAt: user.createdAt,
+    role: user.role === 'parent' ? 'parent' : 'student',
+  };
+}
+
+// Lightweight email senders for auth tokens (mock writes to outbox; real modes
+// would send via the configured provider). Kept simple — full report emails go
+// through mailer.deliverReportEmail.
+async function sendVerificationEmail(user, token) {
+  const url = `${getBaseUrl(req0())}/verify-email?token=${token}`;
+  if (EMAIL_MODE === 'mock') {
+    console.log(`[mock] Verification link for ${user.email}: ${url}`);
+  } else {
+    // Real providers would send here. For now, log.
+    console.log(`[auth] Verification link for ${user.email}: ${url}`);
+  }
+}
+async function sendResetEmail(user, token) {
+  const url = `${getBaseUrl(req0())}/reset-password?token=${token}`;
+  if (EMAIL_MODE === 'mock') {
+    console.log(`[mock] Reset link for ${user.email}: ${url}`);
+  } else {
+    console.log(`[auth] Reset link for ${user.email}: ${url}`);
+  }
+}
+// Base URL helper (best-effort for building links).
+function getBaseUrl(_req) {
+  return `http://localhost:${PORT}`;
+}
+function req0() { return null; }
+
+// ---------------------------------------------------------------------------
+// PROFILE
+// ---------------------------------------------------------------------------
+app.get('/api/profile', requireAuth, wrap(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    include: { profile: true, preferences: true, progress: true },
+  });
+  if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+  res.json({ success: true, profile: user.profile, preferences: user.preferences, progress: user.progress });
+}));
+
+app.put('/api/profile', requireAuth, wrap(async (req, res) => {
+  const { phone, highestQualification, examinationName, marks, percentage, cgpa, passingYear, entranceExam, entranceScore, profileImage } = req.body || {};
+  const profile = await prisma.studentProfile.upsert({
+    where: { user_id: req.user.id },
+    update: {
+      phone: phone ?? null,
+      highestQualification: highestQualification ?? null,
+      examinationName: examinationName ?? null,
+      marks: marks != null ? Number(marks) : null,
+      percentage: percentage != null ? Number(percentage) : null,
+      cgpa: cgpa != null ? Number(cgpa) : null,
+      passingYear: passingYear ?? null,
+      entranceExam: entranceExam ?? null,
+      entranceScore: entranceScore != null ? Number(entranceScore) : null,
+    },
+    create: { user_id: req.user.id },
+  });
+  if (profileImage !== undefined) {
+    await prisma.user.update({ where: { id: req.user.id }, data: { profileImage } });
+  }
+  res.json({ success: true, profile });
+}));
+
+app.put('/api/preferences', requireAuth, wrap(async (req, res) => {
+  const b = req.body || {};
+  const preferences = await prisma.admissionPreferences.upsert({
+    where: { user_id: req.user.id },
+    update: {
+      destination: b.destination ?? null,
+      preferredCountry: b.preferredCountry ?? null,
+      preferredState: b.preferredState ?? null,
+      preferredCity: b.preferredCity ?? null,
+      programmeLevel: b.programmeLevel ?? null,
+      preferredCourse: b.preferredCourse ?? null,
+      annualTuitionBudget: b.annualTuitionBudget != null ? Number(b.annualTuitionBudget) : null,
+      totalBudget: b.totalBudget != null ? Number(b.totalBudget) : null,
+      accommodationType: b.accommodationType ?? null,
+      accommodationBudget: b.accommodationBudget != null ? Number(b.accommodationBudget) : null,
+      services: b.services != null ? (Array.isArray(b.services) ? b.services.join(',') : b.services) : null,
+      needsScholarship: b.needsScholarship ?? false,
+    },
+    create: { user_id: req.user.id },
+  });
+  res.json({ success: true, preferences });
+}));
+
+// ---------------------------------------------------------------------------
+// JOURNEY (persistent progress)
+// ---------------------------------------------------------------------------
+const JOURNEY_STEPS = [
+  'destination', 'location', 'programme', 'course', 'scorecard',
+  'budget', 'accommodation', 'services', 'colleges', 'comparison',
+  'scholarships', 'guidance',
+];
+
+app.get('/api/journey', requireAuth, wrap(async (req, res) => {
+  const progress = await prisma.admissionProgress.findUnique({ where: { user_id: req.user.id } });
+  const preferences = await prisma.admissionPreferences.findUnique({ where: { user_id: req.user.id } });
+  const profile = await prisma.studentProfile.findUnique({ where: { user_id: req.user.id } });
+  res.json({
+    success: true,
+    progress: progress || { currentStep: 'destination', completedSteps: '', journeyStatus: 'in_progress' },
+    preferences: preferences,
+    profile: profile,
+    steps: JOURNEY_STEPS,
+  });
+}));
+
+app.post('/api/journey/save', requireAuth, wrap(async (req, res) => {
+  const { currentStep, completedSteps, journeyStatus } = req.body || {};
+  // Merge completed steps (dedupe, keep order).
+  const existing = await prisma.admissionProgress.findUnique({ where: { user_id: req.user.id } });
+  const prevCompleted = existing?.completedSteps ? existing.completedSteps.split(',').filter(Boolean) : [];
+  const incoming = (completedSteps || '').split(',').filter(Boolean);
+  const merged = [...new Set([...prevCompleted, ...incoming])];
+  const progress = await prisma.admissionProgress.upsert({
+    where: { user_id: req.user.id },
+    update: {
+      currentStep: currentStep || existing?.currentStep || 'destination',
+      completedSteps: merged.join(','),
+      journeyStatus: journeyStatus || existing?.journeyStatus || 'in_progress',
+    },
+    create: {
+      user_id: req.user.id,
+      currentStep: currentStep || 'destination',
+      completedSteps: merged.join(','),
+      journeyStatus: journeyStatus || 'in_progress',
+    },
+  });
+  res.json({ success: true, progress });
+}));
+
+// ---------------------------------------------------------------------------
+// COLLEGES
+// ---------------------------------------------------------------------------
+function buildProfileFromPreferences(prefs, profile) {
+  return {
+    destination: prefs?.destination || '',
+    location: prefs?.preferredCity || prefs?.preferredState || prefs?.preferredCountry || '',
+    level: prefs?.programmeLevel || '',
+    course: prefs?.preferredCourse || '',
+    budget: prefs?.annualTuitionBudget || 0,
+    marks: profile?.marks != null ? profile.marks : 0,
+    accommodation: prefs?.accommodationType || '',
+  };
+}
+
+app.get('/api/colleges/catalog', wrap(async (_req, res) => {
+  res.json({ success: true, colleges: COLLEGES });
+}));
+
+// MuCommissionSearchPortal proxy. Public like the catalogue: guests explore
+// before signup. Portal credentials never leave the server.
+app.get('/api/portal/colleges', wrap(async (req, res) => {
+  const clean = (value, max) =>
+    typeof value === 'string' ? value.trim().slice(0, max) : '';
+  const destination = clean(req.query.destination, 20);
+  const profile = {
+    destination: ['India', 'Abroad', 'Both'].includes(destination) ? destination : '',
+    location: clean(req.query.location, 200),
+    level: clean(req.query.level, 30),
+    course: clean(req.query.course, 80),
+  };
+
+  if (!portalEnabled()) {
+    return res.json({ success: true, enabled: false, items: [] });
+  }
+
+  try {
+    const items = await fetchPortalColleges(profile);
+    res.json({ success: true, enabled: true, items });
+  } catch (error) {
+    // The app must keep working when the portal is down: report no data and
+    // let the client fall back to its offline catalogue.
+    console.warn('[portal] unavailable:', error.message);
+    res.json({ success: true, enabled: true, available: false, items: [] });
+  }
+}));
+
+app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
+  const [prefs, profile, existing] = await Promise.all([
+    prisma.admissionPreferences.findUnique({ where: { user_id: req.user.id } }),
+    prisma.studentProfile.findUnique({ where: { user_id: req.user.id } }),
+    prisma.collegeRecommendation.findMany({ where: { user_id: req.user.id }, orderBy: { createdAt: 'desc' } }),
+  ]);
+  const prof = buildProfileFromPreferences(prefs, profile);
+  const portalColleges = await fetchPortalColleges(prof).catch((error) => {
+    console.warn('[portal] recommendations fallback:', error.message);
+    return [];
+  });
+  const recs = recommend(portalColleges.length ? portalColleges : COLLEGES, prof);
+
+  // Persist the newly generated recommendations (replace previous set for this user).
+  if (recs.length > 0) {
+    await prisma.collegeRecommendation.deleteMany({ where: { user_id: req.user.id } });
+    await prisma.collegeRecommendation.createMany({
+      data: recs.slice(0, 12).map((r) => ({
+        user_id: req.user.id,
+        collegeId: r.college.id,
+        collegeName: r.college.name,
+        location: `${r.college.city}, ${r.college.country}`,
+        recommendationScore: r.score,
+        recommendationCategory: r.risk,
+        reasons: r.reasons.join(' | '),
+      })),
+    });
+  }
+  res.json({
+    success: true,
+    recommendations: recs.slice(0, 12).map((r) => ({
+      ...r,
+      saved: existing.some((e) => e.collegeId === r.college.id),
+    })),
+    count: recs.length,
+  });
+}));
+
+app.get('/api/colleges/saved', requireAuth, wrap(async (req, res) => {
+  const saved = await prisma.savedCollege.findMany({ where: { user_id: req.user.id }, orderBy: { savedAt: 'desc' } });
+  const colleges = await Promise.all(
+    saved.map((s) => resolveCollegeById(s.collegeId))
+  );
+  res.json({
+    success: true,
+    saved: saved.map((s, i) => ({
+      ...s,
+      college: colleges[i] || { id: s.collegeId, name: s.collegeName, city: '', country: '', courses: [], annualFees: 0, currency: 'INR' },
+    })),
+  });
+}));
+
+app.post('/api/colleges/save', requireAuth, wrap(async (req, res) => {
+  const { collegeId } = req.body || {};
+  const college = await resolveCollegeById(collegeId);
+  if (!college) return res.status(404).json({ success: false, error: 'College not found.' });
+  const saved = await prisma.savedCollege.upsert({
+    where: { user_id_collegeId: { user_id: req.user.id, collegeId } },
+    update: {},
+    create: { user_id: req.user.id, collegeId, collegeName: college.name, location: `${college.city}, ${college.country}` },
+  });
+  res.json({ success: true, saved });
+}));
+
+app.delete('/api/colleges/save/:id', requireAuth, wrap(async (req, res) => {
+  await prisma.savedCollege.deleteMany({ where: { id: req.params.id, user_id: req.user.id } });
+  res.json({ success: true });
+}));
+
+app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
+  const ids = String(req.query.ids || '').split(',').filter(Boolean).slice(0, 3);
+  const resolved = await Promise.all(ids.map((id) => resolveCollegeById(id)));
+  res.json({ success: true, colleges: resolved.filter(Boolean) });
+}));
+
+// ---------------------------------------------------------------------------
+// SCHOLARSHIPS
+// ---------------------------------------------------------------------------
+app.get('/api/scholarships', wrap(async (req, res) => {
+  const { destination, q } = req.query;
+  const where = {};
+  if (destination === 'Abroad') where.forAbroad = true;
+  else if (destination === 'India') where.forAbroad = false;
+  const scholarships = await prisma.scholarship.findMany({ where });
+  let result = scholarships;
+  if (q) {
+    const ql = String(q).toLowerCase();
+    result = result.filter((s) => s.name.toLowerCase().includes(ql) || s.eligibility.toLowerCase().includes(ql));
+  }
+  res.json({ success: true, scholarships: result });
+}));
+
+app.get('/api/scholarships/tracked', requireAuth, wrap(async (req, res) => {
+  const tracked = await prisma.studentScholarship.findMany({
+    where: { user_id: req.user.id },
+    include: { scholarship: true },
+    orderBy: { updatedAt: 'desc' },
+  });
+  res.json({ success: true, tracked });
+}));
+
+app.post('/api/scholarships/track', requireAuth, wrap(async (req, res) => {
+  const { scholarshipId } = req.body || {};
+  const sch = await prisma.scholarship.findUnique({ where: { id: scholarshipId } });
+  if (!sch) return res.status(404).json({ success: false, error: 'Scholarship not found.' });
+  const tracked = await prisma.studentScholarship.upsert({
+    where: { user_id_scholarship_id: { user_id: req.user.id, scholarship_id: scholarshipId } },
+    update: {},
+    create: { user_id: req.user.id, scholarship_id: scholarshipId, applicationStatus: 'Interested' },
+  });
+  res.json({ success: true, tracked });
+}));
+
+app.put('/api/scholarships/:id/status', requireAuth, wrap(async (req, res) => {
+  const { applicationStatus } = req.body || {};
+  const valid = ['Interested', 'Applied', 'Under Review', 'Accepted', 'Rejected'];
+  if (!valid.includes(applicationStatus)) return res.status(400).json({ success: false, error: 'Invalid status.' });
+  const tracked = await prisma.studentScholarship.updateMany({
+    where: { id: req.params.id, user_id: req.user.id },
+    data: { applicationStatus },
+  });
+  if (tracked.count === 0) return res.status(404).json({ success: false, error: 'Not found.' });
+  res.json({ success: true });
+}));
+
+// ---------------------------------------------------------------------------
+// APPLICATIONS (tracker)
+// ---------------------------------------------------------------------------
+const APP_STATUSES = ['Interested', 'Shortlisted', 'Application Started', 'Applied', 'Under Review', 'Accepted', 'Rejected'];
+
+app.get('/api/applications', requireAuth, wrap(async (req, res) => {
+  const applications = await prisma.application.findMany({ where: { user_id: req.user.id }, orderBy: { updatedAt: 'desc' } });
+  res.json({ success: true, applications });
+}));
+
+app.post('/api/applications', requireAuth, wrap(async (req, res) => {
+  const { collegeId, status, notes } = req.body || {};
+  const college = getCollegeById(collegeId);
+  if (!college) return res.status(404).json({ success: false, error: 'College not found.' });
+  const app = await prisma.application.upsert({
+    where: { user_id_collegeId: { user_id: req.user.id, collegeId } },
+    update: { status: status || 'Interested', notes: notes ?? null },
+    create: {
+      user_id: req.user.id,
+      collegeId,
+      collegeName: college.name,
+      location: `${college.city}, ${college.country}`,
+      status: status || 'Interested',
+      notes: notes ?? null,
+    },
+  });
+  res.json({ success: true, application: app });
+}));
+
+app.put('/api/applications/:id', requireAuth, wrap(async (req, res) => {
+  const { status, notes } = req.body || {};
+  if (status && !APP_STATUSES.includes(status)) return res.status(400).json({ success: false, error: 'Invalid status.' });
+  const updated = await prisma.application.updateMany({
+    where: { id: req.params.id, user_id: req.user.id },
+    data: { status, notes },
+  });
+  if (updated.count === 0) return res.status(404).json({ success: false, error: 'Application not found.' });
+  res.json({ success: true });
+}));
+
+app.delete('/api/applications/:id', requireAuth, wrap(async (req, res) => {
+  await prisma.application.deleteMany({ where: { id: req.params.id, user_id: req.user.id } });
+  res.json({ success: true });
+}));
+
+// ---------------------------------------------------------------------------
+// DOCUMENTS
+// ---------------------------------------------------------------------------
+app.get('/api/documents', requireAuth, wrap(async (req, res) => {
+  const documents = await prisma.academicDocument.findMany({ where: { user_id: req.user.id }, orderBy: { createdAt: 'desc' } });
+  res.json({ success: true, documents });
+}));
+
+app.post('/api/documents/upload', requireAuth, upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: 'No file uploaded.' });
+  const doc = await prisma.academicDocument.create({
+    data: {
+      user_id: req.user.id,
+      documentName: req.file.originalname,
+      documentType: req.file.mimetype,
+      storagePath: req.file.path,
+    },
+  });
+  res.status(201).json({ success: true, document: doc });
+}));
+
+app.delete('/api/documents/:id', requireAuth, wrap(async (req, res) => {
+  const doc = await prisma.academicDocument.findFirst({ where: { id: req.params.id, user_id: req.user.id } });
+  if (!doc) return res.status(404).json({ success: false, error: 'Document not found.' });
+  // Best-effort file removal.
+  try { if (doc.storagePath && fs.existsSync(doc.storagePath)) fs.unlinkSync(doc.storagePath); } catch { /* ignore */ }
+  await prisma.academicDocument.delete({ where: { id: doc.id } });
+  res.json({ success: true });
+}));
+
+// ---------------------------------------------------------------------------
+// REPORTS (CSV + email)
+// ---------------------------------------------------------------------------
+// Backward-compatible /api/email endpoint — preserves the Phase 8 ChatCounsellor
+// email flow (accepts {profile, recommendations, scholarships} and delivers the
+// report email + CSV). New /api/reports/generate (auth-protected) is preferred.
+app.post('/api/email', wrap(async (req, res) => {
+  const { profile, recommendations, scholarships } = req.body || {};
+  if (!profile || !profile.studentName || !profile.studentEmail) {
+    return res.status(400).json({ success: false, error: 'Name and email are required.' });
+  }
+  if (!isValidEmail(profile.studentEmail)) {
+    return res.status(400).json({ success: false, error: 'Invalid email address.' });
+  }
+  try {
+    const result = await deliverReportEmail({
+      to: String(profile.studentEmail).trim().toLowerCase(),
+      profile,
+      recommendations: recommendations || [],
+      scholarships: scholarships || [],
+    });
+    res.json({ success: true, messageId: result.messageId, provider: result.provider, note: result.note });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message || 'Email delivery failed.' });
+  }
+}));
+
+app.post('/api/reports/generate', requireAuth, wrap(async (req, res) => {
+  const [user, prefs, profile, recRows, schRows] = await Promise.all([
+    prisma.user.findUnique({ where: { id: req.user.id } }),
+    prisma.admissionPreferences.findUnique({ where: { user_id: req.user.id } }),
+    prisma.studentProfile.findUnique({ where: { user_id: req.user.id } }),
+    prisma.collegeRecommendation.findMany({ where: { user_id: req.user.id } }),
+    prisma.studentScholarship.findMany({ where: { user_id: req.user.id }, include: { scholarship: true } }),
+  ]);
+  if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+
+  // Resolve full college objects for recommendations.
+  const recs = recRows.map((r) => {
+    const college = getCollegeById(r.collegeId);
+    return {
+      college: college || { id: r.collegeId, name: r.collegeName, city: '', state: '', country: '', courses: [], annualFees: 0, currency: 'INR', cutoff: {}, admission: '', hostel: '', placements: '', sourceUrl: '', source: '' },
+      score: r.recommendationScore,
+      risk: r.recommendationCategory,
+      reasons: r.reasons,
+    };
+  });
+  const scholarships = schRows.map((s) => s.scholarship);
+
+  const reportProfile = {
+    fullName: user.fullName,
+    studentEmail: user.email,
+    ...(prefs || {}),
+    ...(profile || {}),
+    services: prefs?.services ? String(prefs.services).split(',').filter(Boolean) : [],
+  };
+
+  const csv = buildReportCSV(reportProfile, recs, scholarships);
+
+  const { email } = req.body || {};
+  const to = isValidEmail(email) ? email.trim().toLowerCase() : user.email;
+  const result = await deliverReportEmail({ to, profile: reportProfile, recommendations: recs, scholarships });
+
+  res.json({
+    success: true,
+    messageId: result.messageId,
+    provider: result.provider,
+    note: result.note,
+    csv,
+    filename: `askjuno-admission-report-${String(to).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}.csv`,
+  });
+}));
+
+app.get('/api/reports/history', requireAuth, wrap(async (req, res) => {
+  // Reports are generated on demand; history is derived from outbox (mock) or
+  // could be persisted. Return recent mock outbox entries for this user.
+  let items = [];
+  const outbox = path.join(__dirname, 'outbox');
+  if (fs.existsSync(outbox)) {
+    const files = fs.readdirSync(outbox).filter((f) => f.endsWith('.meta.json'));
+    for (const f of files.slice(-10)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(outbox, f), 'utf8'));
+        if (meta.to && meta.profile) items.push({ filename: f.replace('.meta.json', '.csv'), to: meta.to, createdAt: f });
+      } catch { /* skip */ }
+    }
+  }
+  res.json({ success: true, reports: items });
+}));
+
+// ---------------------------------------------------------------------------
+// GUEST SESSION (guest-first onboarding — assessment before signup)
+// ---------------------------------------------------------------------------
+const GUEST_SESSION_DAYS = 7;
+
+function genSessionId() {
+  return `guest-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Create a new guest session.
+app.post('/api/guest/session', wrap(async (_req, res) => {
+  const id = genSessionId();
+  const expiresAt = new Date(Date.now() + GUEST_SESSION_DAYS * 86400000);
+  // Cleanup expired guest sessions opportunistically.
+  await prisma.guestSession.deleteMany({ where: { expiresAt: { lt: new Date() } } }).catch(() => {});
+  const session = await prisma.guestSession.create({
+    data: { id, expiresAt, currentStep: 'destination', completedSteps: '' },
+  });
+  res.status(201).json({ success: true, sessionId: session.id, expiresAt: session.expiresAt });
+}));
+
+// Retrieve a guest session (by id in query).
+app.get('/api/guest/session', wrap(async (req, res) => {
+  const id = req.query.id;
+  if (!id) return res.status(400).json({ success: false, error: 'Session id is required.' });
+  const session = await prisma.guestSession.findUnique({ where: { id } });
+  if (!session) return res.status(404).json({ success: false, error: 'Guest session not found or expired.' });
+  if (session.expiresAt < new Date()) {
+    await prisma.guestSession.delete({ where: { id } }).catch(() => {});
+    return res.status(410).json({ success: false, error: 'Guest session has expired. Please start again.' });
+  }
+  res.json({ success: true, session });
+}));
+
+// Update a guest session with assessment data (profile + saved/compared/scholarships).
+app.put('/api/guest/session', wrap(async (req, res) => {
+  const { sessionId, profile, savedCollegeIds, comparedCollegeIds, scholarshipIds, recommendationIds, progress } = req.body || {};
+  if (!sessionId) return res.status(400).json({ success: false, error: 'Session id is required.' });
+  const existing = await prisma.guestSession.findUnique({ where: { id: sessionId } });
+  if (!existing) return res.status(404).json({ success: false, error: 'Guest session not found or expired.' });
+  if (existing.expiresAt < new Date()) {
+    return res.status(410).json({ success: false, error: 'Guest session has expired. Please start again.' });
+  }
+  const p = profile || {};
+  const updated = await prisma.guestSession.update({
+    where: { id: sessionId },
+    data: {
+      fullName: p.studentName || p.fullName || null,
+      email: p.studentEmail || p.email || null,
+      phone: p.phone || null,
+      programmeLevel: p.level || null,
+      preferredCourse: p.course || null,
+      examinationName: p.examName || null,
+      marks: p.marks != null && p.marks !== '' ? Number(p.marks) : null,
+      passingYear: p.passingYear || null,
+      entranceExam: p.entranceExam || null,
+      entranceScore: p.entranceScore != null && p.entranceScore !== '' ? Number(p.entranceScore) : null,
+      destination: p.destination || null,
+      preferredCountry: p.preferredCountry || null,
+      preferredState: p.preferredState || null,
+      preferredCity: p.location || p.preferredCity || null,
+      annualTuitionBudget: p.budget != null && p.budget !== '' ? Number(p.budget) : null,
+      totalBudget: p.totalBudget != null && p.totalBudget !== '' ? Number(p.totalBudget) : null,
+      accommodationType: p.accommodation || null,
+      accommodationBudget: p.hostelBudget != null && p.hostelBudget !== '' ? Number(p.hostelBudget) : null,
+      services: p.services != null ? (Array.isArray(p.services) ? p.services.join(',') : p.services) : null,
+      needsScholarship: !!p.needsScholarship,
+      currentStep: progress?.currentStep || existing.currentStep,
+      completedSteps: progress?.completedSteps || existing.completedSteps,
+      savedCollegeIds: savedCollegeIds != null ? String(savedCollegeIds) : existing.savedCollegeIds,
+      comparedCollegeIds: comparedCollegeIds != null ? String(comparedCollegeIds) : existing.comparedCollegeIds,
+      scholarshipIds: scholarshipIds != null ? String(scholarshipIds) : existing.scholarshipIds,
+      recommendationIds: recommendationIds != null ? String(recommendationIds) : existing.recommendationIds,
+    },
+  });
+  res.json({ success: true, session: updated });
+}));
+
+// Migrate a guest session into a new user account (single transaction).
+app.post('/api/guest/signup', wrap(async (req, res) => {
+  const { sessionId, fullName, email, password } = req.body || {};
+  if (!sessionId) return res.status(400).json({ success: false, error: 'Session id is required.' });
+  if (!fullName || !fullName.trim()) return res.status(400).json({ success: false, error: 'Full name is required.' });
+  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+  if (!password || password.length < 6) return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+
+  const guest = await prisma.guestSession.findUnique({ where: { id: sessionId } });
+  if (!guest) return res.status(404).json({ success: false, error: 'Guest session not found or expired.' });
+  if (guest.expiresAt < new Date()) {
+    return res.status(410).json({ success: false, error: 'Guest session has expired. Please start again.' });
+  }
+  // Prevent duplicate accounts.
+  const existingUser = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (existingUser) {
+    return res.status(409).json({ success: false, error: 'An account with this email already exists. Please log in instead.' });
+  }
+
+  const passwordHash = await hashPassword(password);
+  const guestState = normalizeAccountState({
+    role: 'student',
+    profile: {
+      studentName: guest.fullName || '',
+      studentEmail: guest.email || '',
+      phone: guest.phone || '',
+      destination: guest.destination || '',
+      location: guest.preferredCity || guest.preferredState || guest.preferredCountry || '',
+      level: guest.programmeLevel || '',
+      course: guest.preferredCourse || '',
+      budget: guest.annualTuitionBudget ?? '',
+      totalBudget: guest.totalBudget ?? '',
+      hostelBudget: guest.accommodationBudget ?? '',
+      accommodation: guest.accommodationType || '',
+      services: guest.services ? guest.services.split(',').filter(Boolean) : [],
+      needsScholarship: guest.needsScholarship,
+      marks: guest.marks ?? '',
+      examName: guest.examinationName || '',
+      passingYear: guest.passingYear || '',
+      entranceScore: guest.entranceScore ?? '',
+    },
+    savedCollegeIds: (guest.savedCollegeIds || '').split(',').filter(Boolean),
+    comparedCollegeIds: (guest.comparedCollegeIds || '').split(',').filter(Boolean),
+    recommendationIds: (guest.recommendationIds || '').split(',').filter(Boolean),
+  }, 'student');
+  const user = await prisma.$transaction(async (tx) => {
+    // 1. Create the authenticated user (with profile, preferences, progress).
+    const created = await tx.user.create({
+      data: {
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        passwordHash,
+        role: guestState.role,
+        isVerified: false,
+        profile: { create: {} },
+        preferences: { create: {} },
+        progress: { create: { currentStep: guest.currentStep, completedSteps: guest.completedSteps, journeyStatus: 'in_progress' } },
+        accountState: { create: { stateJson: JSON.stringify(guestState) } },
+      },
+    });
+
+    // 2. Save academic profile from guest data.
+    await tx.studentProfile.update({
+      where: { user_id: created.id },
+      data: {
+        phone: guest.phone,
+        highestQualification: guest.programmeLevel,
+        examinationName: guest.examinationName,
+        marks: guest.marks,
+        passingYear: guest.passingYear,
+        entranceExam: guest.entranceExam,
+        entranceScore: guest.entranceScore,
+      },
+    });
+
+    // 3. Save admission preferences from guest data.
+    await tx.admissionPreferences.update({
+      where: { user_id: created.id },
+      data: {
+        destination: guest.destination,
+        preferredCountry: guest.preferredCountry,
+        preferredState: guest.preferredState,
+        preferredCity: guest.preferredCity,
+        programmeLevel: guest.programmeLevel,
+        preferredCourse: guest.preferredCourse,
+        annualTuitionBudget: guest.annualTuitionBudget,
+        totalBudget: guest.totalBudget,
+        accommodationType: guest.accommodationType,
+        accommodationBudget: guest.accommodationBudget,
+        services: guest.services,
+        needsScholarship: guest.needsScholarship,
+      },
+    });
+
+    // 4. Save shortlisted (saved) colleges.
+    if (guest.savedCollegeIds) {
+      const ids = guest.savedCollegeIds.split(',').filter(Boolean);
+      for (const cid of ids) {
+        const college = getCollegeById(cid);
+        if (college) {
+          await tx.savedCollege.upsert({
+            where: { user_id_collegeId: { user_id: created.id, collegeId: cid } },
+            update: {},
+            create: { user_id: created.id, collegeId: cid, collegeName: college.name, location: `${college.city}, ${college.country}` },
+          });
+        }
+      }
+    }
+
+    // 5. Save tracked scholarships.
+    if (guest.scholarshipIds) {
+      const ids = guest.scholarshipIds.split(',').filter(Boolean);
+      for (const sid of ids) {
+        const sch = await tx.scholarship.findUnique({ where: { id: sid } });
+        if (sch) {
+          await tx.studentScholarship.upsert({
+            where: { user_id_scholarship_id: { user_id: created.id, scholarship_id: sid } },
+            update: {},
+            create: { user_id: created.id, scholarship_id: sid, applicationStatus: 'Interested' },
+          });
+        }
+      }
+    }
+
+    // 6. Save recommendations (regenerate + persist from saved preferences).
+    const prof = {
+      destination: guest.destination || '',
+      location: guest.preferredCity || guest.preferredState || guest.preferredCountry || '',
+      level: guest.programmeLevel || '',
+      course: guest.preferredCourse || '',
+      budget: guest.annualTuitionBudget || 0,
+      marks: guest.marks || 0,
+      accommodation: guest.accommodationType || '',
+    };
+    const recs = recommend(COLLEGES, prof);
+    if (recs.length > 0) {
+      for (const r of recs.slice(0, 12)) {
+        await tx.collegeRecommendation.create({
+          data: {
+            user_id: created.id,
+            collegeId: r.college.id,
+            collegeName: r.college.name,
+            location: `${r.college.city}, ${r.college.country}`,
+            recommendationScore: r.score,
+            recommendationCategory: r.risk,
+            reasons: r.reasons.join(' | '),
+          },
+        });
+      }
+    }
+    await syncAccountSnapshot(tx, created.id, guestState);
+
+    // 7. Delete the guest session (migration complete).
+    await tx.guestSession.delete({ where: { id: sessionId } });
+
+    return created;
+  });
+
+  const token = signToken(user);
+  res.status(201).json({ success: true, token, user: publicUser(user), accountState: guestState });
+}));
+
+// Merge a guest session into an EXISTING user (do not overwrite existing data).
+app.post('/api/guest/merge', requireAuth, wrap(async (req, res) => {
+  const { sessionId } = req.body || {};
+  if (!sessionId) return res.status(400).json({ success: false, error: 'Session id is required.' });
+  const guest = await prisma.guestSession.findUnique({ where: { id: sessionId } });
+  if (!guest) return res.status(404).json({ success: false, error: 'Guest session not found or expired.' });
+  if (guest.expiresAt < new Date()) {
+    return res.status(410).json({ success: false, error: 'Guest session has expired.' });
+  }
+  const userId = req.user.id;
+
+  // Fetch existing profile + preferences to guard against overwriting.
+  const [existingProfile, existingPrefs] = await Promise.all([
+    prisma.studentProfile.findUnique({ where: { user_id: userId } }),
+    prisma.admissionPreferences.findUnique({ where: { user_id: userId } }),
+  ]);
+
+  // Only set a field if the existing value is null/empty AND the guest has a value.
+  const fill = (existing, guestVal) =>
+    (existing == null || existing === '') ? (guestVal ?? null) : undefined;
+
+  await prisma.$transaction(async (tx) => {
+    // Profile — only fill empty fields (never overwrite).
+    const profileData = {};
+    const pFields = [
+      ['phone', existingProfile?.phone, guest.phone],
+      ['examinationName', existingProfile?.examinationName, guest.examinationName],
+      ['marks', existingProfile?.marks, guest.marks],
+      ['passingYear', existingProfile?.passingYear, guest.passingYear],
+      ['entranceExam', existingProfile?.entranceExam, guest.entranceExam],
+      ['entranceScore', existingProfile?.entranceScore, guest.entranceScore],
+    ];
+    for (const [key, existingVal, guestVal] of pFields) {
+      const v = fill(existingVal, guestVal);
+      if (v !== undefined) profileData[key] = v;
+    }
+    if (Object.keys(profileData).length > 0) {
+      await tx.studentProfile.update({ where: { user_id: userId }, data: profileData });
+    }
+
+    // Preferences — only fill empty fields.
+    const prefsData = {};
+    const prefFields = [
+      ['destination', existingPrefs?.destination, guest.destination],
+      ['preferredCountry', existingPrefs?.preferredCountry, guest.preferredCountry],
+      ['preferredState', existingPrefs?.preferredState, guest.preferredState],
+      ['preferredCity', existingPrefs?.preferredCity, guest.preferredCity],
+      ['programmeLevel', existingPrefs?.programmeLevel, guest.programmeLevel],
+      ['preferredCourse', existingPrefs?.preferredCourse, guest.preferredCourse],
+      ['annualTuitionBudget', existingPrefs?.annualTuitionBudget, guest.annualTuitionBudget],
+      ['totalBudget', existingPrefs?.totalBudget, guest.totalBudget],
+      ['accommodationType', existingPrefs?.accommodationType, guest.accommodationType],
+      ['accommodationBudget', existingPrefs?.accommodationBudget, guest.accommodationBudget],
+      ['services', existingPrefs?.services, guest.services],
+    ];
+    for (const [key, existingVal, guestVal] of prefFields) {
+      const v = fill(existingVal, guestVal);
+      if (v !== undefined) prefsData[key] = v;
+    }
+    if (Object.keys(prefsData).length > 0) {
+      await tx.admissionPreferences.update({ where: { user_id: userId }, data: prefsData });
+    }
+    // Saved colleges — upsert (idempotent).
+    if (guest.savedCollegeIds) {
+      for (const cid of guest.savedCollegeIds.split(',').filter(Boolean)) {
+        const college = getCollegeById(cid);
+        if (college) {
+          await tx.savedCollege.upsert({
+            where: { user_id_collegeId: { user_id: userId, collegeId: cid } },
+            update: {},
+            create: { user_id: userId, collegeId: cid, collegeName: college.name, location: `${college.city}, ${college.country}` },
+          });
+        }
+      }
+    }
+    // Scholarships — upsert (idempotent).
+    if (guest.scholarshipIds) {
+      for (const sid of guest.scholarshipIds.split(',').filter(Boolean)) {
+        await tx.studentScholarship.upsert({
+          where: { user_id_scholarship_id: { user_id: userId, scholarship_id: sid } },
+          update: {},
+          create: { user_id: userId, scholarship_id: sid, applicationStatus: 'Interested' },
+        });
+      }
+    }
+    // Delete the guest session.
+    await tx.guestSession.delete({ where: { id: sessionId } });
+  });
+
+  res.json({ success: true, message: 'Guest assessment merged into your account.' });
+}));
+
+// Delete / discard a guest session.
+app.delete('/api/guest/session', wrap(async (req, res) => {
+  const id = req.query.id || (req.body && req.body.sessionId);
+  if (!id) return res.status(400).json({ success: false, error: 'Session id is required.' });
+  await prisma.guestSession.deleteMany({ where: { id } }).catch(() => {});
+  res.json({ success: true });
+}));
+
+// ---------------------------------------------------------------------------
+// Serve uploaded files (protected by being under /api/uploads with auth)
+// ---------------------------------------------------------------------------
+app.get('/api/documents/:id/file', requireAuth, wrap(async (req, res) => {
+  const doc = await prisma.academicDocument.findFirst({ where: { id: req.params.id, user_id: req.user.id } });
+  if (!doc || !doc.storagePath || !fs.existsSync(doc.storagePath)) return res.status(404).json({ success: false, error: 'File not found.' });
+  res.sendFile(path.resolve(doc.storagePath));
+}));
+
+// ---------------------------------------------------------------------------
+// Error handler
+// ---------------------------------------------------------------------------
+app.use((err, _req, res, _next) => {
+  console.error('[api] error:', err.message);
+  if (err instanceof multer.MulterError) {
+    return res.status(400).json({ success: false, error: `Upload error: ${err.message}` });
+  }
+  res.status(err.status || 500).json({ success: false, error: err.message || 'Internal server error.' });
+});
+
+app.listen(PORT, () => {
+  console.log(`Ask Juno API server running on http://localhost:${PORT}`);
+  console.log(`Email mode: ${EMAIL_MODE}`);
+});

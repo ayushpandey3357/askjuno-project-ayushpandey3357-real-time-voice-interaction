@@ -1,0 +1,152 @@
+// ============================================================================
+// ASK JUNO — My Colleges (saved + recommended)
+// ============================================================================
+import { useEffect, useState, useCallback } from 'react';
+import { Bookmark, Plus, X, ExternalLink, Search } from 'lucide-react';
+import { api, type College, type Recommendation } from '../lib/api';
+import { Card, EmptyState, LoadingState, Badge } from './ui';
+import type { NavKey } from './Sidebar';
+
+export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
+  const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
+  const [saved, setSaved] = useState<{ id: string; college: College }[]>([]);
+  const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [q, setQ] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const [s, r] = await Promise.all([api.colleges.saved(), api.colleges.recommendations()]);
+      setSaved(s.saved);
+      setRecs(r.recommendations);
+    } catch {
+      /* ignore */
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const remove = async (id: string) => {
+    await api.colleges.remove(id);
+    setSaved((s) => s.filter((x) => x.id !== id));
+  };
+
+  const save = async (collegeId: string) => {
+    await api.colleges.save(collegeId);
+    setRecs((r) => r.map((x) => (x.college.id === collegeId ? { ...x, saved: true } : x)));
+  };
+
+  const unsave = async (id: string) => {
+    const rec = recs.find((r) => r.college.id === id);
+    await remove(id);
+    if (rec) setRecs((r) => r.map((x) => (x.college.id === id ? { ...x, saved: false } : x)));
+  };
+
+  if (loading) return <LoadingState label="Loading colleges…" />;
+
+  const filteredSaved = saved.filter((s) => s.college.name.toLowerCase().includes(q.toLowerCase()));
+  const filteredRecs = recs.filter((r) => r.college.name.toLowerCase().includes(q.toLowerCase()));
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-neutral-800">My Colleges</h1>
+        <p className="text-sm text-neutral-500">Saved colleges and your personalised recommendations.</p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex rounded-full bg-neutral-100 p-0.5">
+          <button onClick={() => setTab('recommended')} className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${tab === 'recommended' ? 'bg-white text-indigo-600 shadow-sm' : 'text-neutral-500'}`}>Recommended</button>
+          <button onClick={() => setTab('saved')} className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${tab === 'saved' ? 'bg-white text-indigo-600 shadow-sm' : 'text-neutral-500'}`}>Saved ({saved.length})</button>
+        </div>
+        <div className="flex items-center gap-2 rounded-xl border border-neutral-200 px-3 py-1.5">
+          <Search className="size-4 text-neutral-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" className="w-40 bg-transparent text-sm outline-none" />
+        </div>
+      </div>
+
+      {tab === 'saved' ? (
+        filteredSaved.length === 0 ? (
+          <EmptyState icon={<Bookmark className="size-8" />} title="No saved colleges yet"
+            description="Browse recommendations and save the ones you like."
+            action={<button onClick={() => setTab('recommended')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Browse recommendations</button>} />
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {filteredSaved.map((s) => (
+              <SavedCard key={s.id} college={s.college} onRemove={() => remove(s.id)} onCompare={() => onNavigate('compare')} />
+            ))}
+          </div>
+        )
+      ) : (
+        filteredRecs.length === 0 ? (
+          <EmptyState icon={<Search className="size-8" />} title="No recommendations yet"
+            description="Complete your admission profile to get personalised college recommendations."
+            action={<button onClick={() => onNavigate('counsellor')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Start journey</button>} />
+        ) : (
+          <div className="space-y-3">
+            {filteredRecs.map((r) => (
+              <RecRow key={r.college.id} rec={r} onSave={() => save(r.college.id)} onUnsave={() => unsave(r.college.id)} />
+            ))}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function SavedCard({ college, onRemove, onCompare }: { college: College; onRemove: () => void; onCompare: () => void }) {
+  return (
+    <Card className="p-5">
+      <div className="flex items-start justify-between">
+        <div>
+          <h3 className="font-semibold text-neutral-800">{college.name}</h3>
+          <p className="text-xs text-neutral-500">{college.city}, {college.country}</p>
+        </div>
+        <button onClick={onRemove} className="text-neutral-400 hover:text-rose-600"><X className="size-4" /></button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {college.courses.slice(0, 3).map((c) => <span key={c} className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600">{c}</span>)}
+      </div>
+      <div className="mt-3 flex items-center justify-between border-t border-neutral-100 pt-3 text-sm">
+        <span className="text-neutral-500">{college.annualFees.toLocaleString('en-IN')} {college.currency}/yr</span>
+        <div className="flex gap-2">
+          <button onClick={onCompare} className="text-xs font-medium text-indigo-600 hover:underline">Compare</button>
+          <a href={college.sourceUrl} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs font-medium text-neutral-500 hover:text-indigo-600">View <ExternalLink className="size-3" /></a>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function RecRow({ rec, onSave, onUnsave }: { rec: Recommendation & { saved: boolean }; onSave: () => void; onUnsave: () => void }) {
+  const c = rec.college;
+  return (
+    <Card className="p-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="font-semibold text-neutral-800">{c.name}</h3>
+            <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>{rec.risk}</Badge>
+          </div>
+          <p className="text-xs text-neutral-500">{c.city}, {c.country} · {c.type}</p>
+          {rec.reasons.slice(0, 2).map((r, i) => <p key={i} className="mt-1 text-xs text-neutral-500">✓ {r}</p>)}
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="text-right">
+            <div className="text-lg font-semibold text-indigo-600">{rec.score}</div>
+            <div className="text-[10px] text-neutral-400">fit score</div>
+          </div>
+          {rec.saved ? (
+            <button onClick={onUnsave} className="rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:text-rose-600">Saved ✓</button>
+          ) : (
+            <button onClick={onSave} className="flex items-center gap-1 rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"><Plus className="size-3.5" /> Save</button>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}

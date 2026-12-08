@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+/* Meridian design tokens — shared with the Ask Juno reference prototype. */
+@theme {
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+  --color-paper: #f7f6f2;
+  --color-ink: #0e1015;
+  --color-mist: #e4e5e9;
+  --color-meridian: #3047f0;
+  --color-meridian-bright: #4f62ff;
+  --color-brass: #c8a15a;
+}
+
+:root {
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #f7f6f2;
+  color: #0e1015;
+}
+
+/* smooth scrolling for chat area */
+.smooth-scroll {
+  scroll-behavior: smooth;
+}
+
+/* subtle entrance animation */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-rise {
+  animation: rise 0.35s ease-out both;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.7);
+  }
+}
+
+.animate-pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+@keyframes voice-orb-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(99 102 241 / 24%), 0 10px 24px rgb(99 102 241 / 20%);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgb(99 102 241 / 0%), 0 10px 24px rgb(99 102 241 / 20%);
+  }
+}
+
+.voice-orb {
+  animation: voice-orb-pulse 2.4s ease-in-out infinite;
+}
+
+.voice-orb-listening {
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  animation: voice-orb-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-wave-bar {
+  width: 3px;
+  background: currentColor;
+  transform-origin: center;
+}
+
+.voice-wave-active {
+  animation: voice-wave 0.85s ease-in-out infinite alternate;
+}
+
+@keyframes voice-wave {
+  from {
+    transform: scaleY(0.35);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-orb,
+  .voice-wave-active {
+    animation: none;
+  }
+}

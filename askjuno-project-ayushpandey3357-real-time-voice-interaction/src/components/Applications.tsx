@@ -1,0 +1,118 @@
+// ============================================================================
+// ASK JUNO — Application Tracker
+// ============================================================================
+import { useEffect, useState, useCallback } from 'react';
+import { Plus, Trash2, ClipboardList } from 'lucide-react';
+import { api, type ApplicationStatus, type College } from '../lib/api';
+import { Card, EmptyState, LoadingState, Badge } from './ui';
+import type { NavKey } from './Sidebar';
+
+const STATUSES = ['Interested', 'Shortlisted', 'Application Started', 'Applied', 'Under Review', 'Accepted', 'Rejected'];
+
+const STATUS_TONE: Record<string, 'neutral' | 'indigo' | 'amber' | 'emerald' | 'rose'> = {
+  Interested: 'neutral',
+  Shortlisted: 'indigo',
+  'Application Started': 'amber',
+  Applied: 'amber',
+  'Under Review': 'indigo',
+  Accepted: 'emerald',
+  Rejected: 'rose',
+};
+
+export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
+  const [apps, setApps] = useState<ApplicationStatus[]>([]);
+  const [list, setList] = useState<College[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [adding, setAdding] = useState<string>('');
+
+  const load = useCallback(async () => {
+    try {
+      const [a, c] = await Promise.all([api.applications.list(), api.colleges.catalog()]);
+      setApps(a.applications);
+      setList(c.colleges);
+    } catch {
+      /* ignore */
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    if (!adding) return;
+    await api.applications.create({ collegeId: adding, status: 'Interested' });
+    setAdding('');
+    load();
+  };
+  const update = async (id: string, status: string) => {
+    await api.applications.update(id, { status });
+    load();
+  };
+  const remove = async (id: string) => {
+    await api.applications.remove(id);
+    load();
+  };
+
+  if (loading) return <LoadingState label="Loading applications…" />;
+
+  const available = list.filter((c) => !apps.some((a) => a.collegeId === c.id));
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-neutral-800">Application Tracker</h1>
+        <p className="text-sm text-neutral-500">Track the status of every college you apply to.</p>
+      </div>
+
+      {/* Add */}
+      <Card>
+        <h2 className="mb-3 text-sm font-semibold text-neutral-700">Add a college</h2>
+        <div className="flex gap-2">
+          <select value={adding} onChange={(e) => setAdding(e.target.value)}
+            className="flex-1 rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400">
+            <option value="">Select a college…</option>
+            {available.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.city})</option>)}
+        </select>
+          <button onClick={add} disabled={!adding} className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40">
+            <Plus className="size-4" /> Add
+          </button>
+        </div>
+      </Card>
+
+      {/* List */}
+      {apps.length === 0 ? (
+        <EmptyState icon={<ClipboardList className="size-8" />} title="No applications yet"
+          description="Add a college above to start tracking your application." />
+      ) : (
+        <div className="space-y-3">
+          {apps.map((a) => (
+            <Card key={a.id} className="p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="font-medium text-neutral-800">{a.collegeName}</div>
+                  <div className="text-xs text-neutral-500">{a.location}</div>
+                  {a.notes && <div className="mt-1 text-xs text-neutral-400">📝 {a.notes}</div>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge tone={STATUS_TONE[a.status] || 'neutral'}>{a.status}</Badge>
+                  <button onClick={() => remove(a.id)} className="text-neutral-400 hover:text-rose-600"><Trash2 className="size-4" /></button>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {STATUSES.map((s) => (
+                  <button key={s} onClick={() => update(a.id, s)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                      a.status === s ? 'bg-indigo-50 text-indigo-700' : 'bg-neutral-50 text-neutral-500 hover:bg-neutral-100'
+                    }`}>{s}</button>
+                ))}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <button onClick={() => onNavigate('colleges')} className="text-sm font-medium text-indigo-600 hover:underline">Browse more colleges &rarr;</button>
+    </div>
+  );
+}

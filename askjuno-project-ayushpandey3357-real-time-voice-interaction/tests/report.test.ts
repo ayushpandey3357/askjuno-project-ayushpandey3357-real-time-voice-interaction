@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { COLLEGES } from '../src/data.ts';
+import { buildReportCSV, buildReportPDF } from '../src/lib/report.ts';
+import type { StudentProfile } from '../src/types.ts';
+
+const profile: StudentProfile = {
+  destination: 'India',
+  location: 'West',
+  level: "Bachelor's",
+  course: 'Computer Science',
+  budget: 500000,
+  budgetCurrency: 'INR',
+  totalBudget: '',
+  hostelBudget: '',
+  needsScholarship: false,
+  marks: 88,
+  marksUploaded: false,
+  extractedMarks: '',
+  marksVerified: false,
+  accommodation: '',
+  examName: '',
+  passingYear: '',
+  entranceScore: '',
+  studentName: 'Asha, Student',
+  studentEmail: '',
+  phone: '',
+  services: [],
+};
+
+test('CSV escapes user fields and labels catalogue cutoffs as illustrative', () => {
+  const csv = buildReportCSV(profile, [], []);
+  assert.match(csv, /"Asha, Student"/);
+  assert.match(csv, /Illustrative cutoff/);
+  assert.doesNotMatch(csv, /Official admission link/);
+});
+
+test('personalized PDF has a consistent cross-reference and a data caveat', () => {
+  const college = COLLEGES[0];
+  const pdf = buildReportPDF(profile, [{
+    college,
+    score: 88,
+    risk: 'Target',
+    reasons: ['Matches the selected course.'],
+    gaps: [],
+  }], []);
+  const xrefOffset = Number(pdf.match(/startxref\n(\d+)/)?.[1]);
+  assert.ok(pdf.startsWith('%PDF-1.4\n'));
+  assert.equal(xrefOffset, pdf.lastIndexOf('\nxref\n') + 1);
+  assert.match(pdf, /match: 88%/);
+  assert.match(pdf, /admission probability/);
+  assert.match(pdf, /Verify current details with official providers/);
+  assert.ok(pdf.includes(college.name));
+});
+
+test('parent PDF and CSV reports describe the same student profile with parent context', () => {
+  const familyProfile: StudentProfile = {
+    ...profile,
+    studentName: 'Riya Student',
+    parentName: 'Asha Parent',
+    parentRelationship: 'Mother',
+    budget: '',
+    budgetSkipped: true,
+  };
+  const pdf = buildReportPDF(familyProfile, [], [], 'parent');
+  const csv = buildReportCSV(familyProfile, [], [], 'parent');
+  assert.match(pdf, /FAMILY COLLEGE EXPLORATION/);
+  assert.match(pdf, /Parent or guardian: Asha Parent/);
+  assert.match(pdf, /Student: Riya Student/);
+  assert.match(pdf, /Annual tuition budget: Not shared/);
+  assert.match(csv, /Parent \/ guardian,Asha Parent/);
+  assert.match(csv, /Student's name,Riya Student/);
+});
+
+test('reports include a transparent profile-clarity snapshot without overstating fit', () => {
+  const evaluated: StudentProfile = {
+    ...profile,
+    academicQualification: 'Class 12',
+    profileFitAnswers: {
+      qualification: 'Class 12',
+      academicScore: '88%',
+      workExperience: 'None / not applicable',
+      priorities: 'Affordability',
+      englishProficiency: 'Not yet tested',
+    },
+  };
+  const csv = buildReportCSV(evaluated, [], []);
+  const pdf = buildReportPDF(evaluated, [], []);
+  assert.match(csv, /Profile clarity snapshot,4\/5 details/);
+  assert.match(csv, /not a psychometric test, ability assessment, or admission \/ visa prediction/);
+  assert.match(pdf, /Profile clarity snapshot: 4\/5 specific details/);
+  assert.match(pdf, /not a psychometric test/);
+});
