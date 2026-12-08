@@ -49,7 +49,9 @@ import {
 import {
   ABROAD_COUNTRIES,
   ACCOMMODATION_OPTIONS,
-  BUDGET_PRESETS,
+  abroadCostFloorINR,
+  budgetLabelFor,
+  budgetPresetsFor,
   COURSES,
   INDIA_REGIONS,
   LEVELS,
@@ -72,7 +74,9 @@ import type {
 import { Badge } from './ui';
 import { VoiceAssistant } from './VoiceAssistant';
 import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
+import { fetchBudgetNarrative } from '../lib/costNarrative';
 import { getNextJourneyStep } from '../lib/journey';
+import { examPlaceholder, isPostgraduateLevel, qualificationOptions } from '../lib/academicLevel';
 import { appendSavedReport, REPORT_HISTORY_KEY, type SavedReport } from '../lib/reportHistory';
 import {
   EMPTY_PROFILE_FIT_ANSWERS,
@@ -204,6 +208,19 @@ const SCORE_BAND_MIDPOINTS: Record<string, number> = {
 
 let mid = 1;
 
+// Funding is asked AFTER the all-in cost (tuition + accommodation/living) is on
+// screen, not inside the budget bands: the choice only makes sense once the
+// student has seen the total.
+const BUDGET_FUNDING_PROMPT =
+  'Now that you can see the all-in cost above — how do you plan to fund it?\n' +
+  'If it is a stretch, I will factor scholarships and education loans into every university I show you.';
+
+const BUDGET_FUNDING_CHIPS = [
+  { label: 'Need a scholarship or education loan', value: 'need-funding' },
+  { label: 'I can fund it myself', value: 'self-fund' },
+  { label: 'Not sure yet', value: 'skip' },
+];
+
 function locationPrompt(destination: Destination): Pick<ChatMsg, 'text' | 'step' | 'chips' | 'multi'> {
   if (destination === 'India') {
     return {
@@ -264,6 +281,8 @@ function openingMessage(
   profile: StudentProfile,
   role: AudienceRole,
   completedStep?: string,
+  budgetNarrative?: string,
+  askFundingNext?: boolean,
 ): Omit<ChatMsg, 'id'> {
   const nextStep = getNextJourneyStep(profile);
   const message: Omit<ChatMsg, 'id'> = (() => {
@@ -355,15 +374,26 @@ function openingMessage(
           input: { type: 'text', placeholder: 'For example, AI, Finance, or Public Policy', submitLabel: 'Continue' },
         };
       case 'budget': {
+        const abroadFloor =
+          profile.destination === 'Abroad' ? abroadCostFloorINR(profile.location) : null;
+        const singleCountry =
+          profile.location && !profile.location.includes(',')
+            ? profile.location.trim()
+            : null;
+        const abroadNote = abroadFloor
+          ? singleCountry
+            ? `\nA year in ${singleCountry} usually starts around ₹${Math.round(abroadFloor / 100000)} lakh all-in (tuition + living), so these bands start at that realistic floor — pick the closest one or type your own figure.`
+            : `\nThe cheapest destination you selected starts around ₹${Math.round(abroadFloor / 100000)} lakh a year all-in, so these bands start there — pick the closest one or type your own figure.`
+          : `\nWithout a country picked yet, most destinations start around ₹28 lakh a year all-in (tuition + living), so these bands start there. If Germany is on your list, tell me the country and the bands will start lower.`;
         return {
           role: 'juno',
           text:
             `Let's understand ${role === 'parent' ? "your student's" : 'your'} approximate budget so I can recommend realistic options.\n` +
-            `What is your estimated total budget for tuition and living expenses?`,
+            `What is your estimated all-in annual budget — tuition plus living expenses?` +
+            (profile.destination === 'Abroad' ? abroadNote : ''),
           step: 'budget',
           chips: [
-            ...BUDGET_PRESETS.map((budget) => ({ label: budget.label, value: String(budget.value) })),
-            { label: 'Need a scholarship or education loan', value: 'need-funding' },
+            ...budgetPresetsFor(profile.destination, profile.location).map((budget) => ({ label: budget.label, value: String(budget.value) })),
             { label: 'Not sure yet', value: 'skip' },
           ],
           input: { type: 'number', placeholder: 'Or enter custom budget in INR', submitLabel: 'Continue' },
@@ -384,22 +414,31 @@ function openingMessage(
             hint: service.hint,
           })),
         };
-      case 'qualification':
+      case 'qualification': {
+        const postgrad = isPostgraduateLevel(profile.level);
         return {
           role: 'juno',
           text:
-            `Before I recommend universities, let's understand ${role === 'parent' ? "your student's" : 'your'} profile with 5 quick questions — and prepare a personalised preliminary report (country fit, strengths, gaps, and funding options).\n` +
+            `Before I recommend universities, let's understand ${role === 'parent' ? "your student's" : 'your'} profile a little better.\n` +
+            `I can prepare a personalised preliminary report showing:\n` +
+            `• Countries that may suit your preferences\n` +
+            `• Programme options worth exploring\n` +
+            `• Your potential admission strengths\n` +
+            `• Areas where your profile may need improvement\n` +
+            `• Scholarships and funding avenues to investigate\n\n` +
+            `Answer just 5 quick questions.\n` +
             `This is a preliminary profile-fit evaluation, not a formal psychometric test or an admission prediction.\n\n` +
-            `Question 1 of 5 (Academic Background): What is ${role === 'parent' ? "your student's" : 'your'} current or highest qualification?`,
+            `Question 1 of 5 (Academic Background): What is ${role === 'parent' ? "your student's" : 'your'} ${postgrad ? 'highest completed qualification' : 'current or highest qualification'}?` +
+            (postgrad ? ` (For ${profile.level}, that's usually a bachelor's degree.)` : ''),
           step: 'qualification',
-          chips: [
-            { label: 'Class 12', value: 'Class 12' },
-            { label: "Bachelor's Degree", value: "Bachelor's Degree" },
-            { label: "Master's Degree", value: "Master's Degree" },
-            { label: 'Other', value: 'Other' },
-          ],
-          input: { type: 'text', placeholder: 'Or type qualification (e.g. B.Tech, BBA)', submitLabel: 'Continue' },
+          chips: qualificationOptions(profile.level),
+          input: {
+            type: 'text',
+            placeholder: postgrad ? 'Or type qualification (e.g. B.Tech, B.Com, BA)' : 'Or type qualification (e.g. B.Tech, BBA)',
+            submitLabel: 'Continue',
+          },
         };
+      }
       case 'scorecard':
         return {
           role: 'juno',
@@ -508,22 +547,33 @@ function openingMessage(
     // At the course step the snapshot is new; at the specialization step only
     // re-render it when a specialization actually changes the card's content.
     if (!richCard && profile.course && (completedStep === 'course' || profile.specialization)) {
-      richCard = buildCourseInsightCard(profile.course, profile.specialization);
+      richCard = buildCourseInsightCard(profile.course, profile.specialization, profile.destination);
     }
   } else if (completedStep === 'budget') {
     insight =
       `Your budget doesn't necessarily define your opportunities. You may have access to scholarships, financial aid or education loans depending on your profile and eligibility. I can help you explore those options.`;
     if (!richCard) {
-      richCard = buildBudgetBreakdownCard(profile);
+      richCard = buildBudgetBreakdownCard(profile, budgetNarrative);
     }
   } else if (completedStep) {
     insight = getContextualInsight(completedStep, profile);
   }
 
-  return {
+  const withValue: Omit<ChatMsg, 'id'> = {
     ...message,
     ...(richCard ? { richCard } : {}),
     ...(insight ? { text: `${insight}\n\n${message.text}` } : {}),
+  };
+
+  // Ask about funding right after the cost snapshot, before the next question.
+  if (!askFundingNext) return withValue;
+  return {
+    ...withValue,
+    text: `${insight ? `${insight}\n\n` : ''}${BUDGET_FUNDING_PROMPT}`,
+    step: 'budget-funding',
+    chips: BUDGET_FUNDING_CHIPS,
+    multi: undefined,
+    input: undefined,
   };
 }
 
@@ -939,13 +989,13 @@ export function ChatCounsellor({
     setProfile(updated);
     push({ role: 'user', text: match.specialization });
     const next = openingMessage(updated, role);
-    next.richCard = buildCourseInsightCard(match.course, match.specialization);
+    next.richCard = buildCourseInsightCard(match.course, match.specialization, updated.destination);
     next.text = `${match.explanation} I've highlighted **${match.course} (${match.specialization})** for you and unlocked Free Career Path Clarity on your dashboard.\n\n${next.text}`;
     junoSays(650, next);
   };
 
-  // 6. Budget + Contextual SOP Offer
-  const onBudget = (value: string) => {
+  // 6. Budget
+  const onBudget = async (value: string) => {
     let nextProfile: StudentProfile;
     let userText: string;
 
@@ -969,7 +1019,7 @@ export function ChatCounsellor({
         budgetSkipped: false,
         needsScholarship: v <= 2000000 ? true : profile.needsScholarship,
       };
-      userText = BUDGET_PRESETS.find((b) => b.value === v)?.label ?? `₹${v.toLocaleString('en-IN')}`;
+      userText = budgetLabelFor(v);
     }
 
     // Complete services implicitly so we jump straight to the 5-Question Profile Fit Evaluation
@@ -978,28 +1028,48 @@ export function ChatCounsellor({
     setError('');
     push({ role: 'user', text: userText });
 
-    // Section 8 contextual offer: if studying abroad (or comparing both), offer Free SOP Assistance right after budget
-    if (
-      (nextProfile.destination === 'Abroad' || nextProfile.destination === 'Both') &&
-      !(nextProfile.unlockedBenefits ?? []).includes('sop')
-    ) {
-      const sopOffer = buildContextualBenefitOffer('sop', nextProfile);
-      junoSays(700, {
-        role: 'juno',
-        text:
-          `Your budget doesn't necessarily define your opportunities. You may have access to scholarships, financial aid or education loans depending on your profile and eligibility.\n\n` +
-          `${sopOffer.text}`,
-        richCard: buildBudgetBreakdownCard(nextProfile),
-        step: 'benefit-offer-sop',
-        chips: [
-          { label: sopOffer.acceptLabel, value: 'accept' },
-          { label: sopOffer.declineLabel, value: 'decline' },
-        ],
-      });
-      return;
-    }
+    // Section 6 → 7: deliver the budget insight, then go straight into the
+    // five-question profile-fit evaluation. With AI wording configured the
+    // "fit with your budget" sentence is phrased server-side from these same
+    // figures; without it the deterministic wording is used and this returns
+    // immediately (2.5s ceiling either way).
+    const narrative =
+      typeof nextProfile.budget === 'number' && nextProfile.budget > 0
+        ? await fetchBudgetNarrative(nextProfile, nextProfile.budget)
+        : null;
+    junoSays(700, openingMessage(nextProfile, role, 'budget', narrative ?? undefined, true));
+  };
 
-    junoSays(700, openingMessage(nextProfile, role, 'budget'));
+  // Funding question, asked after the all-in cost snapshot has been shown.
+  const onBudgetFunding = (value: string) => {
+    const needsFunding = value === 'need-funding';
+    const nextProfile: StudentProfile = {
+      ...profile,
+      needsScholarship:
+        value === 'self-fund' ? false : needsFunding ? true : profile.needsScholarship,
+    };
+    setProfile(nextProfile);
+    push({
+      role: 'user',
+      text: needsFunding
+        ? 'Need a scholarship or education loan'
+        : value === 'self-fund'
+          ? 'I can fund it myself'
+          : 'Not sure yet',
+    });
+
+    const next = openingMessage(nextProfile, role);
+    if (needsFunding) {
+      next.richCard = buildFundingOverviewCard('all', nextProfile);
+      next.text =
+        `That's a normal starting point — most students fund part of the cost through scholarships, assistantships or an education loan. Here is where to look for your destination, and I'll flag funding on every option I show.\n\n` +
+        next.text;
+    } else if (value === 'self-fund') {
+      next.text =
+        `Good — I'll focus on programmes that fit your budget without relying on funding.\n\n` +
+        next.text;
+    }
+    junoSays(600, next);
   };
 
   const onContextualBenefitDecision = (
@@ -1230,6 +1300,30 @@ export function ChatCounsellor({
     junoSays(600, openingMessage(nextProfile, role, step));
   };
 
+  // Shared tail of the profile-fit result: the free SOP offer sits at the
+  // application moment, then university discovery starts.
+  const continueToDiscovery = (nextProfile: StudentProfile) => {
+    if (
+      (nextProfile.destination === 'Abroad' || nextProfile.destination === 'Both') &&
+      !(nextProfile.unlockedBenefits ?? []).includes('sop')
+    ) {
+      const sopOffer = buildContextualBenefitOffer('sop', nextProfile);
+      junoSays(700, {
+        role: 'juno',
+        text: sopOffer.text,
+        richCard: sopOffer.richCard,
+        step: 'benefit-offer-sop',
+        chips: [
+          { label: sopOffer.acceptLabel, value: 'accept' },
+          { label: sopOffer.declineLabel, value: 'decline' },
+        ],
+      });
+      return;
+    }
+
+    runRecommendations(nextProfile);
+  };
+
   const onProfileFitResultAction = (value: string) => {
     const requestedReport = value === 'get-report';
     let nextProfile: StudentProfile = {
@@ -1249,9 +1343,47 @@ export function ChatCounsellor({
     });
 
     if (requestedReport) {
+      // A guest has no dashboard to save the evaluation to, so ask for an
+      // account before promising anything was saved.
+      if (mode === 'guest' && !existingAccount) {
+        junoSays(600, {
+          role: 'juno',
+          text:
+            'Your preliminary report is ready. The full Free Profile Evaluation — strengths, gap areas and document readiness — lives in your My AskJuno Dashboard. Create a free account to unlock it; your answers stay exactly as they are.\n\nYour report above stays in this chat either way.',
+          step: 'profile-eval-account',
+          chips: [
+            { label: 'Create free account', value: 'create-account' },
+            { label: 'Maybe later', value: 'skip-account' },
+          ],
+        });
+        return;
+      }
       setNotice('Free Profile Evaluation unlocked and saved to your My AskJuno Dashboard.');
     }
-    runRecommendations(nextProfile);
+
+    continueToDiscovery(nextProfile);
+  };
+
+  const onProfileEvalAccountAction = (value: string) => {
+    if (value === 'create-account') {
+      push({ role: 'user', text: 'Create free account' });
+      onShowDetailsStep();
+      return;
+    }
+    push({ role: 'user', text: 'Maybe later' });
+    setNotice('Your report stays on screen; sign in anytime to save it to your dashboard.');
+    continueToDiscovery(profile);
+  };
+
+  const onSopDecision = (decision: 'accept' | 'decline') => {
+    const accepted = decision === 'accept';
+    const nextProfile = accepted ? addUnlockedBenefit(profile, 'sop') : profile;
+    setProfile(nextProfile);
+    push({ role: 'user', text: accepted ? 'Yes, Get Free SOP Assistance' : 'Maybe Later' });
+    runRecommendations(
+      nextProfile,
+      accepted ? "Unlocked! I've added free SOP assistance to your AskJuno Dashboard." : undefined,
+    );
   };
 
   // 7b. Accommodation & Services (if resumed from older profile state)
@@ -2004,13 +2136,15 @@ export function ChatCounsellor({
     if (msg.step === 'interest-eval-q') return onInterestEvalAnswer(value);
     if (msg.step === 'scorecard') return onScorecardChoice(value);
     if (msg.step === 'budget') return onBudget(value);
+    if (msg.step === 'budget-funding') return onBudgetFunding(value);
     if (msg.step === 'benefit-offer-sop') {
-      return onContextualBenefitDecision('sop', value === 'accept' ? 'accept' : 'decline', 'next-journey');
+      return onSopDecision(value === 'accept' ? 'accept' : 'decline');
     }
     if (msg.step === 'benefit-offer-ielts') {
       return onContextualBenefitDecision('ielts', value === 'accept' ? 'accept' : 'decline', 'profile-result');
     }
     if (msg.step === 'profile-fit-result') return onProfileFitResultAction(value);
+    if (msg.step === 'profile-eval-account') return onProfileEvalAccountAction(value);
     if (msg.step === 'funding-choice') {
       return onFundingChoice(value as 'scholarships' | 'loans' | 'accommodation' | 'all');
     }
@@ -2117,6 +2251,7 @@ export function ChatCounsellor({
     if (msg.step === 'correction-value') return onCorrectPreference(value);
     if (msg.step === 'scorecard') return onScorecardManual(value);
     if (msg.step === 'budget') return onBudget(value);
+    if (msg.step === 'budget-funding') return onBudgetFunding(value);
     if (msg.step === 'accommodation-budget') return onAccommodationBudget(value);
     if (msg.step === 'details-form') return onDetailsForm(value);
     if (msg.step === 'specialization') {
@@ -2462,6 +2597,7 @@ export function ChatCounsellor({
               {m.step === 'review' && scorecardReview && (
                 <ScorecardReviewForm
                   initial={scorecardReview}
+                  level={profile.level}
                   onConfirm={onConfirmScorecard}
                   onCancel={() => {
                     setScorecardReview(null);
@@ -2723,10 +2859,12 @@ function ScorecardReviewForm({
   initial,
   onConfirm,
   onCancel,
+  level,
 }: {
   initial: ScorecardExtraction;
   onConfirm: (fields: ScorecardExtraction) => void;
   onCancel: () => void;
+  level?: string;
 }) {
   const [fields, setFields] = useState<ScorecardExtraction>(initial);
   const set = (key: keyof ScorecardExtraction, value: string) =>
@@ -2751,7 +2889,7 @@ function ScorecardReviewForm({
           <input
             value={fields.examName}
             onChange={(e) => set('examName', e.target.value)}
-            placeholder="e.g. Class 12 / JEE"
+            placeholder={examPlaceholder(level)}
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </Field>

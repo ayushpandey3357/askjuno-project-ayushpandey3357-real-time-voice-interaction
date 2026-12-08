@@ -14,6 +14,7 @@ export function Landing({
   onRetryAuth,
   backendOffline,
   onContinueDemo,
+  showBrand = true,
 }: {
   onStart: (role: AudienceRole) => void;
   onAccount: () => void;
@@ -22,6 +23,7 @@ export function Landing({
   onRetryAuth?: () => void;
   backendOffline?: boolean;
   onContinueDemo?: () => void;
+  showBrand?: boolean;
 }) {
   const [voiceMessageId, setVoiceMessageId] = useState(1);
   const [voiceError, setVoiceError] = useState('');
@@ -42,20 +44,22 @@ export function Landing({
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col items-center justify-center px-5 py-10">
-      <button
-        type="button"
-        onClick={onOpenDashboard}
-        aria-label="Open Ask Juno Dashboard"
-        className="group mb-8 flex items-center gap-2.5 rounded-full py-1 pr-3 text-left transition hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
-      >
-        <span className="transition group-hover:brightness-110">
-          <JunoMark size={40} />
-        </span>
-        <span>
-          <span className="block font-serif text-lg leading-none text-neutral-900">Ask Juno</span>
-          <span className="mt-1 block text-xs text-neutral-500">A thoughtful guide to your next step</span>
-        </span>
-      </button>
+      {showBrand && (
+        <button
+          type="button"
+          onClick={onOpenDashboard}
+          aria-label="Open Ask Juno Dashboard"
+          className="group mb-8 flex items-center gap-2.5 rounded-full py-1 pr-3 text-left transition hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+        >
+          <span className="transition group-hover:brightness-110">
+            <JunoMark size={40} />
+          </span>
+          <span>
+            <span className="block font-serif text-lg leading-none text-neutral-900">Ask Juno</span>
+            <span className="mt-1 block text-xs text-neutral-500">A thoughtful guide to your next step</span>
+          </span>
+        </button>
+      )}
 
       <header className="mb-7 text-center">
         <h1 className="font-serif text-4xl leading-[1.05] tracking-tight text-neutral-900 sm:text-5xl">

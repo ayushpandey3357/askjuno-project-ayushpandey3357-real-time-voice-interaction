@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
-import { feeInINR, formatFees } from '../data';
+import { annualCostINR, feeInINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card, EmptyState, LoadingState } from './ui';
 
@@ -162,7 +162,7 @@ export function CollegeDiscovery({
           <div className="grid gap-3 sm:grid-cols-2">
             {filtered.map((c) => {
               const rec = recommend([c], profile)[0];
-              const affordable = feeInINR(c) <= Number(profile.budget || Infinity);
+              const affordable = annualCostINR(c) <= Number(profile.budget || Infinity);
               return (
                 <Card key={c.id} className="flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -171,7 +171,7 @@ export function CollegeDiscovery({
                         {c.name}
                       </h3>
                       <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500">
-                        <MapPin className="size-3" /> {c.city}, {c.country}
+                        <MapPin className="size-3" /> {formatCollegeLocation(c)}
                       </p>
                     </div>
                     <button
@@ -196,9 +196,37 @@ export function CollegeDiscovery({
                       </Badge>
                     )}
                   </div>
+                  {c.courseDetails && c.courseDetails.length > 0 && (
+                    <ul className="space-y-1">
+                      {c.courseDetails.slice(0, 2).map((course) => (
+                        <li
+                          key={`${course.name}-${course.level ?? ''}`}
+                          className="flex items-start justify-between gap-2 text-xs"
+                        >
+                          <span className="truncate text-neutral-700">{course.name}</span>
+                          <span className="shrink-0 text-neutral-400">
+                            {[course.level, course.fee ? formatCourseFee(course) : '']
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </li>
+                      ))}
+                      {c.courseDetails.length > 2 && (
+                        <li className="text-[11px] text-neutral-400">
+                          +{c.courseDetails.length - 2} more course
+                          {c.courseDetails.length - 2 > 1 ? 's' : ''}
+                        </li>
+                      )}
+                    </ul>
+                  )}
                   <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1 text-neutral-500">
-                      <Wallet className="size-3" /> {formatFees(c)}
+                    <span className="flex flex-col gap-0.5 text-neutral-500">
+                      <span className="flex items-center gap-1">
+                        <Wallet className="size-3" /> {formatFees(c)}
+                      </span>
+                      <span className="text-[11px] text-neutral-400">
+                        All-in ≈ ₹{annualCostINR(c).toLocaleString('en-IN')}/yr with living
+                      </span>
                     </span>
                     <span
                       className={`rounded-md px-2 py-0.5 font-medium ${

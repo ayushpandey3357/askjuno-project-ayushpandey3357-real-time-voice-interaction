@@ -20,6 +20,7 @@ import { recommend, getCollegeById, COLLEGES } from './catalog.js';
 import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal.js';
 import { deliverReportEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
+import { aiEnabled, buildBudgetNarrative } from './ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
@@ -596,6 +597,18 @@ app.get('/api/portal/colleges', wrap(async (req, res) => {
     console.warn('[portal] unavailable:', error.message);
     res.json({ success: true, enabled: true, available: false, items: [] });
   }
+}));
+
+// Optional AI wording for the budget read. Every figure comes from the client's
+// destination cost table; the model only phrases the sentence, and replies that
+// quote a number we did not supply are discarded. No key -> no call, no cost.
+app.post('/api/ai/budget-advice', wrap(async (req, res) => {
+  if (!aiEnabled()) {
+    return res.json({ success: true, available: false });
+  }
+  const clientKey = req.ip || req.socket?.remoteAddress || '';
+  const text = await buildBudgetNarrative(req.body || {}, clientKey);
+  res.json({ success: true, available: Boolean(text), ...(text ? { text } : {}) });
 }));
 
 app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {

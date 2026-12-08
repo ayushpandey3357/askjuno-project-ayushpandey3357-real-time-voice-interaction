@@ -191,10 +191,12 @@ test('spoken compare choices are handled through the chat choice matcher', () =>
   assert.deepEqual(matchSpokenChoice('Could you compare India and abroad?', choices), choices[0]);
 });
 
-test('destination context explains India vs Abroad without an upfront benefits list', () => {
+test('destination context keeps an Abroad choice international', () => {
   const abroadCtx = getDestinationContextPrompt('Abroad');
-  assert.match(abroadCtx.text, /Lower overall education costs/i);
-  assert.deepEqual(abroadCtx.chips.map((c) => c.label), ['Explore Abroad', 'Compare India vs Abroad']);
+  assert.match(abroadCtx.text, /outside India/i);
+  assert.deepEqual(abroadCtx.chips.map((c) => c.label), ['Explore Abroad']);
+  // No Indian-university pitch or India-vs-Abroad offer once Abroad is chosen.
+  assert.equal(/Compare India/.test(abroadCtx.text), false);
 
   const indiaCtx = getDestinationContextPrompt('India');
   assert.deepEqual(indiaCtx.chips.map((c) => c.label), ['Explore India', 'Compare India vs Abroad']);

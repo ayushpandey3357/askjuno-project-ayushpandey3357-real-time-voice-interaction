@@ -14,6 +14,7 @@ import type {
   StudentProfile,
 } from '../types';
 import { validateEmail, validateName } from '../lib/validation';
+import { qualificationPlaceholder, universityPlaceholder } from '../lib/academicLevel';
 
 export function RichCardView({ card }: { card: ConversationRichCard }) {
   const icon =
@@ -169,7 +170,7 @@ export function AcademicProfileForm({
           <input
             value={form.qualification ?? ''}
             onChange={(e) => update('qualification', e.target.value)}
-            placeholder="e.g. B.Tech / B.Com / Class 12"
+            placeholder={qualificationPlaceholder(profile.level)}
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </FormField>
@@ -185,7 +186,7 @@ export function AcademicProfileForm({
           <input
             value={form.universityBoard ?? ''}
             onChange={(e) => update('universityBoard', e.target.value)}
-            placeholder="e.g. Mumbai University / CBSE"
+            placeholder={universityPlaceholder(profile.level)}
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </FormField>

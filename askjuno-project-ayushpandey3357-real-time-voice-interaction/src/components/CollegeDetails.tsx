@@ -14,7 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { recommend } from '../lib/recommender';
-import { feeInINR, formatFees } from '../data';
+import { annualCostINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card } from './ui';
 
@@ -30,7 +30,7 @@ export function CollegeDetails({
   onCompare: (c: College) => void;
 }) {
   const rec = recommend([college], profile)[0];
-  const affordable = feeInINR(college) <= Number(profile.budget || Infinity);
+  const affordable = annualCostINR(college) <= Number(profile.budget || Infinity);
 
   const sections = [
     {
@@ -38,11 +38,16 @@ export function CollegeDetails({
       icon: <Building2 className="size-4 text-indigo-600" />,
       content: college.campusLife,
     },
-    {
-      label: 'Programmes & courses',
-      icon: <GraduationCap className="size-4 text-indigo-600" />,
-      content: college.levels.join(', ') + ' · ' + college.courses.join(', '),
-    },
+    // When the provider lists individual courses, they get their own card below.
+    ...(college.courseDetails?.length
+      ? []
+      : [
+          {
+            label: 'Programmes & courses',
+            icon: <GraduationCap className="size-4 text-indigo-600" />,
+            content: college.levels.join(', ') + ' · ' + college.courses.join(', '),
+          },
+        ]),
     {
       label: 'Admission',
       icon: <ShieldCheck className="size-4 text-indigo-600" />,
@@ -86,7 +91,7 @@ export function CollegeDetails({
               )}
             </div>
             <p className="mt-1 flex items-center gap-1 text-sm text-neutral-500">
-              <MapPin className="size-3.5" /> {college.city}, {college.state}, {college.country}
+              <MapPin className="size-3.5" /> {formatCollegeLocation(college)}
             </p>
             <p className="mt-1 text-xs text-neutral-400">
               Data source: {college.source} · Last updated {college.lastUpdated}
@@ -108,6 +113,7 @@ export function CollegeDetails({
         {/* Quick stats */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="Annual fees" value={formatFees(college)} />
+          <Stat label="Est. all-in / yr" value={`₹${annualCostINR(college).toLocaleString('en-IN')}`} />
           <Stat
             label="Placement rate"
             value={college.placementRate ? `${college.placementRate}%` : '—'}
@@ -148,6 +154,47 @@ export function CollegeDetails({
               </ul>
             </div>
           )}
+        </Card>
+      )}
+
+      {/* Courses listed by the provider (portal/API rows) */}
+      {college.courseDetails && college.courseDetails.length > 0 && (
+        <Card>
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+            <GraduationCap className="size-4 text-indigo-600" /> Courses listed by {college.source}
+          </h3>
+          <div className="divide-y divide-neutral-100">
+            {college.courseDetails.map((course) => (
+              <div
+                key={`${course.name}-${course.level ?? ''}`}
+                className="flex flex-wrap items-center justify-between gap-2 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-neutral-800">{course.name}</p>
+                  <p className="text-xs text-neutral-400">
+                    {[course.level, course.duration].filter(Boolean).join(' · ') || 'Level not listed'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-sm text-neutral-600">{formatCourseFee(course)}</span>
+                  {course.url && (
+                    <a
+                      href={course.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-medium text-indigo-600 hover:underline"
+                    >
+                      Course page
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="pt-2 text-[11px] text-neutral-400">
+            Names, durations and fees are as listed by the provider; confirm current details with the
+            university before applying.
+          </p>
         </Card>
       )}
 

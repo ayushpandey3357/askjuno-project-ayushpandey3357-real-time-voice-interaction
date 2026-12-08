@@ -93,7 +93,7 @@ export function buildReportCSV(
   } else {
     lines.push(row([section, 'Entrance examination score', '']));
   }
-  lines.push(row([section, 'Annual tuition budget', profile.budgetSkipped ? 'Prefer not to share' : formatINR(profile.budget)]));
+  lines.push(row([section, 'Annual budget (tuition + living)', profile.budgetSkipped ? 'Prefer not to share' : formatINR(profile.budget)]));
   const fitAnswers = resolveProfileFitAnswers(profile);
   const fitResult = evaluateProfileFit(fitAnswers);
   if (fitResult) {
@@ -285,7 +285,7 @@ export function buildReportPDF(
     `Latest qualification: ${profile.academicQualification || 'Not provided'}`,
     `Career interest: ${profile.careerInterest || 'Not provided'}`,
     `Academic marks: ${profile.marks !== '' ? `${profile.marks}%` : 'Not provided'}`,
-    `Annual tuition budget: ${profile.budgetSkipped ? 'Not shared' : formatINR(profile.budget) || 'Not provided'}`,
+    `Annual budget (tuition + living): ${profile.budgetSkipped ? 'Not shared' : formatINR(profile.budget) || 'Not provided'}`,
     ...(fitResult ? [
       `Profile clarity snapshot: ${fitResult.specific}/5 specific details - ${fitResult.label}`,
       'Profile-fit note: planning aid only; not a psychometric test, ability assessment, or admission / visa prediction.',

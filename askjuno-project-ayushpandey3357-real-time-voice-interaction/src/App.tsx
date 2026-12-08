@@ -8,7 +8,9 @@
 // ============================================================================
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './lib/auth';
-import { MobileNav, NAV_ITEMS, Sidebar, type NavKey } from './components/Sidebar';
+import { MobileNav, NAV_ITEMS, Sidebar, type JourneyStep, type NavKey } from './components/Sidebar';
+import { getCompletedJourneySteps, getNextJourneyStep } from './lib/journey';
+import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
 import { Landing } from './components/Landing';
 import { AuthScreen } from './components/AuthScreen';
 import { GuestCounsellor } from './components/GuestCounsellor';
@@ -27,6 +29,27 @@ import { JunoMark } from './components/JunoMark';
 import type { StudentProfile } from './types';
 import { parseAudienceRole, roleFromGuestData, ROLE_STORAGE_KEY, type AudienceRole } from './lib/roles';
 
+// Account state stores a partial student profile; the journey helpers need the
+// full shape, so fill the gaps with empty values.
+function withProfileDefaults(profile: Partial<StudentProfile> | null | undefined): StudentProfile {
+  return {
+    destination: '', location: '', level: '', course: '', budget: '',
+    specialization: '', specializationSkipped: false,
+    academicQualification: '', qualificationSkipped: false,
+    careerInterest: '', careerInterestSkipped: false,
+    budgetCurrency: 'INR', totalBudget: '', hostelBudget: '',
+    needsScholarship: false, marks: '', marksUploaded: false,
+    extractedMarks: '', marksVerified: false, accommodation: '',
+    examName: '', passingYear: '', entranceScore: '',
+    studentName: '', parentName: '', parentRelationship: '',
+    studentEmail: '', phone: '',
+    servicesCompleted: false,
+    profileFitAnswers: { ...EMPTY_PROFILE_FIT_ANSWERS },
+    ...profile,
+    services: Array.isArray(profile?.services) ? profile.services : [],
+  };
+}
+
 type GuestView = 'landing' | 'guest' | 'signup' | 'auth';
 type View = GuestView | NavKey;
 
@@ -34,6 +57,7 @@ function AppShell() {
   const { user, loading, logout, authError, backendOffline, refresh, accountState, continueInDemoMode } = useAuth();
   const [view, setView] = useState<View>('landing');
   const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
   const [audienceRole, setAudienceRole] = useState<AudienceRole>(() =>
     parseAudienceRole(localStorage.getItem(ROLE_STORAGE_KEY)) ??
@@ -82,6 +106,22 @@ function AppShell() {
     );
   }
 
+  // Single Ask Juno logo pinned to the top-left of every view. Logged-in users
+  // get the sidebar drawer; guests get the dashboard drawer.
+  const loggedIn = Boolean(user) && !guestSignupPending;
+  const navigationOpen = loggedIn ? sidebarOpen : dashboardOpen;
+  const logoButton = (
+    <button
+      type="button"
+      onClick={() => (loggedIn ? setSidebarOpen((o) => !o) : setDashboardOpen((o) => !o))}
+      aria-label={navigationOpen ? 'Close navigation' : 'Open Ask Juno navigation'}
+      aria-expanded={navigationOpen}
+      className="fixed left-3 top-3 z-50 grid size-11 place-items-center rounded-xl border border-neutral-200 bg-white shadow-sm transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+    >
+      <JunoMark size={26} />
+    </button>
+  );
+
   // ---- Logged-in: sidebar + dashboard screens ----
   if (user && !guestSignupPending) {
     const navigate = (k: NavKey) => setView(k);
@@ -90,17 +130,25 @@ function AppShell() {
     const activeView = NAV_ITEMS.some((item) => item.key === view)
       ? view as NavKey
       : 'dashboard';
+    const journeyProfile = withProfileDefaults(accountState?.profile);
+    const sidebarProgress = {
+      completedSteps: getCompletedJourneySteps(journeyProfile) as JourneyStep[],
+      currentStep: getNextJourneyStep(journeyProfile) as JourneyStep,
+    };
     return (
-      <div className="flex min-h-full bg-paper md:h-full">
+      <div className="min-h-full bg-paper">
+        {logoButton}
         <Sidebar
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
           active={activeView}
           onNavigate={navigate}
           onLogout={handleLogout}
           userName={user.fullName}
           visibleKeys={visibleKeys}
-          onBrandClick={() => setView('dashboard')}
+          progress={sidebarProgress}
         />
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main className="min-w-0 pl-16 md:pl-20">
           <MobileNav active={activeView} onNavigate={navigate} visibleKeys={visibleKeys} onLogout={isLocalDemo ? handleLogout : undefined} />
           <div className="min-h-full p-4 sm:p-6 lg:p-8">
             {activeView === 'dashboard' && <Dashboard onNavigate={navigate} />}
@@ -162,7 +210,9 @@ function AppShell() {
   if (view === 'landing') {
     return (
       <>
+        {logoButton}
         <Landing
+          showBrand={false}
           onStart={startGuest}
           onAccount={() => setView('auth')}
           onOpenDashboard={() => setDashboardOpen(true)}
@@ -181,24 +231,7 @@ function AppShell() {
 
   return (
     <div className="min-h-full bg-paper">
-      <header className="border-b border-neutral-200 bg-white/80 backdrop-blur sticky top-0 z-10">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-5 py-3.5">
-          <button
-            type="button"
-            onClick={() => setDashboardOpen(true)}
-            aria-label="Open Ask Juno Dashboard"
-            className="group flex items-center gap-2.5 rounded-full py-1 pr-3 text-left transition hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
-          >
-            <span className="transition group-hover:brightness-110">
-              <JunoMark size={32} />
-            </span>
-            <span className="text-left">
-              <span className="block font-serif text-base leading-none group-hover:text-indigo-700">Ask Juno</span>
-              <span className="block text-[11px] text-neutral-500">AI admission guidance</span>
-            </span>
-          </button>
-        </div>
-      </header>
+      {logoButton}
 
       {backendOffline && (
         <div role="status" className="mx-auto mt-4 flex max-w-5xl flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
@@ -231,7 +264,7 @@ function AppShell() {
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-5xl px-5 py-6">
+      <main className="mx-auto w-full max-w-5xl px-5 py-6 pt-16">
         {view === 'guest' && (
           <GuestCounsellor
             initialPrompt={initialPrompt}

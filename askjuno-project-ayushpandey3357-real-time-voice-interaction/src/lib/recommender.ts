@@ -11,7 +11,7 @@
 // admitted. Colleges missing data are not penalised; the gap is explained.
 // ============================================================================
 
-import { feeInINR } from '../data';
+import { annualCostINR, feeInINR } from '../data';
 import type {
   College,
   ProgrammeLevel,
@@ -53,18 +53,19 @@ export function scoreCollege(
 
   // 1. Budget compatibility (max 30)
   if (budget > 0) {
-    const fee = feeInINR(college);
+    // Compare all-in annual cost (tuition + living) with the stated budget.
+    const fee = annualCostINR(college);
     if (fee <= budget) {
       const ratio = fee / budget;
       const pts = 30 - Math.round(ratio * 20);
       score += Math.max(10, pts);
       reasons.push(
-        `Annual fees (${fee.toLocaleString('en-IN')} INR) fit your budget.`
+        `Estimated annual cost, tuition + living (${fee.toLocaleString('en-IN')} INR) fits your budget.`
       );
     } else {
       score += 5;
       reasons.push(
-        `Annual fees (${fee.toLocaleString('en-IN')} INR) exceed your budget — this is a stretch financially.`
+        `Estimated annual cost, tuition + living (${fee.toLocaleString('en-IN')} INR) exceeds your budget — this is a stretch financially.`
       );
     }
   } else {

@@ -19,9 +19,24 @@ const CLIENT_SECRET = process.env.PORTAL_CLIENT_SECRET || '';
 const TIMEOUT_MS = Number(process.env.PORTAL_TIMEOUT_MS) || 4000;
 const CACHE_TTL_MS = Number(process.env.PORTAL_CACHE_TTL_MS) || 5 * 60 * 1000;
 const PAGE_LIMIT = 200; // /courses limit cap
+const MAX_PAGES = 5; // upper bound while paging /courses
+
+// The portal usually runs on its own port; Ask Juno defaults to 3001 too, so a
+// PORTAL_API_URL pointing at this same server would call back into itself.
+function pointsAtSelf() {
+  if (!BASE_URL) return false;
+  try {
+    const target = new URL(BASE_URL);
+    const selfPort = String(Number(process.env.PORT) || 3001);
+    const loopback = ['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]'];
+    return loopback.includes(target.hostname) && (target.port || '80') === selfPort;
+  } catch {
+    return false;
+  }
+}
 
 export function portalEnabled() {
-  return Boolean(BASE_URL && CLIENT_ID && CLIENT_SECRET);
+  return Boolean(BASE_URL && CLIENT_ID && CLIENT_SECRET) && !pointsAtSelf();
 }
 
 // ---------------------------------------------------------------------------
@@ -48,12 +63,16 @@ function countryEntry(raw) {
 }
 
 // Portal course/level codes -> Ask Juno course categories and programme levels.
+// Portal subjects are free text and the API matches them case-insensitively as
+// a substring, so short stems cover the common spellings.
 const PORTAL_SUBJECTS = {
-  'Computer Science': 'Computer Science',
+  'Computer Science': 'Computer',
   Engineering: 'Engineering',
-  Medical: 'Medicine',
+  Medical: 'Medic',
   Law: 'Law',
-  Arts: 'Arts',
+  Management: 'Management',
+  Commerce: 'Commerce',
+  Arts: 'Art',
   Science: 'Science',
 };
 
@@ -79,14 +98,23 @@ function categoryFor(text) {
 }
 
 /** Map Ask Juno destination/location strings to the portal country filter. */
-function mapCountries(destination, location) {
+export function mapPortalCountryFilter(destination, location) {
   if (destination === 'India') return 'India';
   const names = new Set();
   for (const part of String(location || '').split(',')) {
     const entry = countryEntry(part);
-    if (entry) names.add(entry.name);
+    if (entry && entry.name !== 'India') names.add(entry.name);
   }
-  return [...names].join(',');
+  if (names.size > 0) return [...names].join(',');
+  if (destination === 'Abroad') {
+    // No country picked yet: query every non-Indian destination instead of
+    // sending no filter at all, which would return Indian universities the
+    // student explicitly ruled out (and could exhaust the page budget).
+    return [...new Set(Object.values(COUNTRIES).map((entry) => entry.name))]
+      .filter((name) => name !== 'India')
+      .join(',');
+  }
+  return '';
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +199,7 @@ async function authorizedGet(pathname, params) {
  * Commission data is intentionally not mapped: it is internal partner data
  * and must never be exposed to students in the app.
  */
-function mapPortalCourses(items) {
+export function mapPortalCourses(items) {
   if (!Array.isArray(items)) return [];
 
   const groups = new Map();
@@ -183,7 +211,7 @@ function mapPortalCourses(items) {
 
     let group = groups.get(key);
     if (!group) {
-      group = { university, categories: new Set(), levels: new Set(), fee: null, url: '' };
+      group = { university, categories: new Set(), levels: new Set(), fee: null, url: '', courses: new Map() };
       groups.set(key, group);
     }
 
@@ -197,6 +225,31 @@ function mapPortalCourses(items) {
       group.fee = { amount, currency: String(tuition.currency || 'USD') };
     }
     if (!group.url && typeof course.url === 'string' && course.url) group.url = course.url;
+
+    // Keep the individual course rows: the app presents programme names,
+    // levels, durations and fees, not just "this university teaches Management".
+    const courseName = String(course.name || '').trim();
+    if (courseName && group.courses.size < 40) {
+      const courseKey = `${courseName.toLowerCase()}|${level || ''}`;
+      if (!group.courses.has(courseKey)) {
+        const rawDuration = course.duration ?? course.duration_months;
+        const duration =
+          typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+            ? `${rawDuration} months`
+            : typeof rawDuration === 'string' && rawDuration.trim()
+              ? rawDuration.trim()
+              : '';
+        group.courses.set(courseKey, {
+          name: courseName.slice(0, 120),
+          ...(level ? { level } : {}),
+          ...(duration ? { duration: duration.slice(0, 40) } : {}),
+          ...(Number.isFinite(amount) && amount > 0
+            ? { fee: amount, currency: String(tuition.currency || 'USD') }
+            : {}),
+          ...(typeof course.url === 'string' && course.url ? { url: course.url.slice(0, 400) } : {}),
+        });
+      }
+    }
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -211,6 +264,7 @@ function mapPortalCourses(items) {
     const country = String(u.country || '').trim();
     const categories = [...group.categories];
     const levels = [...group.levels];
+    const courseDetails = [...group.courses.values()].sort((a, b) => a.name.localeCompare(b.name));
 
     colleges.push({
       id: `portal-${key}`,
@@ -222,6 +276,7 @@ function mapPortalCourses(items) {
       type: categories.find((category) => category !== 'Other') || 'Multidisciplinary',
       levels: levels.length ? levels : ["Bachelor's"],
       courses: categories,
+      courseDetails,
       annualFees: group.fee?.amount ?? 0,
       currency: group.fee?.currency ?? 'USD',
       cutoff: { Diploma: 0, "Bachelor's": 0, "Master's": 0, 'PG Diploma': 0, PhD: 0 },
@@ -265,8 +320,21 @@ function cacheSet(key, value) {
 }
 
 async function fetchPortalCourses(params) {
-  const data = await authorizedGet('/courses', { ...params, limit: PAGE_LIMIT, sort: 'name' });
-  return mapPortalCourses(data?.items);
+  const rows = [];
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const data = await authorizedGet('/courses', {
+      ...params,
+      limit: PAGE_LIMIT,
+      offset: page * PAGE_LIMIT,
+      sort: 'name',
+    });
+    const items = Array.isArray(data?.items) ? data.items : [];
+    rows.push(...items);
+    const total = Number(data?.total);
+    if (items.length < PAGE_LIMIT) break;
+    if (Number.isFinite(total) && rows.length >= total) break;
+  }
+  return mapPortalCourses(rows);
 }
 
 /**
@@ -277,7 +345,7 @@ export async function fetchPortalColleges(profile = {}) {
   if (!portalEnabled()) return [];
 
   const params = {
-    country: mapCountries(profile.destination, profile.location),
+    country: mapPortalCountryFilter(profile.destination, profile.location),
     level: LEVEL_TO_PORTAL[profile.level] || '',
     subject: PORTAL_SUBJECTS[profile.course] || '',
   };
@@ -285,7 +353,12 @@ export async function fetchPortalColleges(profile = {}) {
   const cached = cacheGet(key);
   if (cached) return cached;
 
-  const colleges = await fetchPortalCourses(params);
+  let colleges = await fetchPortalCourses(params);
+  // Subject strings differ between catalogues; if the mapped subject finds
+  // nothing, retry once without it so country/level matches still surface.
+  if (colleges.length === 0 && params.subject) {
+    colleges = await fetchPortalCourses({ ...params, subject: '' });
+  }
   cacheSet(key, colleges);
   return colleges;
 }

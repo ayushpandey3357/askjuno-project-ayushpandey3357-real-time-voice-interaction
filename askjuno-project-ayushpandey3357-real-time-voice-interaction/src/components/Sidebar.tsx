@@ -15,9 +15,9 @@ import {
   Sparkles,
   CheckCircle2,
   Circle,
+  X,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import { JunoMark } from './JunoMark';
 
 export type NavKey =
   | 'dashboard'
@@ -85,67 +85,65 @@ export function Sidebar({
   onLogout,
   userName,
   visibleKeys,
-  onBrandClick,
   progress,
+  open,
+  onClose,
 }: {
   active: NavKey;
   onNavigate: (key: NavKey) => void;
   onLogout: () => void;
   userName: string;
   visibleKeys?: NavKey[];
-  onBrandClick?: () => void;
   progress?: SidebarProgressProps;
+  open: boolean;
+  onClose?: () => void;
 }) {
   const totalSteps = 11; // Journey step count
   const completedCount = progress?.completedSteps?.length ?? 0;
   const completion = Math.round((completedCount / totalSteps) * 100);
 
   return (
-    <aside
-      className="hidden h-full w-60 shrink-0 flex-col border-r border-neutral-200 bg-white md-flex"
-      aria-label="Main navigation"
-    >
-      {/* Brand — opens the AskJuno Dashboard */}
-      <button
-        type="button"
-        onClick={onBrandClick ?? (() => onNavigate('dashboard'))}
-        aria-label="Open Ask Juno Dashboard"
-        className="group flex items-center gap-2.5 rounded-xl px-5 py-5 text-left transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-inset"
+    <>
+      {open && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={onClose}
+          className="fixed inset-0 z-30 cursor-default bg-neutral-900/30"
+        />
+      )}
+      <aside
+        className="fixed left-0 top-0 z-40 flex h-screen w-60 shrink-0 flex-col border-r border-neutral-200 bg-white pt-14 transition-transform duration-300 ease-out"
+        style={{ translate: open ? '0px' : '-100%' }}
+        aria-label="Main navigation"
+        aria-hidden={!open}
       >
-        <div className="transition group-hover:brightness-110">
-          <JunoMark size={32} />
-        </div>
-        <div className="leading-tight">
-          <div className="font-serif text-base text-neutral-900 group-hover:text-[#3047F0]">
-            Ask Juno
-          </div>
-          <div className="text-[10px] tracking-[0.08em] text-neutral-400 uppercase">
-            Admission platform
-          </div>
-        </div>
-      </button>
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close navigation"
+          className="absolute right-2 top-2 grid size-9 place-items-center rounded-lg text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          <X className="size-4" />
+        </button>
+      )}
 
       {/* Progress summary at top of sidebar */}
-      {progress && (
-        <div
-          className="p-3 border-b border-neutral-200 bg-neutral-50 text-xs text-neutral-600"
-        >
-          <div className="flex items-center gap-2 mb-1">
-            <Circle
-              className="size-3 shrink-0"
-              style={{ color: completion >= 100 ? 'emerald-500' : 'indigo-500' }}
-            />
-            <span>{completedCount} of {totalSteps} steps completed</span>
-          </div>
-          <div className="h-1.5 rounded-full bg-neutral-200 overflow-hidden">
-            <div
-              className={
-                `h-full rounded-full bg-indigo-500 transition-all ease-out ${completion >= 100 ? 'w-full' : `width:${completion}%`}`
-              }
-            />
-          </div>
+      <div className="border-b border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-600">
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="font-medium text-neutral-700">
+            {completedCount} of {totalSteps} steps completed
+          </span>
+          <span className="text-[10px] font-semibold text-neutral-400">{completion}%</span>
         </div>
-      )}
+        <div className="h-1.5 overflow-hidden rounded-full bg-neutral-200">
+          <div
+            className={`h-full rounded-full transition-all ease-out ${completion >= 100 ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+            style={{ width: `${completion}%` }}
+          />
+        </div>
+      </div>
 
       {/* Nav */}
       <nav className="flex-1 space-y-0.5 px-3 py-2">
@@ -159,7 +157,10 @@ export function Sidebar({
           return (
             <button
               key={item.key}
-              onClick={() => onNavigate(item.key)}
+              onClick={() => {
+                onNavigate(item.key);
+                onClose?.();
+              }}
               className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${isActive ? 'bg-indigo-50 text-indigo-700' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-800'}`}
             >
               <item.icon className="size-[18px]" />
@@ -197,7 +198,8 @@ export function Sidebar({
           <LogOut className="size-[18px]" /> Logout
         </button>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }
 

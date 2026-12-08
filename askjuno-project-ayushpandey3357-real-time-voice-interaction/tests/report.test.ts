@@ -67,7 +67,8 @@ test('parent PDF and CSV reports describe the same student profile with parent c
   assert.match(pdf, /FAMILY COLLEGE EXPLORATION/);
   assert.match(pdf, /Parent or guardian: Asha Parent/);
   assert.match(pdf, /Student: Riya Student/);
-  assert.match(pdf, /Annual tuition budget: Not shared/);
+      // Parentheses are escaped inside the PDF stream.
+    assert.match(pdf, /Annual budget .{0,3}tuition \+ living.{0,3}: Not shared/);
   assert.match(csv, /Parent \/ guardian,Asha Parent/);
   assert.match(csv, /Student's name,Riya Student/);
 });

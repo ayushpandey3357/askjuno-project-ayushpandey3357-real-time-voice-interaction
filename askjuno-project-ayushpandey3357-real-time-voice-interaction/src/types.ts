@@ -54,6 +54,18 @@ export type AccommodationPreference =
   | 'No accommodation required'
   | 'Need recommendations';
 
+// One course row as listed by a provider (portal/API). Kept separate from the
+// college-level `courses` categories so the actual programme names, levels,
+// durations and fees can be shown to the student.
+export interface CollegeCourse {
+  name: string;
+  level?: ProgrammeLevel | '';
+  duration?: string;
+  fee?: number; // in `currency`, as listed by the provider
+  currency?: string;
+  url?: string;
+}
+
 export interface College {
   id: string;
   name: string;
@@ -78,6 +90,7 @@ export interface College {
   accreditation: string;
   ranking?: string; // e.g. NIRF rank if available
   programmeDuration?: string;
+  courseDetails?: CollegeCourse[];
   scholarshipInfo?: string;
   applicationDeadline?: string;
   accommodationEstimate?: string;
@@ -126,7 +139,7 @@ export interface StudentProfile {
   parentRelationship?: string;
   level: ProgrammeLevel | '';
   course: CourseCategory | '';
-  budget: number | ''; // annual tuition budget (INR)
+  budget: number | ''; // all-in annual budget (INR: tuition + living)
   budgetCurrency: string;
   totalBudget: number | '';
   hostelBudget: number | ''; // monthly accommodation budget

@@ -24,7 +24,7 @@
 // provider is integrated. See README "External dependencies".
 // ============================================================================
 
-import { COLLEGES, FX_TO_INR } from '../data';
+import { COLLEGES, annualCostINR } from '../data';
 import type { College, CourseCategory, Destination, ProgrammeLevel } from '../types';
 
 // Union of valid course categories (used to validate live-API course strings).
@@ -330,10 +330,12 @@ export function applyFilters(
     return true;
   });
 
-  // budget (convert fee to INR) — prefer in-budget options when available,
-  // otherwise keep options so scholarships/loan guidance still shows relevant universities
+  // budget — compared on the ALL-IN annual cost (tuition + living), the basis the
+  // student was asked about; tuition alone made foreign years look far cheaper.
+  // Prefer in-budget options when available, otherwise keep options so
+  // scholarships/loan guidance still shows relevant universities.
   if (budget > 0) {
-    const withinBudget = (c: College) => c.annualFees * (FX_TO_INR[c.currency] ?? 1) <= budget;
+    const withinBudget = (c: College) => annualCostINR(c) <= budget;
     if (destination === 'Both') {
       // Keep both sides of the comparison: a single affordable Indian option
       // must not wipe out every international option the student asked about.

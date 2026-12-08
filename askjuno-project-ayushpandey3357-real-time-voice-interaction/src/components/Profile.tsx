@@ -10,6 +10,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Card, Button, LoadingState } from './ui';
 import { ACCOMMODATION_OPTIONS } from '../data';
+import { examPlaceholder, qualificationPlaceholder } from '../lib/academicLevel';
 import type { ProgrammeLevel, CourseCategory } from '../types';
 
 const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", "Master's", 'PG Diploma', 'PhD'];
@@ -151,10 +152,10 @@ export function Profile() {
         <SectionTitle title="Academic" />
         <Grid>
           <Field label="Highest qualification">
-            <input value={qualification} onChange={(e) => setQualification(e.target.value)} placeholder="e.g. 12th / Diploma" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
+            <input value={qualification} onChange={(e) => setQualification(e.target.value)} placeholder={qualificationPlaceholder(programme)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Examination">
-            <input value={examName} onChange={(e) => setExamName(e.target.value)} placeholder="e.g. JEE Main" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
+            <input value={examName} onChange={(e) => setExamName(e.target.value)} placeholder={examPlaceholder(programme)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Marks / percentage (%)">
             <input type="number" value={marks} onChange={(e) => setMarks(e.target.value)} placeholder="e.g. 94" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
@@ -163,7 +164,7 @@ export function Profile() {
             <input value={passingYear} onChange={(e) => setPassingYear(e.target.value)} placeholder="e.g. 2025" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Entrance exam">
-            <input value={entranceExam} onChange={(e) => setEntranceExam(e.target.value)} placeholder="e.g. JEE Advanced" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
+            <input value={entranceExam} onChange={(e) => setEntranceExam(e.target.value)} placeholder={examPlaceholder(programme)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Entrance score (%)">
             <input type="number" value={entranceScore} onChange={(e) => setEntranceScore(e.target.value)} placeholder="e.g. 91" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />

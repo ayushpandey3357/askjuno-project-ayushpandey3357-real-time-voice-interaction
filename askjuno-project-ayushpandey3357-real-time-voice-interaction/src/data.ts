@@ -1,3 +1,5 @@
+import { countryKeyFromLocation, livingPerYearFor } from './lib/destinationCost.ts';
+
 // ============================================================================
 // ASK JUNO — mock data layer (fallback when live APIs are unavailable)
 // ============================================================================
@@ -835,14 +837,16 @@ export const ABROAD_COUNTRIES = [
   'Other',
 ];
 
-// Predefined total budget options (INR) aligned with AskJuno affordability bands.
-export const BUDGET_PRESETS = [
-  { label: 'Under ₹10 lakh', value: 1000000 },
-  { label: '₹10–20 lakh', value: 2000000 },
-  { label: '₹20–35 lakh', value: 3500000 },
-  { label: '₹35–50 lakh', value: 5000000 },
-  { label: '₹50 lakh+', value: 7500000 },
-];
+// Budget bands and destination cost ranges live in one table
+// (src/lib/destinationCost.ts) so the chips, the cost snapshot and the budget
+// checks can never disagree. Re-exported here for existing imports.
+export {
+  BUDGET_PRESETS,
+  BUDGET_PRESETS_ABROAD,
+  budgetPresetsFor,
+  budgetLabelFor,
+  abroadCostFloorINR,
+} from './lib/destinationCost.ts';
 
 export interface FreeBenefitItem {
   id: string;
@@ -949,7 +953,29 @@ export function feeInINR(c: College): number {
   return c.annualFees * (FX_TO_INR[c.currency] ?? 1);
 }
 
+/** Estimated all-in annual cost in INR: tuition + illustrative living costs. */
+export function annualCostINR(c: College): number {
+  return feeInINR(c) + livingPerYearFor(countryKeyFromLocation(c.country), c.currency);
+}
+
+
 export function formatFees(c: College): string {
   const sym = c.currency === 'INR' ? '₹' : c.currency === 'EUR' ? '€' : c.currency === 'GBP' ? '£' : '$';
   return `${sym}${c.annualFees.toLocaleString('en-IN')} / year`;
+}
+
+/** "City, State, Country" with blank parts skipped (API rows often lack a city). */
+export function formatCollegeLocation(c: College): string {
+  const parts = [c.city, c.state, c.country].map((part) => part?.trim()).filter(Boolean);
+  return parts.length ? parts.join(', ') : 'Location not listed';
+}
+
+/** One course row's fee, in the currency the provider listed it in. */
+export function formatCourseFee(course: { fee?: number; currency?: string }): string {
+  if (!course.fee || course.fee <= 0) return 'Fee not listed';
+  const currency = (course.currency || 'INR').toUpperCase();
+  if (currency === 'INR') return `₹${course.fee.toLocaleString('en-IN')} / yr`;
+  const symbol =
+    currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'AUD' ? 'A$' : currency === 'CAD' ? 'C$' : '$';
+  return `${symbol}${course.fee.toLocaleString('en-IN')} / yr`;
 }

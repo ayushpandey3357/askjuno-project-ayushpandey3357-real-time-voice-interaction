@@ -11,7 +11,7 @@ import {
   Trash2,
   ArrowUpRight,
 } from 'lucide-react';
-import { COLLEGES, SERVICES, feeInINR, formatFees } from '../data';
+import { COLLEGES, SERVICES, annualCostINR, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Card, EmptyState } from './ui';
 
@@ -150,7 +150,7 @@ export function StudentDashboard({
                   </button>
                 </div>
                 <div className="mt-2">
-                  <Badge tone={feeInINR(c) <= Number(profile.budget || Infinity) ? 'emerald' : 'amber'}>
+                  <Badge tone={annualCostINR(c) <= Number(profile.budget || Infinity) ? 'emerald' : 'amber'}>
                     {feeInININRLabel(c, profile.budget)}
                   </Badge>
                 </div>
@@ -189,7 +189,7 @@ function ProfileRow({ label, value }: { label: string; value: string }) {
 
 function feeInININRLabel(c: College, budget: number | ''): string {
   if (!budget) return 'Budget unknown';
-  return feeInINR(c) <= Number(budget) ? 'In budget' : 'Above budget';
+  return annualCostINR(c) <= Number(budget) ? 'In budget' : 'Above budget';
 }
 
 function computeProgress(profile: StudentProfile) {

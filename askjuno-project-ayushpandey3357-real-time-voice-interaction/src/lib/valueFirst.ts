@@ -1,4 +1,11 @@
 import { COLLEGES, LOANS, SCHOLARSHIPS, SERVICES, formatFees } from '../data.ts';
+import {
+  ABROAD_COST_FALLBACK,
+  DESTINATION_COSTS,
+  costFloorForProfile,
+  countryKeyFromLocation,
+  formatLakhRange,
+} from './destinationCost.ts';
 import type {
   College,
   ConversationRichCard,
@@ -309,22 +316,17 @@ export function getDestinationContextPrompt(
 } {
   const subject = role === 'parent' ? 'your student' : 'you';
   if (choice === 'Abroad') {
+    // The student already chose Abroad — stay international here. Pitching
+    // Indian universities now would undercut the choice they just made.
     return {
       text:
-        `Studying abroad can offer international exposure, access to global universities, specialised programmes and opportunities to experience different education systems.\n\n` +
-        `But here's something worth knowing:\n` +
-        `India is also becoming a strong destination for higher education. Depending on ${role === 'parent' ? "your student's" : 'your'} course, budget and career goals, studying in India may offer:\n` +
-        `• Lower overall education costs\n` +
-        `• Strong industry connections in certain fields\n` +
-        `• Access to reputed institutions\n` +
-        `• More affordable living arrangements\n` +
-        `• Easier access to family and local networks\n\n` +
-        `Both options have their advantages. Let's find out which one makes more sense for ${subject}.\n` +
-        `Would you like to explore universities abroad, or compare India and abroad together?`,
-      chips: [
-        { label: 'Explore Abroad', value: 'Explore Abroad' },
-        { label: 'Compare India vs Abroad', value: 'Compare India vs Abroad' },
-      ],
+        `Good — studying abroad can mean specialised programmes, international faculty and post-study work routes.\n\n` +
+        `Three things usually decide the outcome:\n` +
+        `• All-in cost (tuition + living) and how ${subject} plans to fund it\n` +
+        `• What the country asks for — grades, an English test, and sometimes GMAT/GRE or a portfolio\n` +
+        `• Visa and post-study work rules, which differ by country and change often\n\n` +
+        `I'll keep every university I show ${subject} outside India. Let's narrow the countries that fit ${role === 'parent' ? "your student's" : 'your'} course, budget and eligibility.`,
+      chips: [{ label: 'Explore Abroad', value: 'Explore Abroad' }],
     };
   }
   if (choice === 'India') {
@@ -419,9 +421,27 @@ export function getProgrammeLevelInsight(
   return `${duration} This is a broad illustrative guide, not a promise: duration, entry criteria, and tuition vary by country, institution, and course.`;
 }
 
+// Keep the "established destinations" list aligned with what the student chose:
+// an Abroad student should not be shown Indian options, and an India student
+// should not be nudged abroad.
+function destinationsForChoice(list: string, destination?: StudentProfile['destination']): string {
+  const entries = list.split(',').map((item) => item.trim()).filter(Boolean);
+  const isIndia = (entry: string) => /^india\b/i.test(entry);
+  if (destination === 'India') {
+    const india = entries.filter(isIndia);
+    return india.length ? india.join(', ') : 'India';
+  }
+  if (destination === 'Abroad') {
+    const abroad = entries.filter((entry) => !isIndia(entry));
+    return abroad.length ? abroad.join(', ') : list;
+  }
+  return list;
+}
+
 export function buildCourseInsightCard(
   course: string,
   specialization?: string,
+  destination?: StudentProfile['destination'],
 ): ConversationRichCard {
   const detail = COURSE_RICH_DETAILS[course] ?? COURSE_RICH_DETAILS.Other;
   return {
@@ -433,7 +453,7 @@ export function buildCourseInsightCard(
       { label: 'What students learn', value: detail.whatYouLearn },
       { label: 'Typical career pathways', value: detail.careerPathways },
       { label: 'Relevant industries', value: detail.industries },
-      { label: 'Established destinations', value: detail.topCountries },
+      { label: 'Established destinations', value: destinationsForChoice(detail.topCountries, destination) },
     ],
     note: 'Course modules and career outcomes vary by university and individual profile; explore curriculum details directly.',
   };
@@ -478,7 +498,10 @@ export function recommendInterestMatches(interestChoice: string): {
   }
 }
 
-export function buildBudgetBreakdownCard(profile: StudentProfile): ConversationRichCard {
+export function buildBudgetBreakdownCard(
+  profile: StudentProfile,
+  narrative?: string,
+): ConversationRichCard {
   const isIndiaOnly = profile.destination === 'India';
   const primaryCountry = profile.location.split(',')[0]?.trim() || (isIndiaOnly ? 'India' : 'Abroad');
   const budgetAmount = Number(profile.budget) || 0;
@@ -490,49 +513,22 @@ export function buildBudgetBreakdownCard(profile: StudentProfile): ConversationR
         ? 'Scholarship / loan focused'
         : 'Flexible / exploring';
 
-  let tuitionEstimate = '₹1–8 lakh / year (varies widely by public vs private institutions)';
-  let livingEstimate = '₹1.2–3 lakh / year (hostel or shared PG + meals)';
-  let totalEstimate = '₹2.5–11 lakh / year';
-  let scholarshipNote = 'Merit-cum-Means, Central Sector, GATE/CUET & institute fee waivers';
+  // All figures come from the shared destination cost table, so the chip bands,
+  // this card and the budget checks always agree.
+  const countryKey = isIndiaOnly ? 'india' : countryKeyFromLocation(profile.location);
+  const cost = countryKey ? DESTINATION_COSTS[countryKey] : ABROAD_COST_FALLBACK;
+  const totalRange: [number, number] = [
+    cost.tuitionLakh[0] + cost.livingLakh[0],
+    cost.tuitionLakh[1] + cost.livingLakh[1],
+  ];
+
+  let tuitionEstimate = `${formatLakhRange(cost.tuitionLakh)} / year${cost.tuitionNote ? ` ${cost.tuitionNote}` : ''}`;
+  let livingEstimate = `${formatLakhRange(cost.livingLakh)} / year${cost.livingNote ? ` ${cost.livingNote}` : ''}`;
+  let totalEstimate = `${formatLakhRange(totalRange)} / year${cost.totalNote ? ` ${cost.totalNote}` : ''}`;
+  let scholarshipNote = cost.scholarship;
 
   const comparingBoth =
     profile.destination === 'Both' && Boolean(profile.location) && profile.location !== 'Open to suggestions';
-  if (!isIndiaOnly) {
-    const key = primaryCountry.toLowerCase();
-    if (key === 'germany') {
-      tuitionEstimate = '₹0–4 lakh / year at many public universities (higher at private/MBA schools)';
-      livingEstimate = '₹9–12 lakh / year (blocked account / living benchmark)';
-      totalEstimate = '₹9–16 lakh / year';
-      scholarshipNote = 'DAAD scholarships, Deutschlandstipendium & university waivers';
-    } else if (key === 'uk' || key === 'ireland') {
-      tuitionEstimate = '₹15–35 lakh / year (1-year Master’s reduces total living cost)';
-      livingEstimate = '₹10–15 lakh / year';
-      totalEstimate = '₹25–50 lakh total (for 1-year PG)';
-      scholarshipNote = key === 'uk'
-        ? 'Chevening, Commonwealth, GREAT & university merit bursaries'
-        : 'Government of Ireland IES & Trinity/UCD Global Excellence awards';
-    } else if (key === 'australia' || key === 'new zealand') {
-      tuitionEstimate = '₹18–32 lakh / year';
-      livingEstimate = '₹10–14 lakh / year';
-      totalEstimate = '₹28–46 lakh / year';
-      scholarshipNote = 'Destination Australia, Manaaki NZ & 10–30% university merit bursaries';
-    } else if (key === 'usa' || key === 'united states') {
-      tuitionEstimate = '₹18–50 lakh / year depending on public vs private university';
-      livingEstimate = '₹10–16 lakh / year';
-      totalEstimate = '₹28–65 lakh / year';
-      scholarshipNote = 'Fulbright-Nehru, university assistantships & merit awards';
-    } else if (key === 'canada') {
-      tuitionEstimate = '₹18–35 lakh / year depending on public vs private university';
-      livingEstimate = '₹10–14 lakh / year';
-      totalEstimate = '₹28–49 lakh / year';
-      scholarshipNote = 'Lester B. Pearson, university merit awards & assistantships';
-    } else {
-      tuitionEstimate = '₹18–50 lakh / year depending on public vs private university';
-      livingEstimate = '₹10–16 lakh / year';
-      totalEstimate = '₹28–65 lakh / year';
-      scholarshipNote = 'University merit awards, assistantships & need-based aid';
-    }
-  }
 
   if (comparingBoth) {
     tuitionEstimate = `India ₹1–8 lakh / year · ${primaryCountry} ${tuitionEstimate}`;
@@ -540,6 +536,16 @@ export function buildBudgetBreakdownCard(profile: StudentProfile): ConversationR
     totalEstimate = `India ₹2.5–11 lakh / year · ${primaryCountry} ${totalEstimate}`;
     scholarshipNote = `India: Merit-cum-Means, Central Sector & GATE/CUET waivers · ${primaryCountry}: ${scholarshipNote}`;
   }
+
+  // Say plainly whether the stated budget reaches this destination's realistic
+  // cost floor, so a ₹15 lakh budget is never left implying Canada is affordable.
+  const costFloor = isIndiaOnly ? null : costFloorForProfile(cost);
+  const budgetFit =
+    costFloor && budgetAmount > 0 && profile.destination !== 'Both'
+      ? narrative?.trim() || (budgetAmount < costFloor
+        ? `Your ₹${budgetAmount.toLocaleString('en-IN')} budget is below the typical ${primaryCountry} floor of about ₹${Math.round(costFloor / 100000)} lakh a year all-in — this destination would need a scholarship, an education loan, or a lower-cost country such as Germany.`
+        : `Your ₹${budgetAmount.toLocaleString('en-IN')} budget reaches the lower end of ${primaryCountry} all-in costs (about ₹${Math.round(costFloor / 100000)} lakh a year and up). Confirm exact fees with each university.`)
+      : null;
 
   return {
     kind: 'budget-breakdown',
@@ -551,6 +557,7 @@ export function buildBudgetBreakdownCard(profile: StudentProfile): ConversationR
       { label: 'Total estimated cost', value: totalEstimate },
       { label: 'Scholarship possibilities', value: scholarshipNote },
       { label: 'Education loan options', value: 'SBI Global Ed-Vantage, PNB Udaan & bank/NBFC secured or non-collateral options' },
+      ...(budgetFit ? [{ label: 'Fit with your stated budget', value: budgetFit }] : []),
     ],
     note: 'Your budget doesn’t necessarily define your opportunities. Estimates are illustrative; verify exact tuition, living costs, and lender terms directly.',
   };
@@ -570,7 +577,9 @@ export function buildProfileFitReportCard(profile: StudentProfile): Conversation
         : profile.location && profile.location !== 'Open to suggestions'
           ? profile.location
           : answers.priorities.toLowerCase().includes('afford')
-            ? 'Germany, Ireland, Canada & India (value-focused destinations)'
+            ? profile.destination === 'Abroad'
+              ? 'Germany, Ireland, Canada & Netherlands (value-focused destinations)'
+              : 'Germany, Ireland, Canada & India (value-focused destinations)'
             : 'Australia, UK, Canada & USA';
 
   const programmeSummary = [profile.level || 'Degree programme', profile.course || 'Preferred discipline', profile.specialization]
