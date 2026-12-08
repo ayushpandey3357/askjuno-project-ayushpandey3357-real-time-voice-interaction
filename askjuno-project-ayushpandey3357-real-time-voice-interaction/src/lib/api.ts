@@ -12,8 +12,9 @@ import type {
   ApplicationStatus,
   AcademicDocument,
 } from '../types';
+import { API_BASE } from './apiBase';
 
-const BASE = '/api';
+const BASE = API_BASE;
 
 function getToken() {
   return localStorage.getItem('askjuno_token');

@@ -11,6 +11,7 @@ import 'dotenv/config';
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -23,13 +24,47 @@ import { defaultAccountState, mergeAccountState, normalizeAccountState } from '.
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UPLOAD_DIR = path.join(__dirname, 'uploads');
-if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// Uploads need a writable directory. Set UPLOAD_DIR when the API runs on a host
+// with a mounted disk; on serverless hosts only /tmp is writable and it does
+// not survive a cold start (use object storage for durable uploads).
+const UPLOAD_DIR = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'askjuno-uploads')
+    : path.join(__dirname, 'uploads');
+try {
+  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+} catch (error) {
+  console.warn(`[uploads] cannot use ${UPLOAD_DIR}: ${error.message}`);
+}
 
 const PORT = Number(process.env.PORT) || 3001;
 const EMAIL_MODE = (process.env.EMAIL_MODE || 'mock').toLowerCase();
 
 const app = express();
+
+// CORS for split deployments (frontend on Vercel, API on another host). Set
+// CORS_ORIGIN to a comma-separated allowlist of browser origins. With it unset
+// the API answers same-origin requests only, which is what local development
+// through the Vite proxy needs.
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
 app.use(express.json({ limit: '5mb' }));
 
 // Wrap async handlers so rejections reach the error middleware reliably.
@@ -1261,7 +1296,13 @@ app.use((err, _req, res, _next) => {
   res.status(err.status || 500).json({ success: false, error: err.message || 'Internal server error.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`Ask Juno API server running on http://localhost:${PORT}`);
-  console.log(`Email mode: ${EMAIL_MODE}`);
-});
+// On a serverless host the platform owns the listener; start our own only when
+// the file is run as a server (`npm run server`).
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Ask Juno API server running on http://localhost:${PORT}`);
+    console.log(`Email mode: ${EMAIL_MODE}`);
+  });
+}
+
+export default app;

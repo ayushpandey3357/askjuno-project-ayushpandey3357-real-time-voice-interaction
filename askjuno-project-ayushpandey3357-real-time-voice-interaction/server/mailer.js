@@ -8,10 +8,15 @@
 // ============================================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUTBOX_DIR = path.join(__dirname, 'outbox');
+const OUTBOX_DIR = process.env.OUTBOX_DIR
+  ? path.resolve(process.env.OUTBOX_DIR)
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'askjuno-outbox')
+    : path.join(__dirname, 'outbox');
 
 const EMAIL_MODE = (process.env.EMAIL_MODE || 'mock').toLowerCase();
 const RESEND_API_KEY = process.env.RESEND_API_KEY || '';

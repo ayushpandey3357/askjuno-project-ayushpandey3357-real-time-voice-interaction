@@ -15,6 +15,7 @@ import {
   costCeilingForProfile,
   costFloorForProfile,
 } from './destinationCost';
+import { API_BASE } from './apiBase';
 import type { StudentProfile } from '../types';
 
 const TIMEOUT_MS = 2500;
@@ -31,7 +32,7 @@ export async function fetchBudgetNarrative(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch('/api/ai/budget-advice', {
+    const res = await fetch(`${API_BASE}/ai/budget-advice`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,

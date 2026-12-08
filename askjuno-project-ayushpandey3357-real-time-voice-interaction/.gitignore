@@ -12,6 +12,15 @@ dist
 dist-ssr
 *.local
 
+# Local secrets and runtime data (never deploy these)
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+server/uploads/
+server/outbox/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

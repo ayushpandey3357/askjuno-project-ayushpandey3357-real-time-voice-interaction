@@ -25,6 +25,7 @@
 // ============================================================================
 
 import { COLLEGES, annualCostINR } from '../data';
+import { API_BASE } from './apiBase';
 import type { College, CourseCategory, Destination, ProgrammeLevel } from '../types';
 
 // Union of valid course categories (used to validate live-API course strings).
@@ -209,7 +210,7 @@ async function fetchFromPortal(query: CollegeQuery): Promise<College[]> {
   if (query.course) params.set('course', query.course);
 
   try {
-    const res = await fetch(`/api/portal/colleges?${params.toString()}`, {
+    const res = await fetch(`${API_BASE}/portal/colleges?${params.toString()}`, {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(PORTAL_TIMEOUT_MS),
     });
