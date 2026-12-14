@@ -189,7 +189,7 @@ export function GuestCounsellor({
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
+    <div className="mx-auto max-w-7xl space-y-4">
       <div className="flex flex-wrap justify-end gap-2">
         <button
           type="button"

@@ -166,14 +166,14 @@ function buildHtmlBody(profile, recommendations, scholarships) {
   </body></html>`;
 }
 
-async function sendViaResend({ to, subject, text, html, csv, filename }) {
+async function sendViaResend({ to, subject, text, html, attachment, filename, contentType = 'text/csv' }) {
   const form = new FormData();
   form.append('from', EMAIL_FROM);
   form.append('to', to);
   form.append('subject', subject);
   form.append('text', text);
   form.append('html', html);
-  form.append('attachments', new Blob([csv], { type: 'text/csv' }), filename);
+  form.append('attachments', new Blob([attachment], { type: contentType }), filename);
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${RESEND_API_KEY}` },
@@ -184,7 +184,7 @@ async function sendViaResend({ to, subject, text, html, csv, filename }) {
   return { provider: 'resend', messageId: data.id };
 }
 
-async function sendViaSmtp({ to, subject, text, html, csv, filename }) {
+async function sendViaSmtp({ to, subject, text, html, attachment, filename, contentType = 'text/csv' }) {
   const nodemailer = await import('nodemailer');
   const transporter = nodemailer.createTransport({
     host: SMTP_HOST,
@@ -195,19 +195,20 @@ async function sendViaSmtp({ to, subject, text, html, csv, filename }) {
   const info = await transporter.sendMail({
     from: EMAIL_FROM,
     to, subject, text, html,
-    attachments: [{ filename, content: csv, contentType: 'text/csv' }],
+    attachments: [{ filename, content: attachment, contentType }],
   });
   return { provider: 'smtp', messageId: info.messageId };
 }
 
-async function sendViaMock({ to, subject, text, html, csv, filename, profile }) {
+async function sendViaMock({ to, subject, text, html, attachment, filename, contentType = 'text/csv', profile }) {
   if (!fs.existsSync(OUTBOX_DIR)) fs.mkdirSync(OUTBOX_DIR, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = `email-${stamp}`;
-  fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.csv`), csv, 'utf8');
+  const ext = contentType === 'application/pdf' ? 'pdf' : 'csv';
+  fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.${ext}`), attachment, ext === 'pdf' ? undefined : 'utf8');
   fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.html`), html, 'utf8');
   fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.meta.json`), JSON.stringify({ to, subject, mode: 'mock', profile }, null, 2), 'utf8');
-  console.log(`[mock] Email staged to outbox for ${to} — subject: "${subject}". CSV: ${filename}`);
+  console.log(`[mock] Email staged to outbox for ${to} — subject: "${subject}". File: ${filename}`);
   return { provider: 'mock', messageId: `mock-${stamp}`, note: 'Dry-run: email written to server/outbox (no real email sent).' };
 }
 
@@ -224,13 +225,54 @@ export async function deliverReportEmail({ to, profile, recommendations, scholar
 
   if (EMAIL_MODE === 'resend') {
     if (!RESEND_API_KEY) throw new Error('EMAIL_MODE=resend but RESEND_API_KEY is not set.');
-    return sendViaResend({ to, subject, text, html, csv, filename });
+    return sendViaResend({ to, subject, text, html, attachment: csv, filename });
   }
   if (EMAIL_MODE === 'smtp') {
     if (!SMTP_HOST) throw new Error('EMAIL_MODE=smtp but SMTP_HOST is not set.');
-    return sendViaSmtp({ to, subject, text, html, csv, filename });
+    return sendViaSmtp({ to, subject, text, html, attachment: csv, filename });
   }
-  return sendViaMock({ to, subject, text, html, csv, filename, profile });
+  return sendViaMock({ to, subject, text, html, attachment: csv, filename, profile });
+}
+
+/**
+ * Deliver a chat transcript PDF. Returns { success, messageId, provider, note }.
+ */
+export async function deliverConversationPdf({ to, pdf, filename, name }) {
+  const firstName = String(name || 'student').split(' ')[0];
+  const subject = `Your Ask Juno conversation, ${firstName}`;
+  const text = [
+    `Hi ${firstName},`,
+    '',
+    'Here is your Ask Juno conversation as a PDF, as requested.',
+    '',
+    'The transcript is a planning aid. Check every college, fee, scholarship and deadline with the official provider before you act.',
+    '',
+    '— Ask Juno',
+  ].join('\n');
+  const html = `<!doctype html><html><body style="font-family:Inter,system-ui,sans-serif;color:#1f2937;line-height:1.6">
+  <p>Hi ${esc(firstName)},</p>
+  <p>Here is your Ask Juno conversation as a PDF, as requested.</p>
+  <p>The transcript is a planning aid. Check every college, fee, scholarship and deadline with the official provider before you act.</p>
+  <p>— Ask Juno</p>
+  </body></html>`;
+  const payload = {
+    to,
+    subject,
+    text,
+    html,
+    attachment: pdf,
+    filename,
+    contentType: 'application/pdf',
+  };
+  if (EMAIL_MODE === 'resend') {
+    if (!RESEND_API_KEY) throw new Error('EMAIL_MODE=resend but RESEND_API_KEY is not set.');
+    return sendViaResend(payload);
+  }
+  if (EMAIL_MODE === 'smtp') {
+    if (!SMTP_HOST) throw new Error('EMAIL_MODE=smtp but SMTP_HOST is not set.');
+    return sendViaSmtp(payload);
+  }
+  return sendViaMock({ ...payload, profile: { studentName: name } });
 }
 
 export { buildReportCSV };

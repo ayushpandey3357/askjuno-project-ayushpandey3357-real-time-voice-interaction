@@ -311,6 +311,11 @@ export function buildReportPDF(
     '',
     'This report is generated in your browser. Profile clarity is based only on the five voluntary answers and is not a psychometric test or admission / visa prediction. College, fee, cutoff, scholarship and loan information may be incomplete, illustrative or outdated. Confirm directly with the institution or provider.',
   ];
+  return buildTextPDF(lines);
+}
+
+/** Build a simple text-only PDF (Helvetica, A4) from plain text lines. */
+export function buildTextPDF(lines: string[]): string {
   const wrapped = lines.flatMap((line) => wrapPdfLine(line));
   const pageLines: string[][] = [];
   for (let index = 0; index < wrapped.length; index += 48) {

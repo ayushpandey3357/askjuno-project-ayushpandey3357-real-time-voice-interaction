@@ -143,9 +143,13 @@ export function ScholarshipsScreen() {
                   <div className="mt-3 flex items-center justify-between border-t border-neutral-100 pt-3">
                     <span className="text-xs text-neutral-400">Deadline: {s.deadline}</span>
                     <div className="flex gap-2">
-                      <a href={s.applicationUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline">
-                        Apply <ExternalLink className="size-3" />
-                      </a>
+                      {s.applicationUrl ? (
+                        <a href={s.applicationUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline">
+                          Apply <ExternalLink className="size-3" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-neutral-400">No official link yet</span>
+                      )}
                       {isTracked && t ? (
                         <span className="text-xs text-neutral-500">Already tracking</span>
                       ) : (

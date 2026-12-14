@@ -266,6 +266,8 @@ export const api = {
       }>('POST', '/reports/generate', email ? { email } : undefined),
     history: () =>
       request<{ success: boolean; reports: { filename: string; to: string; createdAt: string }[] }>('GET', '/reports/history'),
+    sendConversationPdf: (body: { email: string; filename: string; pdf: string; name?: string }) =>
+      request<{ success: boolean; provider?: string; note?: string }>('POST', '/conversation/pdf', body),
   },
 };
 

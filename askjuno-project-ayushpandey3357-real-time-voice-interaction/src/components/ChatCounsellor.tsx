@@ -75,7 +75,18 @@ import { Badge } from './ui';
 import { VoiceAssistant } from './VoiceAssistant';
 import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { fetchBudgetNarrative } from '../lib/costNarrative';
-import { getNextJourneyStep } from '../lib/journey';
+import { getCompletedJourneySteps, getNextJourneyStep, JOURNEY_PROGRESS_STEPS } from '../lib/journey';
+import { buildConversationPDF, conversationPdfFilename } from '../lib/conversationPdf';
+import {
+  readSearchThreads,
+  resolveThreadId,
+  searchLabel,
+  upsertSearchThread,
+  SEARCH_HISTORY_KEY,
+  type SearchThread,
+} from '../lib/searchHistory';
+import { api } from '../lib/api';
+import { ActivityHistoryPanel, BotFlowPanel } from './ChatSidePanels';
 import { examPlaceholder, isPostgraduateLevel, qualificationOptions } from '../lib/academicLevel';
 import { appendSavedReport, REPORT_HISTORY_KEY, type SavedReport } from '../lib/reportHistory';
 import {
@@ -150,6 +161,9 @@ interface ChatMsg extends Omit<ConversationEntry, 'attachment'> {
   attachment?: { name: string; type: string; url?: string };
   results?: College[];
   showActions?: 'scorecard' | 'details' | 'scholarships' | 'email';
+  // The answer a "What should your … be?" question is updating, so a resumed
+  // chat can still apply the reply.
+  correctionField?: EditableField;
 }
 
 function readGuestConversation(): ChatMsg[] {
@@ -172,6 +186,7 @@ function readGuestConversation(): ChatMsg[] {
       ...(Array.isArray(message.chips) ? { chips: message.chips } : {}),
       ...(typeof message.multi === 'boolean' ? { multi: message.multi } : {}),
       ...(message.input ? { input: message.input } : {}),
+      ...(typeof message.correctionField === 'string' ? { correctionField: message.correctionField } : {}),
       ...(message.attachment ? { attachment: { name: message.attachment.name, type: message.attachment.type } } : {}),
       ...(Array.isArray(message.recommendations) ? { recommendations: message.recommendations } : {}),
       ...(message.richCard ? { richCard: message.richCard } : {}),
@@ -207,6 +222,34 @@ const SCORE_BAND_MIDPOINTS: Record<string, number> = {
 };
 
 let mid = 1;
+
+// The shape saved in browser storage and in the account state.
+function serializeMessage(message: ChatMsg) {
+  return {
+    id: message.id,
+    role: message.role,
+    text: message.text,
+    ...(message.step ? { step: message.step } : {}),
+    ...(message.chips ? { chips: message.chips } : {}),
+    ...(message.multi ? { multi: message.multi } : {}),
+    ...(message.input ? { input: message.input } : {}),
+    ...(message.correctionField ? { correctionField: message.correctionField } : {}),
+    ...(message.attachment ? { attachment: { name: message.attachment.name, type: message.attachment.type } } : {}),
+    ...(message.recommendations ? { recommendations: message.recommendations } : {}),
+    ...(message.richCard ? { richCard: message.richCard } : {}),
+    ...(message.inlineForm ? { inlineForm: message.inlineForm } : {}),
+  };
+}
+
+// Bot-flow step → the answer the chat can ask for again.
+const FLOW_STEP_FIELDS: Record<string, EditableField> = {
+  destination: 'destination',
+  location: 'location',
+  programme: 'level',
+  course: 'course',
+  budget: 'budget',
+  scorecard: 'marks',
+};
 
 // Funding is asked AFTER the all-in cost (tuition + accommodation/living) is on
 // screen, not inside the budget bands: the choice only makes sense once the
@@ -654,6 +697,19 @@ export function ChatCounsellor({
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [scorecardReview, setScorecardReview] =
     useState<ScorecardExtraction | null>(null);
+  const [threads, setThreads] = useState<SearchThread[]>(() => {
+    try {
+      return readSearchThreads(localStorage.getItem(SEARCH_HISTORY_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const [activeThreadId, setActiveThreadId] = useState('');
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareEmail, setShareEmail] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareStatus, setShareStatus] = useState('');
+  const [shareError, setShareError] = useState('');
   const chatRef = useRef<HTMLDivElement>(null);
   const answerTranscriptRef = useRef<string | null>(null);
   const answeredQuestionRef = useRef<number | null>(null);
@@ -669,28 +725,40 @@ export function ChatCounsellor({
   }, [messages, typing]);
 
   useEffect(() => {
-    const serialize = (message: ChatMsg) => ({
-      id: message.id,
-      role: message.role,
-      text: message.text,
-      ...(message.step ? { step: message.step } : {}),
-      ...(message.chips ? { chips: message.chips } : {}),
-      ...(message.multi ? { multi: message.multi } : {}),
-      ...(message.input ? { input: message.input } : {}),
-      ...(message.attachment ? { attachment: { name: message.attachment.name, type: message.attachment.type } } : {}),
-      ...(message.recommendations ? { recommendations: message.recommendations } : {}),
-      ...(message.richCard ? { richCard: message.richCard } : {}),
-      ...(message.inlineForm ? { inlineForm: message.inlineForm } : {}),
-    });
-
-    onMessagesChange?.(messages.map(serialize));
+    onMessagesChange?.(messages.map(serializeMessage));
     if (mode !== 'guest') return;
     try {
-      localStorage.setItem('askjuno_guest_conversation', JSON.stringify(messages.map(serialize)));
+      localStorage.setItem('askjuno_guest_conversation', JSON.stringify(messages.map(serializeMessage)));
     } catch {
       setError('Your conversation could not be saved in this browser. Check local storage availability and try again.');
     }
   }, [messages, mode, onMessagesChange]);
+
+  // Keep one history entry per search (for example "MBA in India").
+  useEffect(() => {
+    const label = searchLabel(profile);
+    if (!label || messages.length < 2) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const stored = localStorage.getItem(SEARCH_HISTORY_KEY);
+        const id = resolveThreadId(stored, activeThreadId, label);
+        const thread: SearchThread = {
+          id,
+          label,
+          updatedAt: new Date().toISOString(),
+          profile,
+          messages: messages.map(serializeMessage),
+        };
+        const raw = upsertSearchThread(stored, thread);
+        localStorage.setItem(SEARCH_HISTORY_KEY, raw);
+        setThreads(readSearchThreads(raw));
+        if (id !== activeThreadId) setActiveThreadId(id);
+      } catch {
+        /* History is optional; never block the chat on storage. */
+      }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [messages, profile, activeThreadId]);
 
   const push = (msg: Omit<ChatMsg, 'id'>) => {
     const text = msg.role === 'user' && answerTranscriptRef.current
@@ -719,6 +787,12 @@ export function ChatCounsellor({
     setError('');
     setNotice('');
     setScorecardReview(null);
+    setActiveThreadId('');
+    answeredQuestionRef.current = null;
+    correctionFieldRef.current = null;
+    setShareOpen(false);
+    setShareStatus('');
+    setShareError('');
     const intro = getRoleIntroStep(role, START_PROFILE);
     if (intro) askRoleIntro(intro, 600);
     else junoSays(600, openingMessage(START_PROFILE, role));
@@ -1709,6 +1783,38 @@ export function ChatCounsellor({
     }
   };
 
+  const askCorrectionValue = (field: EditableField) => {
+    correctionFieldRef.current = field;
+    const currentValue = profile[field];
+    const question: Omit<ChatMsg, 'id'> = {
+      role: 'juno',
+      text: `What should your ${EDITABLE_FIELD_LABELS[field]} be? Your current answer is ${String(currentValue)}.`,
+      step: 'correction-value',
+      correctionField: field,
+    };
+    if (field === 'destination') {
+      question.chips = [
+        { label: 'Study in India', value: 'India' },
+        { label: 'Study Abroad', value: 'Abroad' },
+        { label: 'Both', value: 'Both' },
+        { label: 'Not Sure', value: 'Not Sure' },
+      ];
+    } else if (field === 'level') {
+      question.chips = LEVELS.map((item) => ({ label: item, value: item }));
+    } else if (field === 'course') {
+      question.chips = COURSES.map((item) => ({ label: item, value: item }));
+    } else if (field === 'accommodation') {
+      question.chips = ACCOMMODATION_OPTIONS.map((item) => ({ label: item, value: item }));
+    } else {
+      question.input = {
+        type: field === 'budget' || field === 'marks' ? 'number' : 'text',
+        placeholder: field === 'budget' ? 'Annual tuition budget (INR)' : field === 'marks' ? 'Marks (%)' : 'Country, state, region, or city',
+        submitLabel: 'Update',
+      };
+    }
+    return junoSays(300, question);
+  };
+
   const beginCorrection = () => {
     const allOptions: { label: string; value: EditableField }[] = [
       { label: 'Study destination', value: 'destination' },
@@ -2059,6 +2165,84 @@ export function ChatCounsellor({
       : 'PDF downloaded, but no local copy was saved. If WhatsApp opens, attach the file manually before sending.');
   };
 
+  // ---- Conversation PDF + activity history ----
+
+  const chatPdfName = () =>
+    conversationPdfFilename(role === 'parent' ? profile.parentName : profile.studentName);
+
+  const downloadChatPdf = () => {
+    const filename = chatPdfName();
+    const pdf = buildConversationPDF(messages.map(serializeMessage), profile, role);
+    downloadPDF(filename, pdf);
+    const savedOk = saveGeneratedReport({ role, format: 'pdf', filename, content: pdf });
+    setShareError('');
+    setShareStatus(savedOk
+      ? 'Chat PDF downloaded and saved in this browser.'
+      : 'Chat PDF downloaded. Ask Juno could not keep a local copy.');
+  };
+
+  const emailChatPdf = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const to = shareEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      setShareError('Enter a valid email address.');
+      return;
+    }
+    setShareError('');
+    setShareStatus('');
+    setShareBusy(true);
+    const filename = chatPdfName();
+    const pdf = buildConversationPDF(messages.map(serializeMessage), profile, role);
+    downloadPDF(filename, pdf);
+    saveGeneratedReport({ role, format: 'pdf', filename, content: pdf });
+    try {
+      const result = await api.reports.sendConversationPdf({
+        email: to,
+        filename,
+        pdf: btoa(pdf),
+        name: (role === 'parent' ? profile.parentName : profile.studentName) || '',
+      });
+      setShareStatus(result.note
+        ? `Chat PDF downloaded. ${result.note}`
+        : `Chat PDF downloaded and emailed to ${to}.`);
+      setShareOpen(false);
+    } catch (error) {
+      setShareError(`${error instanceof Error ? error.message : 'The email could not be sent.'} The PDF is downloaded, so you can attach it yourself.`);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const resumeThread = (thread: SearchThread) => {
+    const restored = thread.messages.map((message) => ({ ...message, id: mid++ }));
+    const lastMessage = restored[restored.length - 1];
+    setMessages(restored);
+    setProfile(thread.profile);
+    setSelectedLocations([]);
+    setScorecardReview(null);
+    setError('');
+    setNotice(`Resumed “${thread.label}”.`);
+    setActiveThreadId(thread.id);
+    answeredQuestionRef.current = null;
+    correctionFieldRef.current = null;
+    // A saved search can end on the student's answer when it was saved while
+    // Juno was still replying. Ask the open question again so the chat can go on.
+    if (lastMessage?.role === 'user') {
+      junoSays(400, openingMessage(thread.profile, role));
+    }
+  };
+
+  const editFlowStep = (stepKey: string) => {
+    const field = FLOW_STEP_FIELDS[stepKey];
+    if (!field) {
+      setNotice('That step has no short answer to change. Type your update in the chat instead.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    askCorrectionValue(field);
+  };
+
   const onChip = (msg: ChatMsg, value: string) => {
     if (msg.multi) {
       toggleMultiChip(msg, value);
@@ -2092,38 +2276,14 @@ export function ChatCounsellor({
       return;
     }
 
-    if (msg.step === 'correction-value') return onCorrectPreference(value);
+    if (msg.step === 'correction-value') {
+      correctionFieldRef.current = msg.correctionField ?? correctionFieldRef.current;
+      return onCorrectPreference(value);
+    }
     if (msg.step === 'correction-field') {
       const field = value as EditableField;
-      correctionFieldRef.current = field;
       push({ role: 'user', text: EDITABLE_FIELD_LABELS[field] });
-      const currentValue = profile[field];
-      const question: Omit<ChatMsg, 'id'> = {
-        role: 'juno',
-        text: `What should your ${EDITABLE_FIELD_LABELS[field]} be? Your current answer is ${String(currentValue)}.`,
-        step: 'correction-value',
-      };
-      if (field === 'destination') {
-        question.chips = [
-          { label: 'Study in India', value: 'India' },
-          { label: 'Study Abroad', value: 'Abroad' },
-          { label: 'Both', value: 'Both' },
-          { label: 'Not Sure', value: 'Not Sure' },
-        ];
-      } else if (field === 'level') {
-        question.chips = LEVELS.map((item) => ({ label: item, value: item }));
-      } else if (field === 'course') {
-        question.chips = COURSES.map((item) => ({ label: item, value: item }));
-      } else if (field === 'accommodation') {
-        question.chips = ACCOMMODATION_OPTIONS.map((item) => ({ label: item, value: item }));
-      } else {
-        question.input = {
-          type: field === 'budget' || field === 'marks' ? 'number' : 'text',
-          placeholder: field === 'budget' ? 'Annual tuition budget (INR)' : field === 'marks' ? 'Marks (%)' : 'Country, state, region, or city',
-          submitLabel: 'Update',
-        };
-      }
-      return junoSays(300, question);
+      return askCorrectionValue(field);
     }
 
     if (msg.step === 'destination') return onDestination(value);
@@ -2248,7 +2408,10 @@ export function ChatCounsellor({
     if (['student-name', 'parent-name', 'parent-relationship'].includes(msg.step ?? '')) {
       return onRoleIntroForm(msg.step as RoleIntroStep, value);
     }
-    if (msg.step === 'correction-value') return onCorrectPreference(value);
+    if (msg.step === 'correction-value') {
+      correctionFieldRef.current = msg.correctionField ?? correctionFieldRef.current;
+      return onCorrectPreference(value);
+    }
     if (msg.step === 'scorecard') return onScorecardManual(value);
     if (msg.step === 'budget') return onBudget(value);
     if (msg.step === 'budget-funding') return onBudgetFunding(value);
@@ -2385,8 +2548,23 @@ export function ChatCounsellor({
       ? 'indigo'
       : 'amber';
 
+  const completedJourneySteps = getCompletedJourneySteps(profile) as string[];
+  // The left panel shows the first planning step that is still open, so inner
+  // steps (specialisation, services) stay inside their parent row.
+  const nextJourneyStep = JOURNEY_PROGRESS_STEPS.find(
+    (step) => !completedJourneySteps.includes(step.key),
+  )?.key ?? 'colleges';
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="grid items-start gap-4 lg:grid-cols-[230px_minmax(0,1fr)] xl:grid-cols-[230px_minmax(0,1fr)_250px]">
+      <BotFlowPanel
+        completedSteps={completedJourneySteps}
+        currentStep={nextJourneyStep}
+        editableSteps={FLOW_STEP_FIELDS}
+        onEditStep={editFlowStep}
+      />
+
+      <div className="flex min-w-0 flex-col gap-4">
       {(profile.destination || messages.length > 1) && (
         <div className="flex justify-end gap-2">
           {profile.destination && (
@@ -2848,6 +3026,64 @@ export function ChatCounsellor({
             </button>
           </form>
         )}
+
+        {/* Download or email the whole conversation as a PDF */}
+        <div className="rounded-2xl border border-neutral-200 bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-xs text-neutral-500">
+              <FileText className="size-4 text-indigo-600" aria-hidden="true" />
+              Conversation PDF
+            </span>
+            <span className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={downloadChatPdf}
+                className="rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:border-indigo-400 hover:text-indigo-600"
+              >
+                Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareOpen((open) => !open);
+                  setShareError('');
+                }}
+                className="rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                Email PDF
+              </button>
+            </span>
+          </div>
+          {shareOpen && (
+            <form onSubmit={emailChatPdf} className="mt-2 flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="chat-pdf-email" className="sr-only">Email address</label>
+              <input
+                id="chat-pdf-email"
+                type="email"
+                required
+                value={shareEmail}
+                onChange={(event) => setShareEmail(event.target.value)}
+                placeholder="you@example.com"
+                className="min-w-0 flex-1 rounded-xl border border-neutral-300 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+              />
+              <button
+                type="submit"
+                disabled={shareBusy}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {shareBusy ? 'Sending…' : 'Send PDF'}
+              </button>
+            </form>
+          )}
+          {shareError && <p role="alert" className="mt-2 text-xs text-rose-600">{shareError}</p>}
+          {shareStatus && <p role="status" className="mt-2 text-xs text-emerald-700">{shareStatus}</p>}
+          <p className="mt-2 text-[11px] text-neutral-400">
+            The PDF downloads to this device and goes to the email you enter.
+          </p>
+        </div>
+      </div>
+
+      <ActivityHistoryPanel threads={threads} activeId={activeThreadId} onResume={resumeThread} />
     </div>
   );
 }

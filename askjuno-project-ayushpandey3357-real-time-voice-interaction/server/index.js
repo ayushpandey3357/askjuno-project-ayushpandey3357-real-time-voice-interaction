@@ -19,9 +19,10 @@ import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, isValidEmail } from './auth.js';
 import { recommend, getCollegeById, COLLEGES } from './catalog.js';
 import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal.js';
-import { deliverReportEmail, buildReportCSV } from './mailer.js';
+import { deliverReportEmail, deliverConversationPdf, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
+import { fetchLiveScholarships, SCHOLARSHIPS_CACHE_TTL_MS } from './scholarships.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Uploads need a writable directory. Set UPLOAD_DIR when the API runs on a host
@@ -724,8 +725,50 @@ app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
 // ---------------------------------------------------------------------------
 // SCHOLARSHIPS
 // ---------------------------------------------------------------------------
+// Live listings are copied into the catalogue so students can track them with
+// the same ids as the seeded rows. Refreshed at most once per cache window.
+let liveScholarshipsSyncedAt = 0;
+
+async function syncLiveScholarships() {
+  if (Date.now() - liveScholarshipsSyncedAt < SCHOLARSHIPS_CACHE_TTL_MS) return;
+  liveScholarshipsSyncedAt = Date.now();
+
+  const rows = await fetchLiveScholarships();
+  if (rows.length === 0) return;
+
+  const existing = await prisma.scholarship.findMany({
+    where: { name: { in: rows.map((row) => row.name) } },
+  });
+  const byName = new Map(existing.map((row) => [row.name, row]));
+
+  for (const row of rows) {
+    const current = byName.get(row.name);
+    try {
+      if (!current) {
+        await prisma.scholarship.create({ data: row });
+        continue;
+      }
+      // Never overwrite a curated or hand-checked row with feed data.
+      if (current.source !== row.source) continue;
+      await prisma.scholarship.update({
+        where: { id: current.id },
+        data: {
+          amount: row.amount,
+          eligibility: row.eligibility,
+          deadline: row.deadline,
+          applicationUrl: row.applicationUrl,
+          forAbroad: row.forAbroad,
+        },
+      });
+    } catch (error) {
+      console.warn(`[scholarships] could not store "${row.name}": ${error.message}`);
+    }
+  }
+}
+
 app.get('/api/scholarships', wrap(async (req, res) => {
   const { destination, q } = req.query;
+  await syncLiveScholarships();
   const where = {};
   if (destination === 'Abroad') where.forAbroad = true;
   else if (destination === 'India') where.forAbroad = false;
@@ -866,6 +909,36 @@ app.post('/api/email', wrap(async (req, res) => {
       profile,
       recommendations: recommendations || [],
       scholarships: scholarships || [],
+    });
+    res.json({ success: true, messageId: result.messageId, provider: result.provider, note: result.note });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message || 'Email delivery failed.' });
+  }
+}));
+
+// Email the chat transcript PDF. Works for guests too: the browser builds the
+// PDF and sends it as base64, the server only delivers it.
+app.post('/api/conversation/pdf', wrap(async (req, res) => {
+  const { email, filename, pdf } = req.body || {};
+  if (!isValidEmail(email)) {
+    return res.status(400).json({ success: false, error: 'Enter a valid email address.' });
+  }
+  if (typeof pdf !== 'string' || pdf.length === 0) {
+    return res.status(400).json({ success: false, error: 'The chat PDF is missing.' });
+  }
+  const buffer = Buffer.from(pdf, 'base64');
+  if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+    return res.status(400).json({ success: false, error: 'The chat PDF could not be read.' });
+  }
+  if (buffer.length > 4 * 1024 * 1024) {
+    return res.status(413).json({ success: false, error: 'The chat PDF is too large to email.' });
+  }
+  try {
+    const result = await deliverConversationPdf({
+      to: String(email).trim().toLowerCase(),
+      pdf: buffer,
+      filename: typeof filename === 'string' && filename.endsWith('.pdf') ? filename : 'askjuno-chat.pdf',
+      name: typeof req.body?.name === 'string' ? req.body.name : '',
     });
     res.json({ success: true, messageId: result.messageId, provider: result.provider, note: result.note });
   } catch (e) {
