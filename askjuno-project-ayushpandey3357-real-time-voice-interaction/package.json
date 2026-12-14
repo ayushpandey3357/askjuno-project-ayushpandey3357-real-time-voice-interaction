@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "server": "node server/index.js",
+    "check:api": "node scripts/check-api.mjs",
     "dev:all": "node scripts/dev-all.mjs",
     "db:migrate": "prisma migrate dev --schema server/prisma/schema.prisma",
     "db:seed": "node server/seed.js",

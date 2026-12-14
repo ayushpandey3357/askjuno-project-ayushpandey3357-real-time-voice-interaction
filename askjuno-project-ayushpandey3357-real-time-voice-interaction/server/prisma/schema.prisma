@@ -2,10 +2,13 @@
 // ASK JUNO — Prisma schema
 // ============================================================================
 //
-// Relational database for the student admission platform. Uses SQLite for the
-// runnable development environment (PostgreSQL is not available in this
-// sandbox). The schema is PostgreSQL-compatible: switching to production
-// PostgreSQL is a one-line `provider` change + DATABASE_URL (see README).
+// Relational database for the student admission platform. Uses PostgreSQL, so
+// the hosted API can keep its data in a free managed database (a free Render
+// web service cannot attach a disk). Set DATABASE_URL to the database address,
+// for local development as well.
+//
+// The older SQLite migrations are kept in server/prisma/migrations-sqlite for
+// history only. server/prisma/migrations now holds the PostgreSQL migration.
 //
 // Tables:
 //   users              — student accounts
@@ -26,7 +29,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

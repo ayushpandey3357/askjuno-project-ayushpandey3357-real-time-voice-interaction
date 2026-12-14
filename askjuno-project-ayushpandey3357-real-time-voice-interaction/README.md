@@ -32,17 +32,16 @@ account in a single database transaction.
 |-------|-----------|
 | Frontend | React 19 + TypeScript + Vite + Tailwind CSS 4 + lucide-react + React Router state |
 | Backend | Node.js + Express 5 (ESM) |
-| Database | **SQLite** (via Prisma ORM) — self-contained, file-based. **PostgreSQL** is a one-line production switch. |
+| Database | **PostgreSQL** via Prisma ORM — a free Neon database works for both development and the hosted API. |
 | ORM | Prisma 6 |
 | Auth | bcryptjs (password hashing) + JWT (sessions) |
 | Email | Resend / SMTP / mock (dry-run to `server/outbox`) |
 
-> **Database choice:** PostgreSQL was the requested production target. The
-> sandbox has no PostgreSQL server, so the runnable development environment uses
-> **SQLite** via Prisma — a proper relational database with full ORM, migrations,
-> foreign keys, unique constraints and indexes. The Prisma schema is
-> PostgreSQL-compatible: switching to production PostgreSQL requires only
-> changing the `provider` in `server/prisma/schema.prisma` and the `DATABASE_URL`.
+> **Database choice:** PostgreSQL via Prisma. The API now runs on Render's free
+> plan, which cannot attach a disk, so the data lives in a free hosted database
+> (Neon) instead of a SQLite file. Put its address in `DATABASE_URL`; the same
+> address works for local development. The old SQLite migrations stay in
+> `server/prisma/migrations-sqlite` for history only.
 
 ## Quick Start
 
@@ -75,7 +74,7 @@ The Vite dev server proxies `/api` → `localhost:3001` (configured in
 ## Accounts and saved progress
 
 Sign-up and sign-in use the Express API, bcrypt-hashed passwords, and the
-existing SQLite database. Guest preferences, role, conversation, saved and
+PostgreSQL database in `DATABASE_URL`. Guest preferences, role, conversation, saved and
 compared colleges, generated report history, and document metadata are
 migrated into a per-user account snapshot at registration. Existing normalized
 profile, college, and document records remain in their current tables. Sign-in
@@ -93,8 +92,9 @@ placeholder as a production secret.
 For local checks, run `npm test`, `npm run build`, and `npm run lint`. Use
 `npx prisma migrate deploy --schema server/prisma/schema.prisma` to apply
 pending additive migrations; do not use `npm run db:reset` for existing data.
-SQLite persistence is local to this machine. A deployed app needs a hosted
-database for persistence across hosts.
+The database is remote, so the same data is used on your machine and on the
+hosted API. A free Neon database sleeps after some idle time; the first query
+then takes a few seconds.
 
 ## Architecture
 

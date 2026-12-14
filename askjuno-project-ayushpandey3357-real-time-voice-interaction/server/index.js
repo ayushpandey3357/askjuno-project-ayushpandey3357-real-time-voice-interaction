@@ -4,7 +4,7 @@
 //
 // Express API serving authentication, student profile, persistent journey,
 // colleges, scholarships, applications, documents and reports. All data is
-// persisted via Prisma (SQLite dev / PostgreSQL prod). Credentials and secrets
+// persisted via Prisma on PostgreSQL. Credentials and secrets
 // live only here on the backend (env vars), never in the frontend bundle.
 // ============================================================================
 import 'dotenv/config';

@@ -1,33 +1,38 @@
 # Render blueprint for the Ask Juno API.
 # The static site stays on Vercel; this service serves /api for it.
 # Create it once: Render Dashboard -> New -> Blueprint -> pick this repo.
+#
+# The plan is "free", so there is no disk. The data lives in a free PostgreSQL
+# database (Neon) that you create first; its address goes into DATABASE_URL.
+# See askjuno-project-.../DEPLOY_RENDER.md.
 services:
   - type: web
     name: askjuno-api
     runtime: node
-    plan: starter # a persistent disk needs a paid instance type
+    plan: free
     rootDir: askjuno-project-ayushpandey3357-real-time-voice-interaction
     buildCommand: npm ci --include=dev && npx prisma generate --schema server/prisma/schema.prisma
-    # The disk is mounted only when the service runs, so the database file and
-    # the migrations live here, not in the build step.
+    # The database is remote, so the migration and the seed can run at start.
+    # The seed uses upsert, so it is safe on every restart.
     startCommand: npx prisma migrate deploy --schema server/prisma/schema.prisma && npm run db:seed && node server/index.js
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: askjuno-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: 22.20.0
       - key: NODE_ENV
         value: production
+      # Paste the PostgreSQL connection string from Neon (it starts with
+      # postgresql:// and ends with ?sslmode=require). Use the direct host, not
+      # the -pooler one, so migrations work.
       - key: DATABASE_URL
-        value: file:/var/data/askjuno.db
+        sync: false
+      # A free service has no disk, so uploads and the email outbox live in the
+      # temporary folder and are lost when the service restarts.
       - key: UPLOAD_DIR
-        value: /var/data/uploads
+        value: /tmp/uploads
       - key: OUTBOX_DIR
-        value: /var/data/outbox
+        value: /tmp/outbox
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
