@@ -1,0 +1,56 @@
+# Render blueprint for the Ask Juno API.
+# The static site stays on Vercel; this service serves /api for it.
+# Create it once: Render Dashboard -> New -> Blueprint -> pick this repo.
+services:
+  - type: web
+    name: askjuno-api
+    runtime: node
+    plan: starter # a persistent disk needs a paid instance type
+    rootDir: askjuno-project-ayushpandey3357-real-time-voice-interaction
+    buildCommand: npm ci --include=dev && npx prisma generate --schema server/prisma/schema.prisma
+    # The disk is mounted only when the service runs, so the database file and
+    # the migrations live here, not in the build step.
+    startCommand: npx prisma migrate deploy --schema server/prisma/schema.prisma && npm run db:seed && node server/index.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: askjuno-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.20.0
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        value: file:/var/data/askjuno.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: OUTBOX_DIR
+        value: /var/data/outbox
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      # Add the exact browser origins, comma-separated, no trailing slash:
+      #   https://your-project.vercel.app,https://your-domain.com
+      - key: CORS_ORIGIN
+        sync: false
+      - key: EMAIL_MODE
+        value: mock # change to "resend" and set RESEND_API_KEY to send real mail
+      - key: EMAIL_FROM
+        value: Ask Juno <onboarding@resend.dev>
+      - key: RESEND_API_KEY
+        sync: false
+      - key: SCHOLARSHIP_ENGINE_URL
+        sync: false
+      - key: SCHOLARSHIP_ENGINE_EMAIL
+        sync: false
+      - key: SCHOLARSHIP_ENGINE_PASSWORD
+        sync: false
+      - key: SCHOLARSHIP_ENGINE_TIMEOUT_MS
+        value: 8000
+      - key: SCHOLARSHIP_ENGINE_CACHE_TTL_MS
+        value: 21600000
+      - key: SCHOLARSHIP_ENGINE_MAX_COUNTRIES
+        value: 60
