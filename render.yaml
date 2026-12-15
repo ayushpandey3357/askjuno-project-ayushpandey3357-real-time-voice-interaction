@@ -12,9 +12,12 @@ services:
     plan: free
     rootDir: askjuno-project-ayushpandey3357-real-time-voice-interaction
     buildCommand: npm ci --include=dev && npx prisma generate --schema server/prisma/schema.prisma
-    # The database is remote, so the migration and the seed can run at start.
-    # The seed uses upsert, so it is safe on every restart.
-    startCommand: npx prisma migrate deploy --schema server/prisma/schema.prisma && npm run db:seed && node server/index.js
+    # The database is remote. The seed uses upsert, so it is safe on every
+    # restart. Migrations are run locally: the Prisma CLI engine needs IPv6,
+    # which Render's free plan does not give outbound, while the server and
+    # the seed reach the database through the pg driver adapter (Node's
+    # network stack) and work there.
+    startCommand: npm run db:seed && node server/index.js
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:

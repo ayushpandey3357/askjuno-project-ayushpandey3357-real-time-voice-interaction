@@ -25,7 +25,7 @@ Keep this string. It is your `DATABASE_URL`.
 3. The blueprint makes a free web service named `askjuno-api` with:
    - Root directory: `askjuno-project-ayushpandey3357-real-time-voice-interaction`
    - Build: `npm ci --include=dev && npx prisma generate --schema server/prisma/schema.prisma`
-   - Start: `npx prisma migrate deploy --schema server/prisma/schema.prisma && npm run db:seed && node server/index.js`
+   - Start: `npm run db:seed && node server/index.js`
    - Health check: `/api/health`
    - No disk.
 
@@ -114,7 +114,7 @@ npm run dev:all
 
 The seed uses upsert, so it never duplicates rows.
 
-If your network has no IPv6, Prisma waits about a minute on the first
-connection before it tries IPv4. Add `&connect_timeout=120&pool_timeout=120` to
-`DATABASE_URL` in `.env` to let that wait finish. This is local only; Render
-supports IPv6, so its `DATABASE_URL` does not need those values.
+The server and its seed connect through the `pg` driver adapter
+(`server/db.js`), so they work on networks without IPv6, such as Render's free
+plan. The Prisma CLI (the `migrate` command) still uses its own engine and
+needs IPv6 or a slow `connect_timeout`; run migrations locally, not at start.
