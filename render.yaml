@@ -44,12 +44,19 @@ services:
       #   https://your-project.vercel.app,https://your-domain.com
       - key: CORS_ORIGIN
         sync: false
+      # Real email through Resend (free: 3,000 emails/month). Set RESEND_API_KEY
+      # in the Render dashboard. onboarding@resend.dev only delivers to the
+      # Resend account owner's own email until you verify a domain you own.
       - key: EMAIL_MODE
-        value: mock # change to "resend" and set RESEND_API_KEY to send real mail
+        value: resend
       - key: EMAIL_FROM
         value: Ask Juno <onboarding@resend.dev>
       - key: RESEND_API_KEY
         sync: false
+      # Public site URL used inside email links (verify email, reset password).
+      # Falls back to the first CORS_ORIGIN when empty.
+      - key: APP_BASE_URL
+        value: https://askjuno.vercel.app
       - key: SCHOLARSHIP_ENGINE_URL
         sync: false
       - key: SCHOLARSHIP_ENGINE_EMAIL

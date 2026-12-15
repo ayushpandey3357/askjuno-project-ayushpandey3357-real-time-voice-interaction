@@ -167,17 +167,25 @@ function buildHtmlBody(profile, recommendations, scholarships) {
 }
 
 async function sendViaResend({ to, subject, text, html, attachment, filename, contentType = 'text/csv' }) {
-  const form = new FormData();
-  form.append('from', EMAIL_FROM);
-  form.append('to', to);
-  form.append('subject', subject);
-  form.append('text', text);
-  form.append('html', html);
-  form.append('attachments', new Blob([attachment], { type: contentType }), filename);
+  const headers = { Authorization: `Bearer ${RESEND_API_KEY}` };
+  let body;
+  if (attachment != null) {
+    const form = new FormData();
+    form.append('from', EMAIL_FROM);
+    form.append('to', to);
+    form.append('subject', subject);
+    form.append('text', text);
+    form.append('html', html);
+    form.append('attachments', new Blob([attachment], { type: contentType }), filename);
+    body = form;
+  } else {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify({ from: EMAIL_FROM, to, subject, text, html });
+  }
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${RESEND_API_KEY}` },
-    body: form,
+    headers,
+    body,
   });
   if (!res.ok) throw new Error(`Resend API error (${res.status}): ${await res.text()}`);
   const data = await res.json();
@@ -204,12 +212,14 @@ async function sendViaMock({ to, subject, text, html, attachment, filename, cont
   if (!fs.existsSync(OUTBOX_DIR)) fs.mkdirSync(OUTBOX_DIR, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = `email-${stamp}`;
-  const ext = contentType === 'application/pdf' ? 'pdf' : 'csv';
-  fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.${ext}`), attachment, ext === 'pdf' ? undefined : 'utf8');
+  if (attachment != null) {
+    const ext = contentType === 'application/pdf' ? 'pdf' : 'csv';
+    fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.${ext}`), attachment, ext === 'pdf' ? undefined : 'utf8');
+  }
   fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.html`), html, 'utf8');
   fs.writeFileSync(path.join(OUTBOX_DIR, `${base}.meta.json`), JSON.stringify({ to, subject, mode: 'mock', profile }, null, 2), 'utf8');
-  console.log(`[mock] Email staged to outbox for ${to} — subject: "${subject}". File: ${filename}`);
-  return { provider: 'mock', messageId: `mock-${stamp}`, note: 'Dry-run: email written to server/outbox (no real email sent).' };
+  console.log(`[mock] Email staged to outbox for ${to} — subject: "${subject}". File: ${filename || `${base}.html`}`);
+  return { provider: 'mock', messageId: `mock-${stamp}`, note: 'Dry-run: email written to outbox (no real email sent).' };
 }
 
 /**
@@ -273,6 +283,22 @@ export async function deliverConversationPdf({ to, pdf, filename, name }) {
     return sendViaSmtp(payload);
   }
   return sendViaMock({ ...payload, profile: { studentName: name } });
+}
+
+/**
+ * Deliver a plain account email (sign-up verification, password reset).
+ * Same providers as reports: Resend, SMTP, or mock outbox. Throws on failure.
+ */
+export async function deliverAuthEmail({ to, subject, text, html }) {
+  if (EMAIL_MODE === 'resend') {
+    if (!RESEND_API_KEY) throw new Error('EMAIL_MODE=resend but RESEND_API_KEY is not set.');
+    return sendViaResend({ to, subject, text, html });
+  }
+  if (EMAIL_MODE === 'smtp') {
+    if (!SMTP_HOST) throw new Error('EMAIL_MODE=smtp but SMTP_HOST is not set.');
+    return sendViaSmtp({ to, subject, text, html });
+  }
+  return sendViaMock({ to, subject, text, html, profile: { email: to, subject } });
 }
 
 export { buildReportCSV };

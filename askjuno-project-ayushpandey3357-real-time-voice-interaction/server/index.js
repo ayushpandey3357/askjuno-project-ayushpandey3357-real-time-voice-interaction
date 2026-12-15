@@ -19,7 +19,7 @@ import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, isValidEmail } from './auth.js';
 import { recommend, getCollegeById, COLLEGES } from './catalog.js';
 import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal.js';
-import { deliverReportEmail, deliverConversationPdf, buildReportCSV } from './mailer.js';
+import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
 import { fetchLiveScholarships, SCHOLARSHIPS_CACHE_TTL_MS } from './scholarships.js';
@@ -299,7 +299,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   await prisma.authToken.create({
     data: { user_id: user.id, token, purpose: 'verify_email', expiresAt: new Date(Date.now() + 7 * 86400000) },
   });
-  await sendVerificationEmail(user, token);
+  const verificationEmail = await sendVerificationEmail(user, token);
 
   const jwt = signToken(user);
   res.status(201).json({
@@ -307,6 +307,8 @@ app.post('/api/auth/register', wrap(async (req, res) => {
     token: jwt,
     user: publicUser(user),
     accountState: state,
+    // False when the real email could not be sent (the account still exists).
+    emailSent: verificationEmail.sent,
     // In mock mode, surface the verification token so the flow is testable
     // without real email. Not included in real (resend/smtp) mode.
     verificationToken: EMAIL_MODE === 'mock' ? token : undefined,
@@ -420,10 +422,11 @@ app.post('/api/auth/forgot-password', wrap(async (req, res) => {
     await prisma.authToken.create({
       data: { user_id: user.id, token, purpose: 'reset_password', expiresAt: new Date(Date.now() + 60 * 60000) },
     });
-    await sendResetEmail(user, token);
+    const resetEmail = await sendResetEmail(user, token);
     return res.json({
       success: true,
       message: 'If an account exists for that email, a reset link has been sent.',
+      emailSent: resetEmail.sent,
       resetToken: EMAIL_MODE === 'mock' ? token : undefined,
     });
   }
@@ -458,31 +461,78 @@ function publicUser(user) {
   };
 }
 
-// Lightweight email senders for auth tokens (mock writes to outbox; real modes
-// would send via the configured provider). Kept simple — full report emails go
-// through mailer.deliverReportEmail.
-async function sendVerificationEmail(user, token) {
-  const url = `${getBaseUrl(req0())}/verify-email?token=${token}`;
+// Account emails (sign-up verification, password reset). Real modes send through
+// mailer.deliverAuthEmail (Resend or SMTP). A send failure is logged and never
+// blocks sign-up or leaks whether an account exists; callers get { sent }.
+function authEmailHtml(heading, body, url, buttonLabel) {
+  return `<!doctype html><html><body style="font-family:Inter,system-ui,sans-serif;color:#1f2937;line-height:1.6">
+  <h2 style="color:#4f46e5">${heading}</h2>
+  <p>${body}</p>
+  <p><a href="${url}" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600">${buttonLabel}</a></p>
+  <p style="color:#6b7280;font-size:13px">If the button does not work, copy this link into your browser:<br>${url}</p>
+  <p>— Ask Juno</p>
+  </body></html>`;
+}
+async function sendAccountEmail({ user, subject, text, html, label, url }) {
   if (EMAIL_MODE === 'mock') {
-    console.log(`[mock] Verification link for ${user.email}: ${url}`);
-  } else {
-    // Real providers would send here. For now, log.
-    console.log(`[auth] Verification link for ${user.email}: ${url}`);
+    console.log(`[mock] ${label} for ${user.email}: ${url}`);
+    return { sent: true, provider: 'mock' };
   }
+  try {
+    const info = await deliverAuthEmail({ to: user.email, subject, text, html });
+    console.log(`[email] ${label} sent to ${user.email} via ${info.provider} (${info.messageId || 'no-id'})`);
+    return { sent: true, provider: info.provider };
+  } catch (error) {
+    console.error(`[email] Could not send ${label} to ${user.email}: ${error.message}`);
+    return { sent: false, error: error.message };
+  }
+}
+async function sendVerificationEmail(user, token) {
+  const url = `${getBaseUrl()}/verify-email?token=${encodeURIComponent(token)}`;
+  const text = [
+    `Hi ${user.fullName || 'there'},`,
+    '',
+    'Welcome to Ask Juno. Confirm your email address to verify your account:',
+    url,
+    '',
+    'This link works for 7 days. If you did not create an account, you can ignore this email.',
+    '',
+    '— Ask Juno',
+  ].join('\n');
+  const html = authEmailHtml(
+    'Confirm your email',
+    `Hi ${user.fullName || 'there'}, welcome to Ask Juno. Confirm this email address to verify your account.`,
+    url,
+    'Verify my email',
+  );
+  return sendAccountEmail({ user, subject: 'Verify your email for Ask Juno', text, html, label: 'Verification email', url });
 }
 async function sendResetEmail(user, token) {
-  const url = `${getBaseUrl(req0())}/reset-password?token=${token}`;
-  if (EMAIL_MODE === 'mock') {
-    console.log(`[mock] Reset link for ${user.email}: ${url}`);
-  } else {
-    console.log(`[auth] Reset link for ${user.email}: ${url}`);
-  }
+  const url = `${getBaseUrl()}/reset-password?token=${encodeURIComponent(token)}`;
+  const text = [
+    `Hi ${user.fullName || 'there'},`,
+    '',
+    'We received a request to reset your Ask Juno password. Open this link to choose a new password:',
+    url,
+    '',
+    'This link works for 1 hour. If you did not ask for a reset, ignore this email; your password stays the same.',
+    '',
+    '— Ask Juno',
+  ].join('\n');
+  const html = authEmailHtml(
+    'Reset your password',
+    `Hi ${user.fullName || 'there'}, we received a request to reset your Ask Juno password. This link works for 1 hour.`,
+    url,
+    'Choose a new password',
+  );
+  return sendAccountEmail({ user, subject: 'Reset your Ask Juno password', text, html, label: 'Password reset email', url });
 }
-// Base URL helper (best-effort for building links).
-function getBaseUrl(_req) {
-  return `http://localhost:${PORT}`;
+// Base URL for links in emails. Set APP_BASE_URL on the host; otherwise the
+// first allowed CORS origin (the Vercel site) is used; locally, localhost.
+const APP_BASE_URL = (process.env.APP_BASE_URL || ALLOWED_ORIGINS[0] || '').replace(/\/+$/, '');
+function getBaseUrl() {
+  return APP_BASE_URL || `http://localhost:${PORT}`;
 }
-function req0() { return null; }
 
 // ---------------------------------------------------------------------------
 // PROFILE

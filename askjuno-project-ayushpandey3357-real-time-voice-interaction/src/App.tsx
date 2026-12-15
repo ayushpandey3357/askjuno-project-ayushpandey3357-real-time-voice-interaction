@@ -12,7 +12,7 @@ import { MobileNav, NAV_ITEMS, Sidebar, type JourneyStep, type NavKey } from './
 import { getCompletedJourneySteps, getNextJourneyStep } from './lib/journey';
 import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
 import { Landing } from './components/Landing';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, hasAuthLink } from './components/AuthScreen';
 import { GuestCounsellor } from './components/GuestCounsellor';
 import { SignupScreen } from './components/SignupScreen';
 import { Dashboard } from './components/Dashboard';
@@ -55,7 +55,8 @@ type View = GuestView | NavKey;
 
 function AppShell() {
   const { user, loading, logout, authError, backendOffline, refresh, accountState, continueInDemoMode } = useAuth();
-  const [view, setView] = useState<View>('landing');
+  // Email links (/verify-email, /reset-password with a token) open the auth screen.
+  const [view, setView] = useState<View>(() => (hasAuthLink() ? 'auth' : 'landing'));
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');

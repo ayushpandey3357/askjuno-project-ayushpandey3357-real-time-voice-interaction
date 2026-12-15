@@ -1,7 +1,7 @@
 // ============================================================================
 // ASK JUNO — authentication screens (login / register / reset)
 // ============================================================================
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Mail, Lock, User, ArrowLeft, Sparkles } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { api, isBackendUnavailable } from '../lib/api';
@@ -9,7 +9,24 @@ import { Button } from './ui';
 import { clearGuestAccountData, hasGuestAccountData, readGuestAccountState } from '../lib/accountState';
 import type { AccountState } from '../types';
 
-type Mode = 'login' | 'register' | 'forgot' | 'reset';
+type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify';
+type AuthLink = { mode: 'verify' | 'reset'; token: string };
+
+// Links sent by email open /verify-email?token=... or /reset-password?token=...
+// on the site; Vercel serves the app for both, and the app shows the right form.
+function readAuthLink(): AuthLink | null {
+  if (typeof window === 'undefined') return null;
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const token = new URLSearchParams(window.location.search).get('token');
+  if (!token) return null;
+  if (path === '/verify-email') return { mode: 'verify', token };
+  if (path === '/reset-password') return { mode: 'reset', token };
+  return null;
+}
+
+export function hasAuthLink(): boolean {
+  return readAuthLink() !== null;
+}
 
 export function AuthScreen({
   onBack,
@@ -22,8 +39,15 @@ export function AuthScreen({
   role: 'student' | 'parent';
   onRoleChange: (role: 'student' | 'parent') => void;
 }) {
-  const [mode, setMode] = useState<Mode>('login');
+  const [link] = useState<AuthLink | null>(() => readAuthLink());
+  const [mode, setMode] = useState<Mode>(link ? link.mode : 'login');
   const { backendOffline, continueInDemoMode } = useAuth();
+  useEffect(() => {
+    if (!link) return;
+    if (link.mode === 'reset') sessionStorage.setItem('askjuno_reset_token', link.token);
+    // Drop the token from the address bar so a reload does not reuse it.
+    window.history.replaceState({}, '', '/');
+  }, [link]);
   return (
     <div className="grid min-h-full lg:grid-cols-2">
       {/* Left brand panel */}
@@ -80,7 +104,8 @@ export function AuthScreen({
           {mode === 'login' && <LoginForm role={role} onSwitch={(m) => setMode(m)} onAuthenticated={onAuthenticated} />}
           {mode === 'register' && <RegisterForm role={role} onRoleChange={onRoleChange} onSwitch={(m) => setMode(m)} onAuthenticated={onAuthenticated} />}
           {mode === 'forgot' && <ForgotForm onSwitch={(m) => setMode(m)} />}
-          {mode === 'reset' && <ResetForm onSwitch={(m) => setMode(m)} />}
+          {mode === 'reset' && <ResetForm initialToken={link?.mode === 'reset' ? link.token : undefined} onSwitch={(m) => setMode(m)} />}
+          {mode === 'verify' && link?.mode === 'verify' && <VerifyForm token={link.token} onSwitch={(m) => setMode(m)} />}
         </div>
       </div>
     </div>
@@ -361,8 +386,56 @@ function ForgotForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
   );
 }
 
-function ResetForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
-  const [token, setToken] = useState(sessionStorage.getItem('askjuno_reset_token') || '');
+function VerifyForm({ token, onSwitch }: { token: string; onSwitch: (m: Mode) => void }) {
+  const [status, setStatus] = useState<'idle' | 'checking' | 'done' | 'error'>('idle');
+  const [message, setMessage] = useState('');
+
+  const verify = async () => {
+    setStatus('checking');
+    setMessage('');
+    try {
+      const res = await api.auth.verifyEmail(token);
+      if (res.success) setStatus('done');
+      else {
+        setStatus('error');
+        setMessage(res.message || 'Verification failed.');
+      }
+    } catch (err) {
+      setStatus('error');
+      setMessage(err instanceof Error ? err.message : 'Verification failed.');
+    }
+  };
+
+  if (status === 'done') {
+    return (
+      <div className="text-center">
+        <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-emerald-50 text-emerald-600">✓</div>
+        <h1 className="text-xl font-semibold text-neutral-800">Email verified</h1>
+        <p className="mt-2 text-sm text-neutral-500">Your email address is confirmed. You can sign in now.</p>
+        <Button className="mt-6 w-full" onClick={() => onSwitch('login')}>Sign in</Button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <h1 className="mb-2 text-xl font-semibold text-neutral-800">Confirm your email</h1>
+      <p className="mb-6 text-sm text-neutral-500">Press the button to confirm this email address for your Ask Juno account.</p>
+      {message && <p role="alert" className="mb-3 text-sm text-rose-600">{message}</p>}
+      <Button className="w-full" disabled={status === 'checking'} onClick={() => void verify()}>
+        {status === 'checking' ? 'Checking…' : 'Verify my email'}
+      </Button>
+      <p className="mt-6 text-center text-sm text-neutral-500">
+        <button type="button" onClick={() => onSwitch('login')} className="font-medium text-indigo-600 hover:underline">
+          Back to sign in
+        </button>
+      </p>
+    </div>
+  );
+}
+
+function ResetForm({ initialToken, onSwitch }: { initialToken?: string; onSwitch: (m: Mode) => void }) {
+  const [token, setToken] = useState(initialToken || sessionStorage.getItem('askjuno_reset_token') || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
@@ -372,7 +445,10 @@ function ResetForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
     setError('');
     try {
       const res = await api.auth.resetPassword(token, password);
-      if (res.success) setDone(true);
+      if (res.success) {
+        sessionStorage.removeItem('askjuno_reset_token');
+        setDone(true);
+      }
       else setError(res.message || 'Reset failed.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reset failed.');
