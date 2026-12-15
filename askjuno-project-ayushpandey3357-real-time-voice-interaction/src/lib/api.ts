@@ -30,7 +30,30 @@ export function getTokenValue(): string | null {
 }
 
 export const OFFLINE_MESSAGE =
-  'Backend server is offline. You can continue in local demo mode, or start the server with `npm run server`.';
+  'The server is not answering right now. Wait a moment and try again, or continue in local demo mode.';
+
+// A free-hosted API sleeps when idle and can take up to a minute to wake. While
+// it wakes, the gateway answers 502/503/504. Retry those (and network errors)
+// for about 80 seconds before telling the user the server is offline.
+const WAKE_RETRY_DELAYS_MS = [2000, 4000, 6000, 10000, 15000, 20000, 25000];
+const GATEWAY_DOWN = new Set([502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithWakeRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const canRetry = attempt < WAKE_RETRY_DELAYS_MS.length;
+    try {
+      const res = await fetch(url, init);
+      if (!GATEWAY_DOWN.has(res.status) || !canRetry) return res;
+    } catch (error) {
+      if (!canRetry) throw error;
+    }
+    await sleep(WAKE_RETRY_DELAYS_MS[attempt]);
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -46,7 +69,7 @@ export class ApiError extends Error {
 export function isBackendUnavailable(error: unknown): boolean {
   return (
     error instanceof ApiError &&
-    (error.offline || error.status === 0 || error.status === 502 || error.status === 503)
+    (error.offline || error.status === 0 || error.status === 502 || error.status === 503 || error.status === 504)
   );
 }
 
@@ -58,7 +81,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
   let res: Response;
   try {
-    res = await fetch(`${BASE}${path}`, {
+    res = await fetchWithWakeRetry(`${BASE}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -76,7 +99,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 
   if (!res.ok) {
-    const offline = res.status === 502 || res.status === 503;
+    const offline = GATEWAY_DOWN.has(res.status);
     let message = offline ? OFFLINE_MESSAGE : `Request failed (${res.status})`;
     if (data && typeof data === 'object' && 'error' in data) {
       const err = (data as { error?: unknown }).error;
