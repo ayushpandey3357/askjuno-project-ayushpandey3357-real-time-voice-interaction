@@ -57,6 +57,15 @@ services:
       # Falls back to the first CORS_ORIGIN when empty.
       - key: APP_BASE_URL
         value: https://askjuno.vercel.app
+      # FindScholarship.org live scholarships. Leave the key empty to use the
+      # site's public catalogue endpoint; add a free API key to use the
+      # documented /api/v1/scholarships endpoint.
+      - key: FINDSCHOLARSHIP_API_KEY
+        sync: false
+      - key: FINDSCHOLARSHIP_CACHE_TTL_MS
+        value: 86400000
+      - key: FINDSCHOLARSHIP_MAX_PAGES
+        value: 4
       - key: SCHOLARSHIP_ENGINE_URL
         sync: false
       - key: SCHOLARSHIP_ENGINE_EMAIL

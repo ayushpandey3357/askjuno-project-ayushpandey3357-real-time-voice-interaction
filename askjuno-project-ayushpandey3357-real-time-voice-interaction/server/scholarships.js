@@ -33,8 +33,129 @@ export const SCHOLARSHIPS_CACHE_TTL_MS =
 const MAX_COUNTRIES = Number(process.env.SCHOLARSHIP_ENGINE_MAX_COUNTRIES) || 60;
 const CONCURRENCY = 4;
 
+// ---------------------------------------------------------------------------
+// FindScholarship.org provider (default)
+// ---------------------------------------------------------------------------
+// Docs: https://findscholarship.org/developers . With FINDSCHOLARSHIP_API_KEY
+// set it uses the documented /api/v1/scholarships endpoint. Without a key it
+// uses the site's own public catalogue endpoint (/api/public/scholarships),
+// which needs no key. The catalogue is huge, so we only copy scholarships
+// with a deadline in the next year, soonest first, and keep them cached.
+const FIND_BASE_URL = (process.env.FINDSCHOLARSHIP_BASE_URL || 'https://findscholarship.org')
+  .trim()
+  .replace(/\/+$/, '');
+const FIND_API_KEY = (process.env.FINDSCHOLARSHIP_API_KEY || '').trim();
+const FIND_TIMEOUT_MS = Number(process.env.FINDSCHOLARSHIP_TIMEOUT_MS) || 10000;
+export const FIND_SCHOLARSHIP_TTL_MS =
+  Number(process.env.FINDSCHOLARSHIP_CACHE_TTL_MS) || 24 * 60 * 60 * 1000;
+const FIND_MAX_PAGES = Number(process.env.FINDSCHOLARSHIP_MAX_PAGES) || 4;
+const FIND_SOURCE = 'FindScholarship.org';
+
+export function findScholarshipEnabled() {
+  return /^https?:\/\//.test(FIND_BASE_URL);
+}
+
 export function scholarshipsProviderEnabled() {
   return Boolean(BASE_URL && EMAIL && PASSWORD);
+}
+
+// ---------------------------------------------------------------------------
+// FindScholarship.org mapping
+// ---------------------------------------------------------------------------
+const LEVEL_LABELS = {
+  BACHELOR: 'Bachelor', MASTER: 'Master', PHD: 'PhD', POSTDOC: 'Postdoc', EXCHANGE: 'Exchange',
+};
+const PERIOD_LABELS = {
+  ONE_TIME: 'one-time', PER_YEAR: 'per year', YEARLY: 'per year', ANNUAL: 'per year',
+  PER_MONTH: 'per month', MONTHLY: 'per month', PER_SEMESTER: 'per semester',
+  SEMESTER: 'per semester', PER_WEEK: 'per week', HOURLY: 'per hour', TOTAL: 'total',
+};
+
+function clip(text, max = 240) {
+  const value = String(text ?? '').trim().replace(/\s+/g, ' ');
+  return value.length > max ? `${value.slice(0, max - 1).trimEnd()}…` : value;
+}
+
+function titleCase(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+}
+
+function findAmount(item) {
+  const currency = String(item?.currency ?? '').trim().toUpperCase();
+  const min = item?.amountMin;
+  const max = item?.amountMax;
+  if (min != null || max != null) {
+    const low = min != null ? Number(min) : null;
+    const high = max != null ? Number(max) : null;
+    const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 0 });
+    const range = low != null && high != null && low !== high
+      ? `${fmt(low)}–${fmt(high)}`
+      : fmt(low ?? high);
+    const rawPeriod = String(item?.amountPeriod ?? '').trim().toUpperCase();
+    const period = PERIOD_LABELS[rawPeriod] || rawPeriod.toLowerCase().replace(/_/g, ' ');
+    return `${currency ? `${currency} ` : ''}${range}${period ? ` · ${period}` : ''}`;
+  }
+  const text = clip(item?.amountText, 120);
+  if (text) return `${currency ? `${currency} ` : ''}${text}`;
+  const coverage = listOf(item?.coverage).map(titleCase);
+  if (coverage.length > 0) return coverage.join(', ');
+  return 'Amount on the official page';
+}
+
+function findEligibility(item) {
+  const levels = listOf(item?.studyLevels).map((l) => LEVEL_LABELS[l.toUpperCase()] || titleCase(l));
+  const fields = listOf(item?.fieldsOfStudy).slice(0, 5);
+  const nationalities = listOf(item?.nationalities);
+  const parts = [levels.join(', '), fields.join(', ')].filter(Boolean);
+  if (nationalities.length > 0) parts.push(`For: ${nationalities.join(', ')}`);
+  if (parts.length > 0) return parts.join(' · ');
+  return clip(item?.eligibility, 220) || 'See official page for eligibility';
+}
+
+function openToIndia(item) {
+  return listOf(item?.nationalities).some((n) => {
+    const text = n.toLowerCase();
+    return text === 'india' || text === 'indian' || text === 'in';
+  });
+}
+
+/** Normalise FindScholarship.org records into Scholarship rows. */
+export function mapFindScholarshipRecords(records, source = FIND_SOURCE) {
+  const seen = new Set();
+  const out = [];
+
+  for (const raw of Array.isArray(records) ? records : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = clip(raw.name, 200);
+    if (!name || PLACEHOLDER_TITLES.has(name.toLowerCase())) continue;
+    const status = String(raw.status ?? '').trim().toUpperCase();
+    if (status === 'CLOSED' || status === 'WITHDRAWN' || status === 'EXPIRED') continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const deadline = raw.deadlineDate
+      ? formatDeadline(raw.deadlineDate)
+      : clip(raw.deadlineText, 80) || 'Rolling / no fixed deadline';
+    const org = raw.organization || {};
+    const countryCode = String(org.countryCode ?? '').trim().toUpperCase();
+    const countryName = String(org.countryName ?? '').trim();
+    const inIndia = countryCode === 'IN' || countryName.toLowerCase() === 'india';
+
+    out.push({
+      name,
+      eligibility: findEligibility(raw),
+      amount: findAmount(raw),
+      deadline,
+      applicationUrl: httpUrl(raw.applicationUrl || raw.sourceUrl),
+      source,
+      forAbroad: !inIndia,
+      verified: openToIndia(raw),
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +272,57 @@ export function mapEngineRecords(records, source = 'Scholarship Engine') {
 // Fetch (cached)
 // ---------------------------------------------------------------------------
 let cache = { at: 0, rows: [] };
+let findCache = { at: 0, rows: [] };
 let auth = { token: '' };
+
+async function requestFindScholarshipRecords() {
+  const endpoint = FIND_API_KEY ? '/api/v1/scholarships' : '/api/public/scholarships';
+  const headers = { Accept: 'application/json' };
+  if (FIND_API_KEY) headers.Authorization = `Bearer ${FIND_API_KEY}`;
+
+  const records = [];
+  for (let page = 0; page < FIND_MAX_PAGES; page++) {
+    const qs = new URLSearchParams({
+      status: 'open',
+      closingWithinDays: '365',
+      sort: 'deadline',
+      size: '50',
+      page: String(page),
+    });
+    const res = await fetch(`${FIND_BASE_URL}${endpoint}?${qs}`, {
+      headers,
+      signal: AbortSignal.timeout(FIND_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`findscholarship ${endpoint} returned ${res.status}`);
+    const data = await res.json().catch(() => null);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    records.push(...items);
+    const totalPages = Number(data?.totalPages) || 0;
+    if (items.length === 0 || page + 1 >= totalPages) break;
+  }
+  return records;
+}
+
+/**
+ * Live rows from FindScholarship.org. Never throws: on failure the last good
+ * list (or an empty list) is returned so the API stays up.
+ */
+export async function fetchFindScholarshipScholarships() {
+  if (!findScholarshipEnabled()) return [];
+
+  if (findCache.rows.length > 0 && Date.now() - findCache.at < FIND_SCHOLARSHIP_TTL_MS) {
+    return findCache.rows;
+  }
+
+  try {
+    const rows = mapFindScholarshipRecords(await requestFindScholarshipRecords());
+    if (rows.length > 0) findCache = { at: Date.now(), rows };
+    return rows;
+  } catch (error) {
+    console.warn(`[scholarships] findscholarship feed unavailable: ${error.message}`);
+    return findCache.rows;
+  }
+}
 
 async function login() {
   const res = await fetch(`${BASE_URL}/api/auth/login`, {
@@ -216,6 +387,11 @@ async function requestRecords() {
  * last good list (or an empty list) is returned so the API stays up.
  */
 export async function fetchLiveScholarships() {
+  // FindScholarship.org first; the Scholarship Engine is the fallback.
+  if (findScholarshipEnabled()) {
+    const rows = await fetchFindScholarshipScholarships();
+    if (rows.length > 0) return rows;
+  }
   if (!scholarshipsProviderEnabled()) return [];
 
   if (cache.rows.length > 0 && Date.now() - cache.at < SCHOLARSHIPS_CACHE_TTL_MS) {
@@ -235,5 +411,6 @@ export async function fetchLiveScholarships() {
 /** Test-only: clear the in-memory cache and token. */
 export function clearScholarshipsCache() {
   cache = { at: 0, rows: [] };
+  findCache = { at: 0, rows: [] };
   auth = { token: '' };
 }

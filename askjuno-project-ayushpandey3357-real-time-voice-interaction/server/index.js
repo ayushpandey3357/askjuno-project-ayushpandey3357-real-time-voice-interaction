@@ -8,6 +8,7 @@
 // live only here on the backend (env vars), never in the frontend bundle.
 // ============================================================================
 import 'dotenv/config';
+import { Prisma } from '@prisma/client';
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
-import { fetchLiveScholarships, SCHOLARSHIPS_CACHE_TTL_MS } from './scholarships.js';
+import { fetchLiveScholarships, SCHOLARSHIPS_CACHE_TTL_MS, FIND_SCHOLARSHIP_TTL_MS, findScholarshipEnabled } from './scholarships.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Uploads need a writable directory. Set UPLOAD_DIR when the API runs on a host
@@ -776,43 +777,60 @@ app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
 // SCHOLARSHIPS
 // ---------------------------------------------------------------------------
 // Live listings are copied into the catalogue so students can track them with
-// the same ids as the seeded rows. Refreshed at most once per cache window.
+// the same ids as the seeded rows. Refreshed at most once per cache window
+// (daily for FindScholarship.org, 6 hours for the Scholarship Engine).
+// Rows are added and updated in bulk: the database is remote and one row per
+// query would make the first request after a restart very slow.
 let liveScholarshipsSyncedAt = 0;
+const SCHOLARSHIPS_SYNC_TTL_MS = findScholarshipEnabled() ? FIND_SCHOLARSHIP_TTL_MS : SCHOLARSHIPS_CACHE_TTL_MS;
 
 async function syncLiveScholarships() {
-  if (Date.now() - liveScholarshipsSyncedAt < SCHOLARSHIPS_CACHE_TTL_MS) return;
+  if (Date.now() - liveScholarshipsSyncedAt < SCHOLARSHIPS_SYNC_TTL_MS) return;
   liveScholarshipsSyncedAt = Date.now();
 
-  const rows = await fetchLiveScholarships();
-  if (rows.length === 0) return;
+  try {
+    const rows = await fetchLiveScholarships();
+    if (rows.length === 0) return;
 
-  const existing = await prisma.scholarship.findMany({
-    where: { name: { in: rows.map((row) => row.name) } },
-  });
-  const byName = new Map(existing.map((row) => [row.name, row]));
+    const existing = await prisma.scholarship.findMany({
+      where: { name: { in: rows.map((row) => row.name) } },
+    });
+    const byName = new Map(existing.map((row) => [row.name, row]));
 
-  for (const row of rows) {
-    const current = byName.get(row.name);
-    try {
-      if (!current) {
-        await prisma.scholarship.create({ data: row });
-        continue;
-      }
-      // Never overwrite a curated or hand-checked row with feed data.
-      if (current.source !== row.source) continue;
-      await prisma.scholarship.update({
-        where: { id: current.id },
-        data: {
-          amount: row.amount,
-          eligibility: row.eligibility,
-          deadline: row.deadline,
-          applicationUrl: row.applicationUrl,
-          forAbroad: row.forAbroad,
-        },
-      });
-    } catch (error) {
-      console.warn(`[scholarships] could not store "${row.name}": ${error.message}`);
+    const toCreate = rows.filter((row) => !byName.has(row.name));
+    if (toCreate.length > 0) {
+      await prisma.scholarship.createMany({ data: toCreate, skipDuplicates: true });
     }
+
+    // Update changed rows from the same source only; never overwrite a curated
+    // or hand-checked row with feed data.
+    const changed = rows.filter((row) => {
+      const current = byName.get(row.name);
+      if (!current || current.source !== row.source) return false;
+      return current.amount !== row.amount
+        || current.eligibility !== row.eligibility
+        || current.deadline !== row.deadline
+        || current.applicationUrl !== row.applicationUrl
+        || current.forAbroad !== row.forAbroad
+        || current.verified !== row.verified;
+    });
+    if (changed.length > 0) {
+      const source = changed[0].source;
+      await prisma.$executeRaw`
+        UPDATE "Scholarship" AS s
+        SET "amount" = v.amount,
+            "eligibility" = v.eligibility,
+            "deadline" = v.deadline,
+            "applicationUrl" = v."applicationUrl",
+            "forAbroad" = v."forAbroad",
+            "verified" = v.verified
+        FROM (VALUES ${Prisma.join(changed.map((row) => Prisma.sql`(${row.name}::text, ${row.amount}::text, ${row.eligibility}::text, ${row.deadline}::text, ${row.applicationUrl}::text, ${row.forAbroad}::boolean, ${row.verified}::boolean)`))})
+          AS v(name, amount, eligibility, deadline, "applicationUrl", "forAbroad", verified)
+        WHERE s.name = v.name AND s.source = ${source}
+      `;
+    }
+  } catch (error) {
+    console.warn(`[scholarships] live sync failed: ${error.message}`);
   }
 }
 
