@@ -113,3 +113,8 @@ npm run dev:all
 ```
 
 The seed uses upsert, so it never duplicates rows.
+
+If your network has no IPv6, Prisma waits about a minute on the first
+connection before it tries IPv4. Add `&connect_timeout=120&pool_timeout=120` to
+`DATABASE_URL` in `.env` to let that wait finish. This is local only; Render
+supports IPv6, so its `DATABASE_URL` does not need those values.

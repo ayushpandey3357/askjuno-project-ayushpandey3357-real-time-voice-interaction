@@ -19,7 +19,9 @@
 // Exit code 0 when every check passes, 1 when one fails.
 // ============================================================================
 
-const TIMEOUT_MS = 60000; // Render free instances can take a minute to wake.
+// A free Render instance can take a minute to wake, and the first database
+// query can be slow too, so allow two minutes per call.
+const TIMEOUT_MS = 120000;
 
 function parseArgs(argv) {
   const args = { base: '', origin: '', email: '', password: '' };
