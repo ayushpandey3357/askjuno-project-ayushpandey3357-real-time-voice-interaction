@@ -1,16 +1,29 @@
 // ============================================================================
 // ASK JUNO — API base URL
 // ============================================================================
-// Same-origin `/api` by default (Vite dev proxy, or a reverse proxy in front of
-// the API). When the frontend and API are hosted separately (for example the
-// frontend on Vercel and the Express API on another host), set
-// VITE_API_BASE_URL to the API origin at build time, e.g.
-//   VITE_API_BASE_URL=https://askjuno-api.onrender.com
-// Vite only inlines VITE_* variables at build time, so it must be present when
-// the frontend is built.
+// Same-origin `/api` by default (Vercel rewrite in production, Vite dev proxy
+// locally). When the frontend and API are hosted separately, set
+// VITE_API_BASE_URL at build time, e.g. https://askjuno-api.onrender.com.
+//
+// Placeholder values (https://your-api-host.example.com) and localhost values
+// in a production build are ignored so a stale dashboard variable can never
+// point the live site at a server that does not exist.
 // ============================================================================
 
-const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || '';
-const origin = raw.replace(/\/+$/, '').replace(/\/api$/, '');
+function usableBase(value: string): string {
+  const raw = value.trim();
+  if (!raw) return '';
+  if (/your-api-host|example\.(com|org|net)/i.test(raw)) return '';
+  if (!/^https?:\/\//i.test(raw)) return '';
+  const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(raw);
+  if (isLoopback && typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    return '';
+  }
+  return raw;
+}
+
+const origin = usableBase(String(import.meta.env.VITE_API_BASE_URL ?? ''))
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
 
 export const API_BASE = origin ? `${origin}/api` : '/api';

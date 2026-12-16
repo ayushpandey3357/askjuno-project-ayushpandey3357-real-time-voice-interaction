@@ -44,6 +44,7 @@ const PORT = Number(process.env.PORT) || 3001;
 const EMAIL_MODE = (process.env.EMAIL_MODE || 'mock').toLowerCase();
 
 const app = express();
+app.disable('x-powered-by');
 
 // CORS for split deployments (frontend on Vercel, API on another host). Set
 // CORS_ORIGIN to a comma-separated allowlist of browser origins. With it unset
@@ -71,6 +72,12 @@ app.use(express.json({ limit: '5mb' }));
 
 // Wrap async handlers so rejections reach the error middleware reliably.
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// Prisma interactive transactions default to a 5 second limit. The hosted
+// database (Neon) can take 1-2 seconds per query, so a sign-up that writes the
+// user, profile, preferences, progress and saved colleges needs more time.
+// Without this, the transaction closes mid-write and sign-up fails with a 500.
+const TX_OPTIONS = { maxWait: 15000, timeout: 60000 };
 
 function nullableText(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -135,13 +142,15 @@ async function syncAccountSnapshot(tx, userId, state) {
     create: { user_id: userId, ...preferences },
   });
 
-  const savedIds = [...new Set(state.savedCollegeIds)].filter((id) => getCollegeById(id));
+  const savedIds = [...new Set(state.savedCollegeIds)];
   await tx.savedCollege.deleteMany({
     where: savedIds.length
       ? { user_id: userId, collegeId: { notIn: savedIds } }
       : { user_id: userId },
   });
   for (const collegeId of savedIds) {
+    // Portal colleges are resolved through the portal API, not the offline
+    // catalogue. Keep their ids even when the name cannot be read right now.
     const college = getCollegeById(collegeId);
     await tx.savedCollege.upsert({
       where: { user_id_collegeId: { user_id: userId, collegeId } },
@@ -149,8 +158,8 @@ async function syncAccountSnapshot(tx, userId, state) {
       create: {
         user_id: userId,
         collegeId,
-        collegeName: college.name,
-        location: `${college.city}, ${college.country}`,
+        collegeName: college ? college.name : collegeId,
+        location: college ? `${college.city}, ${college.country}` : '',
       },
     });
   }
@@ -278,22 +287,32 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   const state = normalizeAccountState(accountState, role || 'student');
   if (role) state.role = role;
   const passwordHash = await hashPassword(password);
-  const user = await prisma.$transaction(async (tx) => {
-    const created = await tx.user.create({
-      data: {
-        fullName: fullName.trim(),
-        email: email.trim().toLowerCase(),
-        passwordHash,
-        role: state.role,
-        profile: { create: {} },
-        preferences: { create: {} },
-        progress: { create: { currentStep: 'destination', completedSteps: '', journeyStatus: 'in_progress' } },
-        accountState: { create: { stateJson: JSON.stringify(state) } },
-      },
-    });
-    await syncAccountSnapshot(tx, created.id, state);
-    return created;
-  });
+  let user;
+  try {
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          fullName: fullName.trim(),
+          email: email.trim().toLowerCase(),
+          passwordHash,
+          role: state.role,
+          profile: { create: {} },
+          preferences: { create: {} },
+          progress: { create: { currentStep: 'destination', completedSteps: '', journeyStatus: 'in_progress' } },
+          accountState: { create: { stateJson: JSON.stringify(state) } },
+        },
+      });
+      await syncAccountSnapshot(tx, created.id, state);
+      return created;
+    }, TX_OPTIONS);
+  } catch (error) {
+    // Two sign-ups with the same email at the same moment: the unique index
+    // rejects the second one. Answer 409 instead of a generic server error.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return res.status(409).json({ success: false, error: 'An account with this email already exists.' });
+    }
+    throw error;
+  }
 
   // Verification token + email.
   const token = randomBytes(32).toString('hex');
@@ -318,9 +337,11 @@ app.post('/api/auth/register', wrap(async (req, res) => {
 
 app.post('/api/auth/login', wrap(async (req, res) => {
   const { email, password } = req.body || {};
-  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+  if (!email || !String(email).trim()) return res.status(400).json({ success: false, error: 'Email address is required.' });
+  if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  if (!password) return res.status(400).json({ success: false, error: 'Password is required.' });
   const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
-  if (!user || !(await verifyPassword(password || '', user.passwordHash))) {
+  if (!user || !(await verifyPassword(password, user.passwordHash))) {
     return res.status(401).json({ success: false, error: 'Invalid email or password.' });
   }
   const jwt = signToken(user);
@@ -362,7 +383,7 @@ app.put('/api/account/state', requireAuth, wrap(async (req, res) => {
       create: { user_id: req.user.id, stateJson: encoded },
     });
     await syncAccountSnapshot(tx, req.user.id, state);
-  });
+  }, TX_OPTIONS);
   res.json({ success: true, state });
 }));
 
@@ -381,7 +402,7 @@ app.post('/api/account/state/merge', requireAuth, wrap(async (req, res) => {
       create: { user_id: req.user.id, stateJson: encoded },
     });
     await syncAccountSnapshot(tx, req.user.id, merged);
-  });
+  }, TX_OPTIONS);
   res.json({ success: true, state: merged });
 }));
 
@@ -894,7 +915,8 @@ app.get('/api/applications', requireAuth, wrap(async (req, res) => {
 
 app.post('/api/applications', requireAuth, wrap(async (req, res) => {
   const { collegeId, status, notes } = req.body || {};
-  const college = getCollegeById(collegeId);
+  if (status && !APP_STATUSES.includes(status)) return res.status(400).json({ success: false, error: 'Invalid status.' });
+  const college = await resolveCollegeById(collegeId);
   if (!college) return res.status(404).json({ success: false, error: 'College not found.' });
   const app = await prisma.application.upsert({
     where: { user_id_collegeId: { user_id: req.user.id, collegeId } },
@@ -1311,7 +1333,7 @@ app.post('/api/guest/signup', wrap(async (req, res) => {
     await tx.guestSession.delete({ where: { id: sessionId } });
 
     return created;
-  });
+  }, TX_OPTIONS);
 
   const token = signToken(user);
   res.status(201).json({ success: true, token, user: publicUser(user), accountState: guestState });
@@ -1404,7 +1426,7 @@ app.post('/api/guest/merge', requireAuth, wrap(async (req, res) => {
     }
     // Delete the guest session.
     await tx.guestSession.delete({ where: { id: sessionId } });
-  });
+  }, TX_OPTIONS);
 
   res.json({ success: true, message: 'Guest assessment merged into your account.' });
 }));
@@ -1434,7 +1456,15 @@ app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) {
     return res.status(400).json({ success: false, error: `Upload error: ${err.message}` });
   }
-  res.status(err.status || 500).json({ success: false, error: err.message || 'Internal server error.' });
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, error: 'The request body is not valid JSON.' });
+  }
+  const status = Number(err?.status) || 500;
+  if (status >= 500) {
+    // Do not leak database or stack details to the browser.
+    return res.status(status).json({ success: false, error: 'The server could not complete the request. Please try again.' });
+  }
+  res.status(status).json({ success: false, error: err.message || 'Request failed.' });
 });
 
 // On a serverless host the platform owns the listener; start our own only when

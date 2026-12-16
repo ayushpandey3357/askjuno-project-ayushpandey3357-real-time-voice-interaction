@@ -30,23 +30,34 @@ export function getTokenValue(): string | null {
 }
 
 export const OFFLINE_MESSAGE =
-  'The server is not answering right now. Wait a moment and try again, or continue in local demo mode.';
+  'The Ask Juno server is not answering right now. Wait a moment and try again.';
 
 // A free-hosted API sleeps when idle and can take up to a minute to wake. While
 // it wakes, the gateway answers 502/503/504. Retry those (and network errors)
-// for about 80 seconds before telling the user the server is offline.
+// for about 80 seconds before telling the user the server is unavailable.
 const WAKE_RETRY_DELAYS_MS = [2000, 4000, 6000, 10000, 15000, 20000, 25000];
 const GATEWAY_DOWN = new Set([502, 503, 504]);
+// One attempt cannot hang forever; a stalled request is retried like a
+// temporary network failure.
+const REQUEST_TIMEOUT_MS = 60000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Called when a request with a saved login token answers 401. The auth
+// provider registers a handler to clear the expired session.
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
 async function fetchWithWakeRetry(url: string, init: RequestInit): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const canRetry = attempt < WAKE_RETRY_DELAYS_MS.length;
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { ...init, signal });
       if (!GATEWAY_DOWN.has(res.status) || !canRetry) return res;
     } catch (error) {
       if (!canRetry) throw error;
@@ -87,7 +98,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    // Network failure (server not running, dev proxy target down, etc.).
+    // Network failure (server not running, stalled request, etc.).
     throw new ApiError(OFFLINE_MESSAGE, 0, true);
   }
 
@@ -104,6 +115,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     if (data && typeof data === 'object' && 'error' in data) {
       const err = (data as { error?: unknown }).error;
       if (typeof err === 'string' && err && !offline) message = err;
+    }
+    // A 401 on a request that sent a token means the saved session expired.
+    // Login and register also answer 401/400/409, so they are excluded.
+    if (res.status === 401 && token && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
+      unauthorizedHandler?.();
     }
     throw new ApiError(message, res.status, offline);
   }
@@ -238,17 +254,26 @@ export const api = {
 
   documents: {
     list: () => request<{ success: boolean; documents: AcademicDocument[] }>('GET', '/documents'),
-    upload: (file: File) => {
+    upload: async (file: File) => {
       const form = new FormData();
       form.append('file', file);
-      return fetch(`${BASE}/documents/upload`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: form,
-      }).then((r) => r.json().then((d) => {
-        if (!r.ok) throw new ApiError(d.error || 'Upload failed', r.status);
-        return d as { success: boolean; document: AcademicDocument };
-      }));
+      const token = getToken();
+      let r: Response;
+      try {
+        r = await fetchWithWakeRetry(`${BASE}/documents/upload`, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: form,
+        });
+      } catch {
+        throw new ApiError(OFFLINE_MESSAGE, 0, true);
+      }
+      const d = await r.json().catch(() => null) as { error?: string; success?: boolean; document?: AcademicDocument } | null;
+      if (!r.ok) {
+        if (r.status === 401 && token) unauthorizedHandler?.();
+        throw new ApiError(d?.error || 'Upload failed', r.status, GATEWAY_DOWN.has(r.status));
+      }
+      return d as { success: boolean; document: AcademicDocument };
     },
     remove: (id: string) => request<{ success: boolean }>('DELETE', `/documents/${id}`),
   },

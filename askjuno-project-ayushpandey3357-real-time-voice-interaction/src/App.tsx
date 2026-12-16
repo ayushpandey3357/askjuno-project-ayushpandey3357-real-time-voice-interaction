@@ -237,8 +237,7 @@ function AppShell() {
       {backendOffline && (
         <div role="status" className="mx-auto mt-4 flex max-w-5xl flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
           <span>
-            Backend server is offline. You can keep exploring as a guest, or start it with{' '}
-            <code className="rounded bg-amber-100 px-1 py-0.5 text-[12px]">npm run server</code>.
+            The Ask Juno server is not answering right now. Check your connection and try again, or keep exploring as a guest.
           </span>
           <span className="flex shrink-0 items-center gap-2">
             <button

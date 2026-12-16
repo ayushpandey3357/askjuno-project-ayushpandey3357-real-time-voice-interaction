@@ -54,7 +54,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
         </div>
         {!user?.isVerified && (
           <p className="mt-3 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-700">
-            Verify your email to confirm your account. Check your inbox for the verification link, or use the token below.
+            Verify your email to confirm your account. Check your inbox for the verification link.
           </p>
         )}
       </Card>

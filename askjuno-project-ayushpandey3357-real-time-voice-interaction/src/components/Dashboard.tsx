@@ -55,6 +55,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const isLocalDemo = Boolean(user?.id.startsWith('local-demo-'));
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [progress, setProgress] = useState<{ currentStep: string; completedSteps: string } | null>(null);
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
@@ -68,6 +69,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
 
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
       setReports(isLocalDemo
         ? readSavedReports(localStorage.getItem(REPORT_HISTORY_KEY)).reverse()
@@ -164,8 +167,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
         setSharedProfile(accountState.profile as StudentProfile);
         setParentRelationship(accountState.profile.parentRelationship || '');
       }
-    } catch {
-      /* error state */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your dashboard. Check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -239,6 +242,12 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+        </div>
+      )}
       {/* Header: My AskJuno Dashboard */}
       <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-white via-white to-indigo-50/50 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">

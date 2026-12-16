@@ -13,7 +13,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { api, ApiError, isBackendUnavailable, setToken, getTokenValue, type AuthUser } from './api';
+import { api, ApiError, isBackendUnavailable, setToken, getTokenValue, setUnauthorizedHandler, type AuthUser } from './api';
 import { emptyAccountState } from './accountState';
 import type { AccountState, StudentProfile } from '../types';
 
@@ -98,10 +98,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       setUser(null);
       setAccountState(null);
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-        // Stale or invalid saved token: drop it quietly.
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+        // Stale or invalid saved token: drop it and tell the user plainly.
         setToken(null);
-        setAuthError('');
+        setAuthError('Your session has expired. Please sign in again.');
         setBackendOffline(false);
       } else if (isBackendUnavailable(error)) {
         // Backend is offline. Keep the token for a later retry, but do not
@@ -118,6 +118,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Any authenticated request that answers 401 means the token expired or was
+  // replaced. Clear the session so the app returns to the signed-out state.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setToken(null);
+      localStorage.removeItem(DEMO_USER_KEY);
+      setUser(null);
+      setAccountState(null);
+      setBackendOffline(false);
+      setAuthError('Your session has expired. Please sign in again.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await api.auth.login({ email, password });

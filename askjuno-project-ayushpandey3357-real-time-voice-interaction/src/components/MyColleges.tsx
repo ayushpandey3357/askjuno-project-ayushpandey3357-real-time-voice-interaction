@@ -12,15 +12,18 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
   const [saved, setSaved] = useState<{ id: string; college: College }[]>([]);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
       const [s, r] = await Promise.all([api.colleges.saved(), api.colleges.recommendations()]);
       setSaved(s.saved);
       setRecs(r.recommendations);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your colleges. Check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -31,18 +34,29 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
   }, [load]);
 
   const remove = async (id: string) => {
-    await api.colleges.remove(id);
-    setSaved((s) => s.filter((x) => x.id !== id));
+    setError('');
+    try {
+      await api.colleges.remove(id);
+      setSaved((s) => s.filter((x) => x.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove the college. Please try again.');
+    }
   };
 
   const save = async (collegeId: string) => {
-    await api.colleges.save(collegeId);
-    setRecs((r) => r.map((x) => (x.college.id === collegeId ? { ...x, saved: true } : x)));
+    setError('');
+    try {
+      await api.colleges.save(collegeId);
+      setRecs((r) => r.map((x) => (x.college.id === collegeId ? { ...x, saved: true } : x)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the college. Please try again.');
+    }
   };
 
   const unsave = async (id: string) => {
     const rec = recs.find((r) => r.college.id === id);
-    await remove(id);
+    const savedRow = saved.find((x) => x.college.id === id);
+    if (savedRow) await remove(savedRow.id);
     if (rec) setRecs((r) => r.map((x) => (x.college.id === id ? { ...x, saved: false } : x)));
   };
 
@@ -57,6 +71,13 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
         <h1 className="text-xl font-semibold text-neutral-800">My Colleges</h1>
         <p className="text-sm text-neutral-500">Saved colleges and your personalised recommendations.</p>
       </div>
+
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex rounded-full bg-neutral-100 p-0.5">

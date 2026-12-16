@@ -21,6 +21,7 @@ export function Profile() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
   const [docs, setDocs] = useState<{ id: string; documentName: string }[]>([]);
 
   // Profile
@@ -69,8 +70,8 @@ export function Profile() {
         setAccomBudget(pre.accommodationBudget != null ? String(pre.accommodationBudget) : '');
       }
       setDocs(docRes.documents);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your profile. Check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -81,8 +82,10 @@ export function Profile() {
   }, [load]);
 
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     setSaved(false);
+    setError('');
     try {
       await Promise.all([
         api.profile.update({
@@ -101,8 +104,8 @@ export function Profile() {
       ]);
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
-    } catch {
-      /* handled by caller */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save your profile. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -130,6 +133,10 @@ export function Profile() {
           {saved ? <><Check className="size-4" /> Saved</> : saving ? 'Saving…' : <><Save className="size-4" /> Save changes</>}
         </Button>
       </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{error}</div>
+      )}
 
       {/* Personal */}
       <Card>

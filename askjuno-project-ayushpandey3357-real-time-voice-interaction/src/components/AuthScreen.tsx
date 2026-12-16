@@ -2,10 +2,11 @@
 // ASK JUNO — authentication screens (login / register / reset)
 // ============================================================================
 import { useEffect, useState } from 'react';
-import { Mail, Lock, User, ArrowLeft, Sparkles } from 'lucide-react';
+import { Mail, Lock, User, ArrowLeft, Sparkles, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { api, isBackendUnavailable } from '../lib/api';
 import { Button } from './ui';
+import { validateEmail } from '../lib/validation';
 import { clearGuestAccountData, hasGuestAccountData, readGuestAccountState } from '../lib/accountState';
 import type { AccountState } from '../types';
 
@@ -41,7 +42,7 @@ export function AuthScreen({
 }) {
   const [link] = useState<AuthLink | null>(() => readAuthLink());
   const [mode, setMode] = useState<Mode>(link ? link.mode : 'login');
-  const { backendOffline, continueInDemoMode } = useAuth();
+  const { backendOffline, continueInDemoMode, refresh } = useAuth();
   useEffect(() => {
     if (!link) return;
     if (link.mode === 'reset') sessionStorage.setItem('askjuno_reset_token', link.token);
@@ -85,19 +86,27 @@ export function AuthScreen({
           {backendOffline && (
             <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               <p>
-                Backend server is offline. You can continue in local demo mode, or start the server with{' '}
-                <code className="rounded bg-amber-100 px-1 py-0.5 text-[12px]">npm run server</code>.
+                The Ask Juno server is not answering right now. Check your connection and try again.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  continueInDemoMode();
-                  onAuthenticated();
-                }}
-                className="mt-2 rounded-full bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-              >
-                Continue in Local Demo Mode
-              </button>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  className="rounded-full border border-amber-600 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  Try again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    continueInDemoMode();
+                    onAuthenticated();
+                  }}
+                  className="rounded-full bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Continue in Local Demo Mode
+                </button>
+              </div>
             </div>
           )}
 
@@ -112,15 +121,29 @@ export function AuthScreen({
   );
 }
 
-function Field({ label, icon, children }: { label: string; icon: React.ReactNode; children: React.ReactNode }) {
+function Field({ label, icon, action, children }: { label: string; icon: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <label className="block">
       <span className="mb-1.5 block text-xs font-medium text-neutral-500">{label}</span>
       <div className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-100">
         <span className="text-neutral-400">{icon}</span>
         {children}
+        {action}
       </div>
     </label>
+  );
+}
+
+function PasswordToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={shown ? 'Hide password' : 'Show password'}
+      className="text-neutral-400 hover:text-indigo-600"
+    >
+      {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+    </button>
   );
 }
 
@@ -136,6 +159,7 @@ function LoginForm({
   const { login, mergeAccountState, continueInDemoMode } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -144,16 +168,23 @@ function LoginForm({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
+    setOffline(false);
+    const cleanEmail = email.trim();
+    if (!cleanEmail) return setError('Email address is required.');
+    const emailCheck = validateEmail(cleanEmail);
+    if (!emailCheck.valid) return setError(emailCheck.error || 'Please enter a valid email address.');
+    if (!password) return setError('Password is required.');
     setLoading(true);
     try {
-      await login(email, password);
+      await login(cleanEmail, password);
       const localState = readGuestAccountState(role);
       if (hasGuestAccountData(localState)) setGuestState(localState);
       else onAuthenticated();
     } catch (err) {
       setOffline(isBackendUnavailable(err));
-      setError(err instanceof Error ? err.message : 'Login failed.');
+      setError(err instanceof Error ? err.message : 'Sign in failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -191,13 +222,13 @@ function LoginForm({
         </div>
       ) : (
         <>
-          <form onSubmit={submit} className="space-y-4">
+          <form onSubmit={submit} noValidate className="space-y-4">
             <Field label="Email" icon={<Mail className="size-4" />}>
-              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+              <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com" className="w-full bg-transparent text-sm outline-none" />
             </Field>
-            <Field label="Password" icon={<Lock className="size-4" />}>
-              <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)}
+            <Field label="Password" icon={<Lock className="size-4" />} action={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />}>
+              <input type={showPassword ? 'text' : 'password'} autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••" className="w-full bg-transparent text-sm outline-none" />
             </Field>
             {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
@@ -247,23 +278,35 @@ function RegisterForm({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
+  const [createdEmail, setCreatedEmail] = useState('');
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
+    setOffline(false);
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim();
+    if (!cleanName) return setError('Full name is required.');
+    const emailCheck = validateEmail(cleanEmail);
+    if (!emailCheck.valid) return setError(emailCheck.error || 'Please enter a valid email address.');
+    if (!password) return setError('Password is required.');
+    if (password.length < 6) return setError('Password must be at least 6 characters.');
     setLoading(true);
     try {
       const state = readGuestAccountState(role);
-      await register(fullName, email, password, role, hasGuestAccountData(state) ? state : undefined);
+      await register(cleanName, cleanEmail, password, role, hasGuestAccountData(state) ? state : undefined);
       clearGuestAccountData();
+      setCreatedEmail(cleanEmail);
       setDone(true);
     } catch (err) {
       setOffline(isBackendUnavailable(err));
-      setError(err instanceof Error ? err.message : 'Registration failed.');
+      setError(err instanceof Error ? err.message : 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -274,10 +317,14 @@ function RegisterForm({
       <div className="text-center">
         <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-emerald-50 text-emerald-600">✓</div>
         <h1 className="text-xl font-semibold text-neutral-800">Account created</h1>
-        <p className="mt-2 text-sm text-neutral-500">
-          Your account and selected admission perspective have been saved. You can return and sign in with this email and password.
+        <p role="status" className="mt-2 text-sm text-neutral-500">
+          You are signed in as {createdEmail || 'your new account'}. Your admission journey has been saved to your account.
         </p>
+        <p className="mt-1 text-xs text-neutral-400">Check your inbox for an email verification link if you want to verify your address.</p>
         <Button className="mt-6 w-full" onClick={onAuthenticated}>Continue to Ask Juno</Button>
+        <button type="button" onClick={() => onSwitch('login')} className="mt-3 text-xs font-medium text-indigo-600 hover:underline">
+          Back to sign in
+        </button>
       </div>
     );
   }
@@ -288,13 +335,13 @@ function RegisterForm({
         <Sparkles className="size-5 text-indigo-500" />
         <h1 className="text-xl font-semibold text-neutral-800">Create your account</h1>
       </div>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={submit} noValidate className="space-y-4">
         <Field label="Full name" icon={<User className="size-4" />}>
-          <input type="text" required value={fullName} onChange={(e) => setFullName(e.target.value)}
+          <input type="text" autoComplete="name" required value={fullName} onChange={(e) => setFullName(e.target.value)}
             placeholder="Your full name" className="w-full bg-transparent text-sm outline-none" />
         </Field>
         <Field label="Email" icon={<Mail className="size-4" />}>
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+          <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com" className="w-full bg-transparent text-sm outline-none" />
         </Field>
         <fieldset>
@@ -315,11 +362,11 @@ function RegisterForm({
             ))}
           </div>
         </fieldset>
-        <Field label="Password" icon={<Lock className="size-4" />}>
-          <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)}
+        <Field label="Password" icon={<Lock className="size-4" />} action={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />}>
+          <input type={showPassword ? 'text' : 'password'} autoComplete="new-password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 6 characters" className="w-full bg-transparent text-sm outline-none" />
         </Field>
-        {error && <p className="text-sm text-rose-600">{error}</p>}
+        {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
         {offline && (
           <Button
             variant="secondary"
@@ -332,11 +379,11 @@ function RegisterForm({
             Continue in Local Demo Mode
           </Button>
         )}
-        <Button type="submit" className="w-full">{loading ? 'Creating…' : 'Create account'}</Button>
+        <Button type="submit" className="w-full" disabled={loading}>{loading ? 'Creating account…' : 'Create account'}</Button>
       </form>
       <p className="mt-6 text-center text-sm text-neutral-500">
         Already have an account?{' '}
-        <button onClick={() => onSwitch('login')} className="font-medium text-indigo-600 hover:underline">
+        <button type="button" onClick={() => onSwitch('login')} className="font-medium text-indigo-600 hover:underline">
           Sign in
         </button>
       </p>
@@ -347,20 +394,27 @@ function RegisterForm({
 function ForgotForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    setMessage('');
+    setError('');
+    const cleanEmail = email.trim();
+    const emailCheck = validateEmail(cleanEmail);
+    if (!emailCheck.valid) return setError(emailCheck.error || 'Please enter a valid email address.');
     setLoading(true);
     try {
-      const res = await api.auth.forgotPassword(email);
+      const res = await api.auth.forgotPassword(cleanEmail);
       setMessage(res.message || 'If an account exists, a reset link has been sent.');
       if (res.resetToken) {
-        onSwitch('reset');
         sessionStorage.setItem('askjuno_reset_token', res.resetToken);
+        onSwitch('reset');
       }
-    } catch {
-      setMessage('If an account exists, a reset link has been sent.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the reset email. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -369,13 +423,14 @@ function ForgotForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
   return (
     <div>
       <h1 className="mb-6 text-xl font-semibold text-neutral-800">Reset password</h1>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={submit} noValidate className="space-y-4">
         <Field label="Email" icon={<Mail className="size-4" />}>
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+          <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com" className="w-full bg-transparent text-sm outline-none" />
         </Field>
-        {message && <p className="text-sm text-emerald-600">{message}</p>}
-        <Button type="submit" className="w-full">{loading ? 'Sending…' : 'Send reset link'}</Button>
+        {message && <p role="status" className="text-sm text-emerald-600">{message}</p>}
+        {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+        <Button type="submit" className="w-full" disabled={loading}>{loading ? 'Sending…' : 'Send reset link'}</Button>
       </form>
       <p className="mt-6 text-center text-sm text-neutral-500">
         <button onClick={() => onSwitch('login')} className="font-medium text-indigo-600 hover:underline">
@@ -437,21 +492,29 @@ function VerifyForm({ token, onSwitch }: { token: string; onSwitch: (m: Mode) =>
 function ResetForm({ initialToken, onSwitch }: { initialToken?: string; onSwitch: (m: Mode) => void }) {
   const [token, setToken] = useState(initialToken || sessionStorage.getItem('askjuno_reset_token') || '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
+    if (!token.trim()) return setError('Reset token is required.');
+    if (password.length < 6) return setError('Password must be at least 6 characters.');
+    setLoading(true);
     try {
-      const res = await api.auth.resetPassword(token, password);
+      const res = await api.auth.resetPassword(token.trim(), password);
       if (res.success) {
         sessionStorage.removeItem('askjuno_reset_token');
         setDone(true);
       }
       else setError(res.message || 'Reset failed.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reset failed.');
+      setError(err instanceof Error ? err.message : 'Could not reset the password. Please try again.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -469,17 +532,17 @@ function ResetForm({ initialToken, onSwitch }: { initialToken?: string; onSwitch
   return (
     <div>
       <h1 className="mb-6 text-xl font-semibold text-neutral-800">New password</h1>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={submit} noValidate className="space-y-4">
         <Field label="Reset token" icon={<Lock className="size-4" />}>
           <input required value={token} onChange={(e) => setToken(e.target.value)}
             placeholder="Paste your reset token" className="w-full bg-transparent text-sm outline-none" />
         </Field>
-        <Field label="New password" icon={<Lock className="size-4" />}>
-          <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)}
+        <Field label="New password" icon={<Lock className="size-4" />} action={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />}>
+          <input type={showPassword ? 'text' : 'password'} autoComplete="new-password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 6 characters" className="w-full bg-transparent text-sm outline-none" />
         </Field>
-        {error && <p className="text-sm text-rose-600">{error}</p>}
-        <Button type="submit" className="w-full">Reset password</Button>
+        {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+        <Button type="submit" className="w-full" disabled={loading}>{loading ? 'Resetting…' : 'Reset password'}</Button>
       </form>
       <p className="mt-6 text-center text-sm text-neutral-500">
         <button onClick={() => onSwitch('login')} className="font-medium text-indigo-600 hover:underline">

@@ -7,7 +7,7 @@
 // guest-data merge prompt.
 // ============================================================================
 import { useState } from 'react';
-import { Mail, Lock, User, Phone, ShieldCheck, Sparkles, AlertTriangle } from 'lucide-react';
+import { Mail, Lock, User, Phone, ShieldCheck, Sparkles, AlertTriangle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { isBackendUnavailable } from '../lib/api';
 import { Button } from './ui';
@@ -35,6 +35,8 @@ export function SignupScreen({
   const [phone, setPhone] = useState(profile.phone || '');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
@@ -52,9 +54,12 @@ export function SignupScreen({
 
   const submitSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
+    setOffline(false);
     if (!fullName.trim()) return setError('Please enter your full name.');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('Please enter a valid email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError('Please enter a valid email address.');
+    if (!password) return setError('Password is required.');
     if (password.length < 6) return setError('Password must be at least 6 characters.');
     if (password !== confirm) return setError('Passwords do not match.');
     if (!agreed) return setError('Please accept the Terms and Privacy Policy.');
@@ -80,10 +85,16 @@ export function SignupScreen({
 
   const submitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loginLoading) return;
     setLoginError('');
+    setOffline(false);
+    if (!loginEmail.trim()) return setLoginError('Email address is required.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginEmail.trim())) return setLoginError('Please enter a valid email address.');
+    if (!loginPassword) return setLoginError('Password is required.');
     setLoginLoading(true);
     try {
-      await login(loginEmail, loginPassword);
+      await login(loginEmail.trim(), loginPassword);
+      setLoginLoading(false);
       const localState = readGuestAccountState(role, profile);
       if (hasGuestAccountData(localState)) {
         setGuestState(localState);
@@ -94,7 +105,7 @@ export function SignupScreen({
     } catch (err) {
       setLoginLoading(false);
       setOffline(isBackendUnavailable(err));
-      setLoginError(err instanceof Error ? err.message : 'Login failed.');
+      setLoginError(err instanceof Error ? err.message : 'Sign in failed. Please try again.');
     }
   };
 
@@ -134,9 +145,8 @@ export function SignupScreen({
       {backendOffline && (
         <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <p>
-            Backend server is offline. Your guest profile, shortlist, comparisons, benefits and consultation
-            requests are kept on this device, and you can continue in local demo mode. Start the server with{' '}
-            <code className="rounded bg-amber-100 px-1 py-0.5 text-[12px]">npm run server</code> any time.
+            The Ask Juno server is not answering right now. Your guest profile, shortlist, comparisons, benefits and consultation
+            requests are kept on this device. Check your connection and try again, or continue in local demo mode.
           </p>
           <button
             type="button"
@@ -165,7 +175,7 @@ export function SignupScreen({
       </div>
 
       {mode === 'signup' ? (
-        <form onSubmit={submitSignup} className="space-y-4">
+                    <form onSubmit={submitSignup} noValidate className="space-y-4">
           <Field label="Full name" icon={<User className="size-4" />}>
             <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your full name" className="w-full bg-transparent text-sm outline-none" />
           </Field>
@@ -177,10 +187,20 @@ export function SignupScreen({
           </Field>
           <>
               <Field label="Password" icon={<Lock className="size-4" />}>
-                <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className="w-full bg-transparent text-sm outline-none" />
+                <div className="flex w-full items-center gap-2">
+                  <input type={showPassword ? 'text' : 'password'} autoComplete="new-password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className="w-full bg-transparent text-sm outline-none" />
+                  <button type="button" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="text-neutral-400 hover:text-indigo-600">
+                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
               </Field>
               <Field label="Confirm password" icon={<Lock className="size-4" />}>
-                <input type="password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Re-enter password" className="w-full bg-transparent text-sm outline-none" />
+                <div className="flex w-full items-center gap-2">
+                  <input type={showConfirm ? 'text' : 'password'} autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Re-enter password" className="w-full bg-transparent text-sm outline-none" />
+                  <button type="button" onClick={() => setShowConfirm((v) => !v)} aria-label={showConfirm ? 'Hide password' : 'Show password'} className="text-neutral-400 hover:text-indigo-600">
+                    {showConfirm ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
               </Field>
           </>
 
@@ -209,12 +229,17 @@ export function SignupScreen({
       ) : (
         <div className="space-y-4">
           {!showMerge ? (
-            <form onSubmit={submitLogin} className="space-y-4">
+            <form onSubmit={submitLogin} noValidate className="space-y-4">
               <Field label="Email" icon={<Mail className="size-4" />}>
                 <input type="email" required value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} placeholder="you@example.com" className="w-full bg-transparent text-sm outline-none" />
               </Field>
               <Field label="Password" icon={<Lock className="size-4" />}>
-                <input type="password" required value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="••••••••" className="w-full bg-transparent text-sm outline-none" />
+                <div className="flex w-full items-center gap-2">
+                  <input type={showPassword ? 'text' : 'password'} autoComplete="current-password" required value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="••••••••" className="w-full bg-transparent text-sm outline-none" />
+                  <button type="button" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="text-neutral-400 hover:text-indigo-600">
+                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
               </Field>
               {loginError && <p className="flex items-center gap-1.5 text-sm text-rose-600"><AlertTriangle className="size-4" /> {loginError}</p>}
               {offline && (
