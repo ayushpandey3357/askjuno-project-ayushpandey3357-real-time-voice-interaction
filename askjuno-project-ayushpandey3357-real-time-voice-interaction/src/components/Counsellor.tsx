@@ -15,6 +15,7 @@ import { Card, Button } from './ui';
 import type { StudentProfile } from '../types';
 import type { NavKey } from './Sidebar';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
+import { buildChatPreferencesUpdate, buildChatProfileUpdate } from '../lib/profilePersistence';
 import type { AccountState } from '../types';
 import type { AudienceRole } from '../lib/roles';
 import type { SavedReport } from '../lib/reportHistory';
@@ -68,30 +69,8 @@ async function persistProfile(profile: StudentProfile) {
   try {
     // Keep fields the chat does not edit (phone, qualification, city/state).
     // Sending empty values here used to wipe details saved on the profile page.
-    await api.profile.update({
-      phone: profile.phone || null,
-      highestQualification: profile.academicQualification || null,
-      examinationName: profile.examName || null,
-      marks: profile.marks ? Number(profile.marks) : null,
-      passingYear: profile.passingYear || null,
-      entranceExam: profile.examName || null,
-      entranceScore: profile.entranceScore ? Number(profile.entranceScore) : null,
-    });
-    await api.profile.updatePreferences({
-      destination: profile.destination || null,
-      // The chat's location answer is a country/region for Abroad (or Both).
-      preferredCountry: profile.destination === 'Abroad' || profile.destination === 'Both'
-        ? (profile.location || null)
-        : undefined,
-      programmeLevel: profile.level || null,
-      preferredCourse: profile.course || null,
-      annualTuitionBudget: profile.budget ? Number(profile.budget) : null,
-      totalBudget: profile.totalBudget ? Number(profile.totalBudget) : null,
-      accommodationType: profile.accommodation || null,
-      accommodationBudget: profile.hostelBudget ? Number(profile.hostelBudget) : null,
-      services: profile.services.length ? profile.services.join(',') : null,
-      needsScholarship: profile.needsScholarship,
-    });
+    await api.profile.update(buildChatProfileUpdate(profile));
+    await api.profile.updatePreferences(buildChatPreferencesUpdate(profile));
   } catch {
     /* persist in background; don't block the chat */
   }

@@ -11,7 +11,7 @@
     "db:migrate": "prisma migrate dev --schema server/prisma/schema.prisma",
     "db:seed": "node server/seed.js",
     "db:reset": "prisma migrate reset --schema server/prisma/schema.prisma",
-    "test": "node --experimental-strip-types --test tests/*.test.ts server/account-state.test.js",
+    "test": "node --experimental-strip-types --experimental-test-module-mocks --test tests/*.test.ts server/account-state.test.js server/api-regressions.test.js",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"

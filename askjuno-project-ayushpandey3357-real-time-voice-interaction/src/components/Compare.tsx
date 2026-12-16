@@ -6,6 +6,7 @@ import { X, ExternalLink, GitCompare, AlertTriangle } from 'lucide-react';
 import { api, type College } from '../lib/api';
 import { Card, EmptyState, LoadingState } from './ui';
 import type { NavKey } from './Sidebar';
+import { toggleComparedCollegeId } from '../lib/compare';
 export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [ids, setIds] = useState<string[]>([]);
   const [colleges, setColleges] = useState<College[]>([]);
@@ -49,7 +50,7 @@ export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   }, [load]);
 
   const toggle = async (id: string) => {
-    const next = ids.includes(id) ? ids.filter((x) => x !== id) : ids.length < 3 ? [...ids, id] : ids;
+    const next = toggleComparedCollegeId(ids, id);
     setIds(next);
     localStorage.setItem('askjuno_compare', JSON.stringify(next));
     try {

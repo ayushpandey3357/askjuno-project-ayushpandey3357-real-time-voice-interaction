@@ -6,6 +6,8 @@ import { Bookmark, Plus, X, ExternalLink, Search } from 'lucide-react';
 import { api, type College, type Recommendation, type SavedCollegeRecord } from '../lib/api';
 import { Card, EmptyState, LoadingState, Badge } from './ui';
 import type { NavKey } from './Sidebar';
+import { addComparedCollegeId } from '../lib/compare';
+import { addSavedCollegeToList } from '../lib/savedColleges';
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
@@ -50,9 +52,7 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
       setRecs((r) => r.map((x) => (x.college.id === collegeId ? { ...x, saved: true } : x)));
       const rec = recs.find((x) => x.college.id === collegeId);
       if (rec) {
-        setSaved((s) => (s.some((x) => x.collegeId === collegeId)
-          ? s
-          : [{ ...res.saved, college: rec.college }, ...s]));
+        setSaved((s) => addSavedCollegeToList(s, { ...res.saved, college: rec.college }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the college. Please try again.');
@@ -63,7 +63,7 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
     setError('');
     try {
       const { state } = await api.account.state();
-      const next = [...new Set([...state.comparedCollegeIds, collegeId])].slice(-3);
+      const next = addComparedCollegeId(state.comparedCollegeIds, collegeId);
       await api.account.saveComparedCollegeIds(next);
       onNavigate('compare');
     } catch (err) {

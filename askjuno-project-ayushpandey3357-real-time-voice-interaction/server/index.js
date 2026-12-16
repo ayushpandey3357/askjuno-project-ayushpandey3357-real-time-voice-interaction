@@ -569,24 +569,24 @@ app.get('/api/profile', requireAuth, wrap(async (req, res) => {
 }));
 
 app.put('/api/profile', requireAuth, wrap(async (req, res) => {
-  const { phone, highestQualification, examinationName, marks, percentage, cgpa, passingYear, entranceExam, entranceScore, profileImage } = req.body || {};
+  const b = req.body || {};
+  const has = (key) => Object.prototype.hasOwnProperty.call(b, key);
+  // Partial update: only change fields present in the request so a small update
+  // (like the chat saving marks) never clears phone or qualification.
+  const data = {};
+  for (const field of ['phone', 'highestQualification', 'examinationName', 'passingYear', 'entranceExam']) {
+    if (has(field)) data[field] = b[field] != null ? String(b[field]) : null;
+  }
+  for (const field of ['marks', 'percentage', 'cgpa', 'entranceScore']) {
+    if (has(field)) data[field] = b[field] != null && b[field] !== '' ? Number(b[field]) : null;
+  }
   const profile = await prisma.studentProfile.upsert({
     where: { user_id: req.user.id },
-    update: {
-      phone: phone ?? null,
-      highestQualification: highestQualification ?? null,
-      examinationName: examinationName ?? null,
-      marks: marks != null ? Number(marks) : null,
-      percentage: percentage != null ? Number(percentage) : null,
-      cgpa: cgpa != null ? Number(cgpa) : null,
-      passingYear: passingYear ?? null,
-      entranceExam: entranceExam ?? null,
-      entranceScore: entranceScore != null ? Number(entranceScore) : null,
-    },
-    create: { user_id: req.user.id },
+    update: data,
+    create: { user_id: req.user.id, ...data },
   });
-  if (profileImage !== undefined) {
-    await prisma.user.update({ where: { id: req.user.id }, data: { profileImage } });
+  if (b.profileImage !== undefined) {
+    await prisma.user.update({ where: { id: req.user.id }, data: { profileImage: b.profileImage } });
   }
   res.json({ success: true, profile });
 }));

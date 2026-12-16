@@ -31,6 +31,7 @@ import type { College, StudentProfile } from '../types';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
+import { getJourneyProgressSummary } from '../lib/journeyProgress';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import { REPORT_HISTORY_KEY, readSavedReports, type SavedReport } from '../lib/reportHistory';
 import { downloadCSV, downloadPDF } from '../lib/report';
@@ -194,16 +195,16 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
         profileFitAnswers: sharedProfile.profileFitAnswers ?? {},
       } as StudentProfile)
     : null;
+  const progressSummary = journeyProfile ? getJourneyProgressSummary(journeyProfile, recs.length > 0) : null;
   const completed = new Set<string>(
-    journeyProfile
-      ? getCompletedJourneySteps(journeyProfile)
-      : (progress?.completedSteps || '').split(',').filter(Boolean),
+    progressSummary ? progressSummary.completedKeys : (progress?.completedSteps || '').split(',').filter(Boolean),
   );
-  if (recs.length > 0) completed.add('colleges');
-  const nextJourneyStep = journeyProfile ? getNextJourneyStep(journeyProfile) : progress?.currentStep;
+  if (!progressSummary && recs.length > 0) completed.add('colleges');
+  const nextJourneyStep = progressSummary ? progressSummary.currentStep : progress?.currentStep;
   const totalSteps = JOURNEY_PROGRESS_STEPS.length;
-  const doneCount = JOURNEY_PROGRESS_STEPS.filter((step) => completed.has(step.key)).length;
-  const completion = Math.min(100, Math.round((doneCount / totalSteps) * 100));
+  const completion = progressSummary
+    ? progressSummary.percent
+    : Math.min(100, Math.round((JOURNEY_PROGRESS_STEPS.filter((step) => completed.has(step.key)).length / totalSteps) * 100));
 
   const fitAnswers = sharedProfile ? resolveProfileFitAnswers(sharedProfile) : null;
   const fitResult = fitAnswers ? evaluateProfileFit(fitAnswers) : null;
