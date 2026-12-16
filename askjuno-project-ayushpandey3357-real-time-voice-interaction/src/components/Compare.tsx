@@ -62,17 +62,6 @@ export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
 
   if (loading) return <LoadingState label="Loading comparison…" />;
 
-  if (colleges.length === 0) {
-    return (
-      <div className="space-y-4">
-        {error && <div role="alert" className="mx-auto flex max-w-xl items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><AlertTriangle className="size-4 shrink-0" /><span className="flex-1">{error}</span>{ids.length > 0 && <button onClick={() => load(ids)} className="shrink-0 font-semibold underline">Retry</button>}</div>}
-        <EmptyState icon={<GitCompare className="size-8" />} title="No colleges to compare"
-          description="Add up to 3 colleges from your recommendations to compare them side by side."
-          action={<button onClick={() => onNavigate('colleges')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Browse colleges</button>} />
-      </div>
-    );
-  }
-
   const rows: { label: string; get: (c: College) => string | number }[] = [
     { label: 'Tuition fees', get: (c) => `${c.currency === 'INR' ? '₹' : c.currency === 'EUR' ? '€' : c.currency === 'GBP' ? '£' : '$'}${c.annualFees.toLocaleString('en-IN')} / year` },
     { label: 'Programme duration', get: (c) => c.programmeDuration || (c.country === 'UK' || c.country === 'Ireland' ? '1–2 yrs (PG) · 3–4 yrs (UG)' : '1.5–2 yrs (PG) · 3–4 yrs (UG)') },
@@ -100,6 +89,11 @@ export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
       <AddBar onToggle={toggle} selected={ids} />
       {error && <div role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><AlertTriangle className="size-4 shrink-0" /><span className="flex-1">{error}</span><button onClick={() => load(ids)} className="shrink-0 font-semibold underline">Retry</button></div>}
 
+      {colleges.length === 0 ? (
+        <EmptyState icon={<GitCompare className="size-8" />} title="No colleges to compare"
+          description="Pick up to 3 colleges above to compare them side by side."
+          action={<button onClick={() => onNavigate('colleges')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Browse colleges</button>} />
+      ) : (
       <Card className="overflow-x-auto p-0">
         <table className="w-full min-w-[640px] border-collapse">
           <thead>
@@ -126,6 +120,7 @@ export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
           </tbody>
         </table>
       </Card>
+      )}
     </div>
   );
 }

@@ -185,9 +185,25 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
     ...(sharedProfile?.profileEvaluationRequested ? ['profile-evaluation'] : []),
   ]);
 
-  const completed = new Set((progress?.completedSteps || '').split(',').filter(Boolean));
+  // Derive progress from the current profile (same as the sidebar) so a stale
+  // or empty saved progress row never shows 0% while the profile is filled in.
+  const journeyProfile = sharedProfile
+    ? ({
+        ...sharedProfile,
+        services: Array.isArray(sharedProfile.services) ? sharedProfile.services : [],
+        profileFitAnswers: sharedProfile.profileFitAnswers ?? {},
+      } as StudentProfile)
+    : null;
+  const completed = new Set<string>(
+    journeyProfile
+      ? getCompletedJourneySteps(journeyProfile)
+      : (progress?.completedSteps || '').split(',').filter(Boolean),
+  );
+  if (recs.length > 0) completed.add('colleges');
+  const nextJourneyStep = journeyProfile ? getNextJourneyStep(journeyProfile) : progress?.currentStep;
   const totalSteps = JOURNEY_PROGRESS_STEPS.length;
-  const completion = Math.min(100, Math.round((completed.size / totalSteps) * 100));
+  const doneCount = JOURNEY_PROGRESS_STEPS.filter((step) => completed.has(step.key)).length;
+  const completion = Math.min(100, Math.round((doneCount / totalSteps) * 100));
 
   const fitAnswers = sharedProfile ? resolveProfileFitAnswers(sharedProfile) : null;
   const fitResult = fitAnswers ? evaluateProfileFit(fitAnswers) : null;
@@ -318,8 +334,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
           </div>
           <div className="space-y-1.5">
             {JOURNEY_PROGRESS_STEPS.map((step) => {
-              const done = completed.has(step.key) || (step.key === 'colleges' && recs.length > 0);
-              const isCurrent = progress?.currentStep === step.key;
+              const done = completed.has(step.key);
+              const isCurrent = !done && nextJourneyStep === step.key;
               return (
                 <div key={step.key} className="flex items-center gap-2.5 text-sm">
                   {done ? (
@@ -394,7 +410,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
                 )}
                 {isParent && parentRelationship && <PrefRow label="Relationship" value={parentRelationship} />}
                 <PrefRow label="Destination" value={prefs.destination || 'Not set'} />
-                <PrefRow label="Country / region" value={prefs.preferredCity || prefs.preferredState || 'Not set'} />
+                <PrefRow label="Country / region" value={prefs.preferredCountry || prefs.preferredState || prefs.preferredCity || 'Not set'} />
                 <PrefRow label="Programme" value={prefs.programmeLevel || 'Not set'} />
                 <PrefRow
                   label="Course"

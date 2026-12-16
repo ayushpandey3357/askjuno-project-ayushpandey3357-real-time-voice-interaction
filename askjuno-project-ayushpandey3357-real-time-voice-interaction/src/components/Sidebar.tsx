@@ -99,8 +99,15 @@ export function Sidebar({
   onClose?: () => void;
 }) {
   const totalSteps = 11; // Journey step count
-  const completedCount = progress?.completedSteps?.length ?? 0;
+  const completedCount = Math.min(totalSteps, progress?.completedSteps?.length ?? 0);
   const completion = Math.round((completedCount / totalSteps) * 100);
+  const closeNavigation = () => {
+    // Move focus out of the drawer before it becomes aria-hidden.
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    onClose?.();
+  };
 
   return (
     <>
@@ -108,7 +115,7 @@ export function Sidebar({
         <button
           type="button"
           aria-label="Close navigation"
-          onClick={onClose}
+          onClick={closeNavigation}
           className="fixed inset-0 z-30 cursor-default bg-neutral-900/30"
         />
       )}
@@ -121,7 +128,7 @@ export function Sidebar({
       {onClose && (
         <button
           type="button"
-          onClick={onClose}
+          onClick={closeNavigation}
           aria-label="Close navigation"
           className="absolute right-2 top-2 grid size-9 place-items-center rounded-lg text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
         >
@@ -159,7 +166,7 @@ export function Sidebar({
               key={item.key}
               onClick={() => {
                 onNavigate(item.key);
-                onClose?.();
+                closeNavigation();
               }}
               className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${isActive ? 'bg-indigo-50 text-indigo-700' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-800'}`}
             >

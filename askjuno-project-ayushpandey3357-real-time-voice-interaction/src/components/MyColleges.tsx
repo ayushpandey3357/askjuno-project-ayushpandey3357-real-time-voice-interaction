@@ -3,13 +3,13 @@
 // ============================================================================
 import { useEffect, useState, useCallback } from 'react';
 import { Bookmark, Plus, X, ExternalLink, Search } from 'lucide-react';
-import { api, type College, type Recommendation } from '../lib/api';
+import { api, type College, type Recommendation, type SavedCollegeRecord } from '../lib/api';
 import { Card, EmptyState, LoadingState, Badge } from './ui';
 import type { NavKey } from './Sidebar';
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
-  const [saved, setSaved] = useState<{ id: string; college: College }[]>([]);
+  const [saved, setSaved] = useState<(SavedCollegeRecord & { college: College })[]>([]);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -46,10 +46,28 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
   const save = async (collegeId: string) => {
     setError('');
     try {
-      await api.colleges.save(collegeId);
+      const res = await api.colleges.save(collegeId);
       setRecs((r) => r.map((x) => (x.college.id === collegeId ? { ...x, saved: true } : x)));
+      const rec = recs.find((x) => x.college.id === collegeId);
+      if (rec) {
+        setSaved((s) => (s.some((x) => x.collegeId === collegeId)
+          ? s
+          : [{ ...res.saved, college: rec.college }, ...s]));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the college. Please try again.');
+    }
+  };
+
+  const compare = async (collegeId: string) => {
+    setError('');
+    try {
+      const { state } = await api.account.state();
+      const next = [...new Set([...state.comparedCollegeIds, collegeId])].slice(-3);
+      await api.account.saveComparedCollegeIds(next);
+      onNavigate('compare');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start the comparison. Please try again.');
     }
   };
 
@@ -98,7 +116,7 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             {filteredSaved.map((s) => (
-              <SavedCard key={s.id} college={s.college} onRemove={() => remove(s.id)} onCompare={() => onNavigate('compare')} />
+              <SavedCard key={s.id} college={s.college} onRemove={() => remove(s.id)} onCompare={() => void compare(s.collegeId)} />
             ))}
           </div>
         )

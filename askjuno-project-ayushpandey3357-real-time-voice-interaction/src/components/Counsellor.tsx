@@ -41,7 +41,7 @@ function toProfile(
   const base = emptyProfile();
   if (pre) {
     base.destination = (pre.destination || '') as StudentProfile['destination'];
-    base.location = pre.preferredCity || pre.preferredState || pre.preferredCountry || '';
+    base.location = pre.preferredCountry || pre.preferredState || pre.preferredCity || '';
     base.level = (pre.programmeLevel || '') as StudentProfile['level'];
     base.course = (pre.preferredCourse || '') as StudentProfile['course'];
     base.budget = pre.annualTuitionBudget != null ? pre.annualTuitionBudget : '';
@@ -66,20 +66,23 @@ function toProfile(
 // Persist the chat profile → backend (profile + preferences).
 async function persistProfile(profile: StudentProfile) {
   try {
+    // Keep fields the chat does not edit (phone, qualification, city/state).
+    // Sending empty values here used to wipe details saved on the profile page.
     await api.profile.update({
-      phone: null,
-      highestQualification: '',
+      phone: profile.phone || null,
+      highestQualification: profile.academicQualification || null,
       examinationName: profile.examName || null,
       marks: profile.marks ? Number(profile.marks) : null,
       passingYear: profile.passingYear || null,
-      entranceExam: '',
+      entranceExam: profile.examName || null,
       entranceScore: profile.entranceScore ? Number(profile.entranceScore) : null,
     });
     await api.profile.updatePreferences({
       destination: profile.destination || null,
-      preferredCountry: '',
-      preferredState: '',
-      preferredCity: profile.location || null,
+      // The chat's location answer is a country/region for Abroad (or Both).
+      preferredCountry: profile.destination === 'Abroad' || profile.destination === 'Both'
+        ? (profile.location || null)
+        : undefined,
       programmeLevel: profile.level || null,
       preferredCourse: profile.course || null,
       annualTuitionBudget: profile.budget ? Number(profile.budget) : null,

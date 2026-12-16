@@ -17,7 +17,7 @@ const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", "Master's", 'PG D
 const COURSES: CourseCategory[] = ['Engineering', 'Computer Science', 'Management', 'Medical', 'Arts', 'Commerce', 'Science', 'Law', 'Other'];
 
 export function Profile() {
-  const { user } = useAuth();
+  const { user, refresh } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -102,6 +102,9 @@ export function Profile() {
           accommodationBudget: accomBudget ? Number(accomBudget) : null,
         }),
       ]);
+      // Refresh the shared account state so the dashboard and sidebar show the
+      // new details at once, without a page reload.
+      await refresh();
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     } catch (err) {

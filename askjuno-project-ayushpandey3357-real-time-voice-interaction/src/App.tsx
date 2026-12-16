@@ -9,7 +9,7 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './lib/auth';
 import { MobileNav, NAV_ITEMS, Sidebar, type JourneyStep, type NavKey } from './components/Sidebar';
-import { getCompletedJourneySteps, getNextJourneyStep } from './lib/journey';
+import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from './lib/journey';
 import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
 import { Landing } from './components/Landing';
 import { AuthScreen, hasAuthLink } from './components/AuthScreen';
@@ -132,8 +132,12 @@ function AppShell() {
       ? view as NavKey
       : 'dashboard';
     const journeyProfile = withProfileDefaults(accountState?.profile);
+    const completedKeys = new Set<string>(getCompletedJourneySteps(journeyProfile));
+    if ((accountState?.recommendationIds?.length ?? 0) > 0) completedKeys.add('colleges');
     const sidebarProgress = {
-      completedSteps: getCompletedJourneySteps(journeyProfile) as JourneyStep[],
+      completedSteps: JOURNEY_PROGRESS_STEPS
+        .map((step) => step.key)
+        .filter((key) => completedKeys.has(key)) as JourneyStep[],
       currentStep: getNextJourneyStep(journeyProfile) as JourneyStep,
     };
     return (

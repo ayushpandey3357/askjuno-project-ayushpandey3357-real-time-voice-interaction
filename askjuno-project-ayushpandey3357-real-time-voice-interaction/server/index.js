@@ -117,7 +117,7 @@ async function syncAccountSnapshot(tx, userId, state) {
 
   const preferenceMap = {
     destination: p.destination,
-    preferredCountry: p.destination === 'Abroad' ? p.location : undefined,
+    preferredCountry: p.destination === 'Abroad' || p.destination === 'Both' ? p.location : undefined,
     preferredCity: p.destination === 'India' ? p.location : undefined,
     programmeLevel: p.level,
     preferredCourse: p.course,
@@ -210,7 +210,7 @@ async function loadAccountState(userId) {
       passingYear: profile?.passingYear || '',
       entranceScore: profile?.entranceScore ?? '',
       destination: preferences?.destination || '',
-      location: preferences?.preferredCity || preferences?.preferredState || preferences?.preferredCountry || '',
+      location: preferences?.preferredCountry || preferences?.preferredState || preferences?.preferredCity || '',
       level: preferences?.programmeLevel || '',
       course: preferences?.preferredCourse || '',
       budget: preferences?.annualTuitionBudget ?? '',
@@ -593,23 +593,22 @@ app.put('/api/profile', requireAuth, wrap(async (req, res) => {
 
 app.put('/api/preferences', requireAuth, wrap(async (req, res) => {
   const b = req.body || {};
+  // Only touch fields present in the request. Chat updates a subset of the
+  // preferences and must not erase country/city fields saved on the profile page.
+  const has = (key) => Object.prototype.hasOwnProperty.call(b, key);
+  const data = {};
+  for (const field of ['destination', 'preferredCountry', 'preferredState', 'preferredCity', 'programmeLevel', 'preferredCourse', 'accommodationType']) {
+    if (has(field)) data[field] = b[field] != null ? String(b[field]) : null;
+  }
+  for (const field of ['annualTuitionBudget', 'totalBudget', 'accommodationBudget']) {
+    if (has(field)) data[field] = b[field] != null && b[field] !== '' ? Number(b[field]) : null;
+  }
+  if (has('services')) data.services = b.services != null ? (Array.isArray(b.services) ? b.services.join(',') : String(b.services)) : null;
+  if (has('needsScholarship')) data.needsScholarship = Boolean(b.needsScholarship);
   const preferences = await prisma.admissionPreferences.upsert({
     where: { user_id: req.user.id },
-    update: {
-      destination: b.destination ?? null,
-      preferredCountry: b.preferredCountry ?? null,
-      preferredState: b.preferredState ?? null,
-      preferredCity: b.preferredCity ?? null,
-      programmeLevel: b.programmeLevel ?? null,
-      preferredCourse: b.preferredCourse ?? null,
-      annualTuitionBudget: b.annualTuitionBudget != null ? Number(b.annualTuitionBudget) : null,
-      totalBudget: b.totalBudget != null ? Number(b.totalBudget) : null,
-      accommodationType: b.accommodationType ?? null,
-      accommodationBudget: b.accommodationBudget != null ? Number(b.accommodationBudget) : null,
-      services: b.services != null ? (Array.isArray(b.services) ? b.services.join(',') : b.services) : null,
-      needsScholarship: b.needsScholarship ?? false,
-    },
-    create: { user_id: req.user.id },
+    update: data,
+    create: { user_id: req.user.id, ...data },
   });
   res.json({ success: true, preferences });
 }));
@@ -666,7 +665,7 @@ app.post('/api/journey/save', requireAuth, wrap(async (req, res) => {
 function buildProfileFromPreferences(prefs, profile) {
   return {
     destination: prefs?.destination || '',
-    location: prefs?.preferredCity || prefs?.preferredState || prefs?.preferredCountry || '',
+    location: prefs?.preferredCountry || prefs?.preferredState || prefs?.preferredCity || '',
     level: prefs?.programmeLevel || '',
     course: prefs?.preferredCourse || '',
     budget: prefs?.annualTuitionBudget || 0,
@@ -720,11 +719,12 @@ app.post('/api/ai/budget-advice', wrap(async (req, res) => {
 }));
 
 app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
-  const [prefs, profile, existing] = await Promise.all([
+  const [prefs, profile, saved] = await Promise.all([
     prisma.admissionPreferences.findUnique({ where: { user_id: req.user.id } }),
     prisma.studentProfile.findUnique({ where: { user_id: req.user.id } }),
-    prisma.collegeRecommendation.findMany({ where: { user_id: req.user.id }, orderBy: { createdAt: 'desc' } }),
+    prisma.savedCollege.findMany({ where: { user_id: req.user.id }, select: { collegeId: true } }),
   ]);
+  const savedIds = new Set(saved.map((item) => item.collegeId));
   const prof = buildProfileFromPreferences(prefs, profile);
   const portalColleges = await fetchPortalColleges(prof).catch((error) => {
     console.warn('[portal] recommendations fallback:', error.message);
@@ -751,7 +751,7 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
     success: true,
     recommendations: recs.slice(0, 12).map((r) => ({
       ...r,
-      saved: existing.some((e) => e.collegeId === r.college.id),
+      saved: savedIds.has(r.college.id),
     })),
     count: recs.length,
   });
