@@ -14,7 +14,7 @@ import { useAuth } from '../lib/auth';
 import { Card, Button } from './ui';
 import type { StudentProfile } from '../types';
 import type { NavKey } from './Sidebar';
-import { getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
+import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import type { AccountState } from '../types';
 import type { AudienceRole } from '../lib/roles';
 import type { SavedReport } from '../lib/reportHistory';
@@ -235,9 +235,12 @@ export function Counsellor({
 
   // "Welcome back" resume prompt when prior progress exists.
   if (hasPrior && !resumeMode) {
-    const steps = (profile.destination ? 1 : 0) + (profile.location ? 1 : 0) + (profile.level ? 1 : 0) +
-      (profile.course ? 1 : 0) + (profile.marks ? 1 : 0) + (profile.budget ? 1 : 0) +
-      (profile.accommodation ? 1 : 0) + (profile.services.length ? 1 : 0);
+    const completedKeys = new Set<string>(getCompletedJourneySteps(profile));
+    const steps = Math.min(
+      JOURNEY_PROGRESS_STEPS.length,
+      JOURNEY_PROGRESS_STEPS.filter((step) => completedKeys.has(step.key)).length
+        + ((snapshotRef.current.recommendationIds?.length ?? 0) > 0 ? 1 : 0),
+    );
     return (
       <div className="mx-auto max-w-xl">
         <Card className="p-8 text-center">

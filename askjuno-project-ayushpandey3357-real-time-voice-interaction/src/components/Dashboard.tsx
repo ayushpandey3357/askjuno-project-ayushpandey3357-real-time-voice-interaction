@@ -616,10 +616,10 @@ function RecCard({ rec }: { rec: Recommendation & { saved: boolean } }) {
 function recentActivity(saved: number, recs: number, sch: number, apps: number, benefits: number): string[] {
   const out: string[] = [];
   if (recs > 0) out.push(`Matched ${recs} universities based on your preferences.`);
-  if (saved > 0) out.push(`Saved ${saved} universities to My Shortlist.`);
+  if (saved > 0) out.push(`Saved ${saved} ${saved === 1 ? 'university' : 'universities'} to My Shortlist.`);
   if (benefits > 0) out.push(`Unlocked ${benefits} free AskJuno student benefits.`);
-  if (sch > 0) out.push(`Tracking ${sch} scholarships in your dashboard.`);
-  if (apps > 0) out.push(`${apps} applications currently in progress.`);
+  if (sch > 0) out.push(`Tracking ${sch} ${sch === 1 ? 'scholarship' : 'scholarships'} in your dashboard.`);
+  if (apps > 0) out.push(`${apps} ${apps === 1 ? 'application' : 'applications'} currently in progress.`);
   if (out.length === 0) out.push('Start your conversation with Juno to unlock personalised insights and free benefits.');
   return out;
 }
