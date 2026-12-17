@@ -1607,8 +1607,9 @@ export function ChatCounsellor({
           showActions: 'details',
         });
       })
-      .catch(() => {
+      .catch((error: any) => {
         setLoading(false);
+        if (error?.status === 429) return;
         junoSays(700, {
           role: 'juno',
           text: 'I had trouble reaching the university catalogue just now. Please try refreshing.',

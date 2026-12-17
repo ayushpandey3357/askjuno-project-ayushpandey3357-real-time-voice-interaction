@@ -333,10 +333,7 @@ function AppShell() {
       {guestSearchLimitOpen && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-semibold text-neutral-900">You have used all 3 free searches</h2>
-            <p className="mt-2 text-sm text-neutral-600">
-              Create an account or log in to continue searching universities, courses and scholarships.
-            </p>
+            <h2 className="text-lg font-semibold text-neutral-900">You've used your 3 free searches. Please log in or create an account to continue.</h2>
             {(() => {
               const pending = getPendingSearch();
               if (!pending) return null;

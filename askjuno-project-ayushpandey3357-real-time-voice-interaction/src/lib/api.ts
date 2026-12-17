@@ -123,7 +123,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       unauthorizedHandler?.();
     }
     if (typeof window !== 'undefined' && data && typeof data === 'object' && 'requiresAuth' in data) {
-      const isSearch = /\/portal\/(search|suggest|universities)|\/scholarships(\?|$)/.test(path);
+      const isSearch = /\/portal\/(search|suggest|universities|colleges)|\/scholarships(\?|$)/.test(path);
       if (isSearch) {
         setPendingSearch({ path, method, body });
       }
@@ -132,7 +132,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError(message, res.status, offline);
   }
   if (typeof window !== 'undefined') {
-    const isSearch = /\/portal\/(search|suggest|universities)|\/scholarships(\?|$)/.test(path);
+    const isSearch = /\/portal\/(search|suggest|universities|colleges)|\/scholarships(\?|$)/.test(path);
     if (isSearch && data && typeof data === 'object' && 'searchesUsed' in (data as Record<string, unknown>)) {
       const detail = data as { searchesUsed?: number; searchLimit?: number };
       window.dispatchEvent(new CustomEvent('askjuno:guest-search-updated', { detail }));
@@ -271,6 +271,15 @@ export const api = {
       request<{ success: boolean; colleges: College[] }>('GET', `/colleges/compare?ids=${ids.join(',')}`),
   },
   portal: {
+    colleges: (params?: { destination?: string; location?: string; level?: string; course?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.destination) qs.set('destination', params.destination);
+      if (params?.location) qs.set('location', params.location);
+      if (params?.level) qs.set('level', params.level);
+      if (params?.course) qs.set('course', params.course);
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return request<{ success: boolean; enabled?: boolean; items?: any[] }>('GET', `/portal/colleges${suffix}`);
+    },
     universities: (q = '') =>
       request<{ success: boolean; items: any[] }>('GET', `/portal/universities${q ? `?q=${encodeURIComponent(q)}&limit=100` : '?limit=100'}`),
     search: (q: string) =>

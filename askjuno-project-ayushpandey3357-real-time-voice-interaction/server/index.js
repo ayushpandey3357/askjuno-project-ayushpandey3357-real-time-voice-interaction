@@ -169,7 +169,7 @@ function guestSearchGuard(shouldCount) {
     if (used >= GUEST_SEARCH_LIMIT) {
       return res.status(429).json({
         success: false,
-        error: 'You have used all 3 free searches. Please log in or create an account to continue.',
+        error: "You've used your 3 free searches. Please log in or create an account to continue.",
         requiresAuth: true,
         searchesUsed: used,
         searchLimit: GUEST_SEARCH_LIMIT,
@@ -797,7 +797,7 @@ function buildProfileFromPreferences(prefs, profile) {
 
 // MuCommissionSearchPortal proxy. Public like the catalogue: guests explore
 // before signup. Portal credentials never leave the server.
-app.get('/api/portal/colleges', wrap(async (req, res) => {
+app.get('/api/portal/colleges', guestSearchGuard(() => portalEnabled()), wrap(async (req, res) => {
   const clean = (value, max) =>
     typeof value === 'string' ? value.trim().slice(0, max) : '';
   const destination = clean(req.query.destination, 20);

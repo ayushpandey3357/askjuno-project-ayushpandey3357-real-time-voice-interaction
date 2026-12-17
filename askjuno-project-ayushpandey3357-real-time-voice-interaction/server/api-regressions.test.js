@@ -1084,3 +1084,42 @@ test('guest counter is stored persistently in the database', async () => {
   const row = db.guestSearchUsages.find((r) => r.searchCount >= 1);
   assert.ok(row);
 });
+
+
+// ---------------------------------------------------------------------------
+// Guest chatbot university search uses the guarded /api/portal/colleges route
+// ---------------------------------------------------------------------------
+test('guest portal colleges search counts toward the free limit', async () => {
+  const jar = { cookies: {} };
+  const r1 = await api('/api/portal/colleges?destination=India&level=Master%27s&course=Management', { cookieJar: jar });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.searchesUsed, 1);
+  const r2 = await api('/api/portal/colleges?destination=Abroad&location=Canada', { cookieJar: jar });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.searchesUsed, 2);
+  const status = await api('/api/guest/search-status', { cookieJar: jar });
+  assert.equal(status.json.searchesUsed, 2);
+});
+
+test('guest portal colleges search blocks the fourth request', async () => {
+  const jar = { cookies: {} };
+  for (let i = 0; i < 3; i++) {
+    const r = await api('/api/portal/colleges?destination=India', { cookieJar: jar });
+    assert.equal(r.status, 200);
+  }
+  const blocked = await api('/api/portal/colleges?destination=India', { cookieJar: jar });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.requiresAuth, true);
+  assert.equal(blocked.json.searchesUsed, 3);
+});
+
+test('authenticated users have unlimited portal colleges searches', async () => {
+  const { token } = await registerUser();
+  for (let i = 0; i < 5; i++) {
+    const r = await api('/api/portal/colleges?destination=India', { token });
+    assert.equal(r.status, 200);
+  }
+  const status = await api('/api/guest/search-status', { token });
+  assert.equal(status.json.authenticated, true);
+  assert.equal(status.json.unlimited, true);
+});

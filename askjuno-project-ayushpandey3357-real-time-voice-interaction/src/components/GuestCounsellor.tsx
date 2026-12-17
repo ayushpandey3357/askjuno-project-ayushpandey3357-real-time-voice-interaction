@@ -136,7 +136,9 @@ export function GuestCounsellor({
           }
         }
       } catch (error) {
-        if (!cancelled) setSessionError(error instanceof Error ? error.message : 'Could not load your saved guest session.');
+        if (!cancelled && !(error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 429)) {
+          setSessionError(error instanceof Error ? error.message : 'Could not load your saved guest session.');
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }

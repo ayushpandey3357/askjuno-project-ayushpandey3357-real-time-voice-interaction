@@ -25,7 +25,7 @@
 // ============================================================================
 
 import { annualCostINR } from '../data';
-import { API_BASE } from './apiBase';
+import { api, ApiError } from './api';
 import type { College, Destination, ProgrammeLevel } from '../types';
 
 // Union of valid course categories (used to validate live-API course strings).
@@ -39,8 +39,6 @@ import type { College, Destination, ProgrammeLevel } from '../types';
 // MuCommissionSearchPortal is used when the Ask Juno server has it configured.
 // The server returns no items when it is disabled or unreachable, in which
 // case the remaining sources (and finally the catalogue) are used.
-const PORTAL_TIMEOUT_MS = 6000; // just above the server's own portal timeout
-
 // ---------------------------------------------------------------------------
 // Normalised College shape builder
 // ---------------------------------------------------------------------------
@@ -48,21 +46,19 @@ const PORTAL_TIMEOUT_MS = 6000; // just above the server's own portal timeout
 // MuCommissionSearchPortal (via the Ask Juno server proxy)
 // ---------------------------------------------------------------------------
 async function fetchFromPortal(query: CollegeQuery): Promise<College[]> {
-  const params = new URLSearchParams();
-  if (query.destination) params.set('destination', query.destination);
-  if (query.location) params.set('location', query.location);
-  if (query.level) params.set('level', query.level);
-  if (query.course) params.set('course', query.course);
-
   try {
-    const res = await fetch(`${API_BASE}/portal/colleges?${params.toString()}`, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(PORTAL_TIMEOUT_MS),
+    const data = await api.portal.colleges({
+      destination: query.destination,
+      location: query.location,
+      level: query.level,
+      course: query.course,
     });
-    if (!res.ok) return [];
-    const json = (await res.json()) as { items?: College[] };
-    return Array.isArray(json.items) ? json.items : [];
-  } catch {
+    return Array.isArray(data?.items) ? (data.items as College[]) : [];
+  } catch (error) {
+    // A guest who has used all free searches is blocked by the backend; surface
+    // that to callers so the login/signup modal can open instead of showing an
+    // empty result.
+    if (error instanceof ApiError && error.status === 429) throw error;
     return [];
   }
 }
