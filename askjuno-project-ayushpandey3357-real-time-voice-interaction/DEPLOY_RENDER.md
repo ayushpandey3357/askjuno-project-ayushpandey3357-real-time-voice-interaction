@@ -43,9 +43,10 @@ Keep this string. It is your `DATABASE_URL`.
 | `CORS_ORIGIN` | `https://your-project.vercel.app` |
 | `EMAIL_MODE` | `mock` for a dry run, `resend` to send real email |
 | `RESEND_API_KEY` | your Resend key, when `EMAIL_MODE=resend` |
-| `SCHOLARSHIP_ENGINE_URL` | engine address |
+| `SCHOLARSHIP_ENGINE_BASE_URL` | engine address, e.g. `https://scholarship-engine.example.com` (`SCHOLARSHIP_ENGINE_URL` is still accepted as an older alias) |
 | `SCHOLARSHIP_ENGINE_EMAIL` | engine sign-in email |
 | `SCHOLARSHIP_ENGINE_PASSWORD` | engine password |
+| `SCHOLARSHIP_ADMIN_EMAILS` | optional comma-separated Ask Juno account emails allowed to use the scholarship admin panel |
 
 `CORS_ORIGIN` takes exact origins, comma separated, with no trailing slash:
 
@@ -94,7 +95,34 @@ the old address until it is built again.
 Leave `VITE_API_BASE_URL` empty only when the page and the API share one origin
 (local development uses the Vite proxy).
 
-## 6. What the free plan does not give you
+## 6. Scholarship Engine integration
+
+Keep the three `SCHOLARSHIP_ENGINE_*` values on the API host only. Never put
+them in Vercel frontend variables: the browser calls Ask Juno routes, and the
+Ask Juno server signs in to the Scholarship Engine with its own token.
+
+- Set `SCHOLARSHIP_ENGINE_BASE_URL` to the production engine address (for local
+dev: `http://localhost:8787`).
+- Set `SCHOLARSHIP_ENGINE_EMAIL` and `SCHOLARSHIP_ENGINE_PASSWORD` to a real
+  engine account. Do not use the example credentials from the engine docs.
+- Optional: `SCHOLARSHIP_ENGINE_TIMEOUT_MS` (default 8000) and
+  `SCHOLARSHIP_ENGINE_CACHE_TTL_MS` (default 6 hours).
+- Admin panel: set `SCHOLARSHIP_ADMIN_EMAILS` to the Ask Juno account emails
+  that may manage reports. The configured engine account must also be an engine
+  admin (`is_admin: true`). Without the allowlist, only an Ask Juno user with
+  role `admin` is allowed.
+
+Before deploying this version, apply the checked-in additive migration from a
+machine that can reach the database (do not reset existing data):
+
+```
+npx prisma migrate deploy --schema server/prisma/schema.prisma
+```
+
+The migration adds `Scholarship.externalRecordId` (unique),
+`Scholarship.countrySlug`, and `AdmissionPreferences.nationality`.
+
+## 7. What the free plan does not give you
 
 - The service sleeps after 15 minutes without traffic. The next request waits
   up to a minute, and a sleep does not use the 750 free instance hours a month.
@@ -102,7 +130,7 @@ Leave `VITE_API_BASE_URL` empty only when the page and the API share one origin
   Accounts, chats and scholarship tracking are in Neon and are kept.
 - No shell access on a free service.
 
-## 7. Run it locally against the same database
+## 8. Run it locally against the same database
 
 Put the Neon string in `.env` as `DATABASE_URL`, then:
 

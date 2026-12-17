@@ -18,7 +18,7 @@
 // ============================================================================
 import 'dotenv/config';
 
-const BASE_URL = (process.env.SCHOLARSHIP_ENGINE_URL || 'http://localhost:8787')
+const BASE_URL = (process.env.SCHOLARSHIP_ENGINE_BASE_URL || process.env.SCHOLARSHIP_ENGINE_URL || 'http://localhost:8787')
   .trim()
   .replace(/\/+$/, '');
 const EMAIL = (process.env.SCHOLARSHIP_ENGINE_EMAIL || '').trim();

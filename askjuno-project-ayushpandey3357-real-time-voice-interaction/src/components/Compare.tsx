@@ -132,9 +132,21 @@ function AddBar({ onToggle, selected }: { onToggle: (id: string) => void; select
   const [error, setError] = useState('');
   useEffect(() => {
     let cancelled = false;
-    api.colleges.catalog()
-      .then((r) => { if (!cancelled) setList(r.colleges); })
-      .catch(() => { if (!cancelled) setError('Could not load colleges to compare.'); });
+    api.portal.universities()
+      .then((r) => {
+        if (cancelled) return;
+        setList((r.items || []).map((u: any) => ({
+          id: `portal-${u.id}`,
+          name: u.name,
+          city: Array.isArray(u.cities) ? u.cities[0] || '' : '',
+          country: u.country || '',
+          annualFees: 0,
+          currency: 'USD',
+          levels: [],
+          courses: [],
+        } as unknown as College)));
+      })
+      .catch(() => { if (!cancelled) setError('Could not load universities to compare.'); });
     return () => { cancelled = true; };
   }, []);
   const filtered = list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));

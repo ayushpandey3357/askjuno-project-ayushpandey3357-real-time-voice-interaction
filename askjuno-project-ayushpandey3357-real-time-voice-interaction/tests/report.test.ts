@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COLLEGES } from '../src/data.ts';
 import { buildReportCSV, buildReportPDF } from '../src/lib/report.ts';
 import type { StudentProfile } from '../src/types.ts';
 
@@ -36,7 +35,14 @@ test('CSV escapes user fields and labels catalogue cutoffs as illustrative', () 
 });
 
 test('personalized PDF has a consistent cross-reference and a data caveat', () => {
-  const college = COLLEGES[0];
+  const college = {
+    id: 'test-college', name: 'IIT Bombay', city: 'Mumbai', country: 'India',
+    state: '', region: '', type: 'Multi', levels: ["Bachelor's"], courses: ['Computer Science'],
+    courseDetails: [], annualFees: 100000, currency: 'INR', cutoff: {}, admission: 'See official website',
+    hostel: 'See official website', attendance: 'See official website', placements: 'See official website',
+    campusLife: 'See official website', facilities: [], accreditation: 'See official website',
+    verified: false, source: 'MeetUniversity', sourceUrl: '', lastUpdated: '',
+  } as any;
   const pdf = buildReportPDF(profile, [{
     college,
     score: 88,

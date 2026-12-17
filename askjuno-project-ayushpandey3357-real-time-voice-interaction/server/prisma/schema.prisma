@@ -105,6 +105,7 @@ model AdmissionPreferences {
   preferredCountry      String?
   preferredState        String?
   preferredCity         String?
+  nationality           String?
   programmeLevel        String?
   preferredCourse       String?
   annualTuitionBudget   Float?
@@ -186,6 +187,9 @@ model Scholarship {
   source         String?
   forAbroad      Boolean  @default(false)
   verified       Boolean  @default(false)
+  // Scholarship Engine record_id and country slug. Null for seeded rows.
+  externalRecordId String? @unique
+  countrySlug      String?
   createdAt      DateTime @default(now())
 
   students StudentScholarship[]
@@ -297,6 +301,16 @@ model GuestSession {
 
   @@index([email])
   @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Guest search usage (persistent counter for anonymous users)
+// ---------------------------------------------------------------------------
+model GuestSearchUsage {
+  id          String   @id
+  searchCount Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // ---------------------------------------------------------------------------

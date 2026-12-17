@@ -5,7 +5,7 @@
 // comparison (up to 3), and relevant scholarships. All data is derived from
 // the catalogue + recommender client-side so guests can explore freely.
 // ============================================================================
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   MapPin,
   Wallet,
@@ -16,9 +16,10 @@ import {
   X,
   ExternalLink,
 } from 'lucide-react';
-import { Card, Badge } from './ui';
-import { LOANS, SCHOLARSHIPS, formatFees } from '../data';
+import { Card, Badge, EmptyState, LoadingState } from './ui';
+import { LOANS, formatFees } from '../data';
 import { isPlaceholderUrl } from '../lib/funding';
+import { fetchScholarships, filterScholarshipsForDestination } from '../lib/scholarshipService';
 import type { College, Recommendation, Scholarship, StudentProfile } from '../types';
 import type { AudienceRole } from '../lib/roles';
 
@@ -52,10 +53,34 @@ export function GuestExplore({
     .map((id) => recommendations.find((r) => r.college.id === id)?.college)
     .filter(Boolean) as College[];
 
-  const relevantScholarships: Scholarship[] = SCHOLARSHIPS.filter((s) =>
-    !isPlaceholderUrl(s.link) &&
-    (profile.destination === 'Abroad' ? s.forAbroad : !s.forAbroad || profile.destination === 'Both')
-  );
+  const [scholarships, setScholarships] = useState<Scholarship[]>([]);
+  const [scholarshipsLoading, setScholarshipsLoading] = useState(true);
+  const [scholarshipsError, setScholarshipsError] = useState('');
+  const loadScholarships = useCallback(async (force = false) => {
+    setScholarshipsLoading(true);
+    setScholarshipsError('');
+    try {
+      setScholarships(await fetchScholarships({ force }));
+    } catch (error) {
+      setScholarshipsError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not load scholarships from the Scholarship Engine. Try again.',
+      );
+      setScholarships([]);
+    } finally {
+      setScholarshipsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadScholarships();
+  }, [loadScholarships]);
+
+  const relevantScholarships: Scholarship[] = filterScholarshipsForDestination(
+    scholarships,
+    profile.destination,
+  ).filter((s) => !isPlaceholderUrl(s.link));
   const loans = LOANS.filter((loan) => !isPlaceholderUrl(loan.link));
 
   return (
@@ -67,7 +92,7 @@ export function GuestExplore({
             {role === 'parent' ? 'College options for your student' : 'College options we discussed'}
           </h1>
           <p className="text-sm text-neutral-500">
-            Explore {recommendations.length} illustrative college example{recommendations.length !== 1 ? 's' : ''} based on {role === 'parent' ? "your student's" : 'your'} preferences.
+            Explore {recommendations.length} live university recommendation{recommendations.length !== 1 ? 's' : ''} based on {role === 'parent' ? "your student's" : 'your'} preferences.
           </p>
         </div>
         {!existingAccount && <button
@@ -79,7 +104,7 @@ export function GuestExplore({
       </div>
 
       <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900">
-        Sample catalogue only — fees, cutoffs, rankings, scholarships and loan terms are illustrative, not verified or current. Confirm details directly with each provider before making decisions.
+        University details come from MeetUniversity and may be incomplete. Scholarships load live from the Scholarship Engine. Confirm details directly with each provider before making decisions.
       </p>
 
       {/* College cards */}
@@ -156,7 +181,6 @@ export function GuestExplore({
                   {c.programmeDuration && <DetailRow label="Programme duration" value={c.programmeDuration} />}
                   <DetailRow label="Courses" value={c.courses.join(', ')} />
                   <DetailRow label="Admission" value={c.admission} />
-                  {c.scholarshipInfo && <DetailRow label="Scholarships" value={c.scholarshipInfo} />}
                   {c.applicationDeadline && <DetailRow label="Application deadline" value={c.applicationDeadline} />}
                   {c.accommodationEstimate && <DetailRow label="Accommodation est." value={c.accommodationEstimate} />}
                   <DetailRow label="Placements" value={c.placements} />
@@ -191,7 +215,7 @@ export function GuestExplore({
               <CompareRow label="Tuition fees" colleges={compareColleges} get={(c) => formatFees(c)} />
               <CompareRow label="Programme duration" colleges={compareColleges} get={(c) => c.programmeDuration || (c.country === 'UK' || c.country === 'Ireland' ? '1–2 yrs (PG) · 3–4 yrs (UG)' : '1.5–2 yrs (PG) · 3–4 yrs (UG)')} />
               <CompareRow label="Eligibility" colleges={compareColleges} get={(c) => c.admission} />
-              <CompareRow label="Scholarships" colleges={compareColleges} get={(c) => c.scholarshipInfo || 'Check official portal'} />
+              <CompareRow label="Scholarships" colleges={compareColleges} get={() => 'See Scholarships & Loans'} />
               <CompareRow label="Application deadline" colleges={compareColleges} get={(c) => c.applicationDeadline || 'Check university calendar'} />
               <CompareRow label="Location" colleges={compareColleges} get={(c) => `${c.city}, ${c.country}`} />
               <CompareRow label="Accommodation estimates" colleges={compareColleges} get={(c) => c.accommodationEstimate || c.hostel} />
@@ -204,24 +228,51 @@ export function GuestExplore({
       <Card>
         <div className="mb-3 flex items-center gap-2">
           <GraduationCap className="size-5 text-indigo-500" />
-          <h2 className="text-sm font-semibold text-neutral-700">Scholarship examples</h2>
+          <h2 className="text-sm font-semibold text-neutral-700">Scholarships</h2>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {relevantScholarships.map((s) => (
-            <div key={s.id} className="rounded-xl border border-neutral-200 p-4">
-              <div className="flex items-start justify-between">
-                <h3 className="font-medium text-neutral-800">{s.name}</h3>
-                <Badge tone="neutral">Illustrative</Badge>
+        {scholarshipsLoading ? (
+          <LoadingState label="Loading scholarships from the Scholarship Engine…" />
+        ) : scholarshipsError ? (
+          <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center">
+            <span className="flex-1">{scholarshipsError}</span>
+            <button
+              type="button"
+              onClick={() => void loadScholarships(true)}
+              className="self-start font-semibold underline sm:self-auto"
+            >
+              Retry
+            </button>
+          </div>
+        ) : relevantScholarships.length === 0 ? (
+          <EmptyState
+            icon={<GraduationCap className="size-8" />}
+            title="No scholarships available"
+            description="The Scholarship Engine returned no scholarships for your selected destination right now."
+          />
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {relevantScholarships.map((s) => (
+              <div key={s.id} className="rounded-xl border border-neutral-200 p-4">
+                <div className="flex items-start justify-between">
+                  <h3 className="font-medium text-neutral-800">{s.name}</h3>
+                  {s.verified ? (
+                    <Badge tone="emerald">Verified</Badge>
+                  ) : (
+                    <Badge tone="amber">Unverified</Badge>
+                  )}
+                </div>
+                <p className="mt-1 text-sm font-semibold text-indigo-600">{s.amount}</p>
+                <p className="mt-1 text-xs leading-relaxed text-neutral-500">{s.eligibility}</p>
+                <div className="mt-2 flex items-center justify-between">
+                  <span className="text-xs text-neutral-400">Due: {s.deadline}</span>
+                  {s.link && (
+                    <a href={s.link} target="_blank" rel="noreferrer" className="text-xs font-medium text-indigo-600 hover:underline">Apply</a>
+                  )}
+                </div>
               </div>
-              <p className="mt-1 text-sm font-semibold text-indigo-600">{s.amount}</p>
-              <p className="mt-1 text-xs leading-relaxed text-neutral-500">{s.eligibility}</p>
-              <div className="mt-2 flex items-center justify-between">
-                <span className="text-xs text-neutral-400">Due: {s.deadline}</span>
-                <a href={s.link} target="_blank" rel="noreferrer" className="text-xs font-medium text-indigo-600 hover:underline">Apply</a>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       {loans.length > 0 && (

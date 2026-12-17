@@ -6,7 +6,7 @@
 // free benefits and next steps — without leaving (or resetting) their active
 // chat or voice session.
 // ============================================================================
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   X,
   Compass,
@@ -21,11 +21,12 @@ import {
   LogIn,
   MapPin,
 } from 'lucide-react';
-import { COLLEGES, FREE_BENEFITS, formatFees } from '../data';
+import { FREE_BENEFITS, formatFees } from '../data';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import type { AccountState, StudentProfile } from '../types';
 import type { AuthUser } from '../lib/api';
+import { api } from '../lib/api';
 import { JunoMark } from './JunoMark';
 
 const EMPTY_PROFILE: StudentProfile = {
@@ -164,9 +165,48 @@ export function DashboardDrawer({
   const { profile } = data;
   const isParent = data.role === 'parent';
 
-  const shortlist = COLLEGES.filter((college) => data.savedIds.includes(college.id));
-  const recommended = COLLEGES.filter((college) => data.recommendationIds.includes(college.id));
-  const shortlistPreview = (shortlist.length ? shortlist : recommended).slice(0, 4);
+  // University details come from MeetUniversity via the server; no hardcoded
+  // catalogue is used for production display.
+  const [savedRecords, setSavedRecords] = useState<{ id: string; college: any }[]>([]);
+  const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!open || !user) return;
+    let cancelled = false;
+    api.colleges
+      .saved()
+      .then((res) => {
+        if (cancelled) return;
+        setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSavedRecords([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, user]);
+  const retrySaved = async (id: string) => {
+    if (retryingIds.has(id)) return;
+    setRetryingIds((prev) => new Set(prev).add(id));
+    try {
+      const res = await api.colleges.retry(id);
+      if (res.college) {
+        setSavedRecords((prev) => prev.map((row) => (row.id === id ? { ...row, college: res.college } : row)));
+      }
+    } catch {
+      // Keep the record; show it as still unavailable.
+    } finally {
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const shortlist = savedRecords.map((r) => r.college);
+  const recommended = shortlist;
+  const shortlistPreview = savedRecords.slice(0, 4);
 
   const unlockedBenefits = new Set([
     ...(profile.unlockedBenefits ?? []),
@@ -321,15 +361,28 @@ export function DashboardDrawer({
               </p>
             ) : (
               <ul className="space-y-1.5">
-                {shortlistPreview.map((college) => (
-                  <li key={college.id} className="rounded-md border border-mist bg-paper/70 px-3 py-2">
-                    <p className="text-[12.5px] font-semibold text-ink">{college.name}</p>
-                    <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[#5C6272]">
-                      <MapPin className="size-3" aria-hidden="true" />
-                      {college.city}, {college.country} · {formatFees(college)}
-                    </p>
-                  </li>
-                ))}
+                {shortlistPreview.map((record) =>
+                  record.college ? (
+                    <li key={record.id} className="rounded-md border border-mist bg-paper/70 px-3 py-2">
+                      <p className="text-[12.5px] font-semibold text-ink">{record.college.name}</p>
+                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[#5C6272]">
+                        <MapPin className="size-3" aria-hidden="true" />
+                        {record.college.city}, {record.college.country} · {formatFees(record.college)}
+                      </p>
+                    </li>
+                  ) : (
+                    <li key={record.id} className="rounded-md border border-mist bg-paper/70 px-3 py-2">
+                      <p className="text-[12.5px] font-semibold text-ink">University details unavailable</p>
+                      <button
+                        onClick={() => void retrySaved(record.id)}
+                        disabled={retryingIds.has(record.id)}
+                        className="mt-1 text-[11px] font-medium text-indigo-600 hover:underline disabled:opacity-50"
+                      >
+                        {retryingIds.has(record.id) ? 'Retrying…' : 'Retry'}
+                      </button>
+                    </li>
+                  )
+                )}
               </ul>
             )}
             {data.comparedIds.length > 0 && (

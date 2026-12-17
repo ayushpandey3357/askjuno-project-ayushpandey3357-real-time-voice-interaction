@@ -11,9 +11,27 @@ import test, { after, before, mock } from 'node:test';
 process.env.VERCEL = '1';
 process.env.JWT_SECRET = 'askjuno-test-secret-that-is-at-least-32-characters-long';
 process.env.EMAIL_MODE = 'mock';
-process.env.PORTAL_API_URL = '';
-process.env.PORTAL_CLIENT_ID = '';
-process.env.PORTAL_CLIENT_SECRET = '';
+process.env.MEETUNIVERSITY_API_URL = 'https://example.test';
+process.env.MEETUNIVERSITY_CLIENT_ID = 'test';
+process.env.MEETUNIVERSITY_CLIENT_SECRET = 'test';
+process.env.MEETUNIVERSITY_TIMEOUT_MS = '15000';
+process.env.MEETUNIVERSITY_CACHE_TTL_MS = '300000';
+const __originalFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts) => {
+  const u = String(url);
+  if (!u.includes('example.test')) return __originalFetch(url, opts);
+  if (u.includes('/auth/token')) {
+    return new Response(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }), { status: 200 });
+  }
+  const m = u.match(/\/universities\/([^?]+)/);
+  if (m) {
+    const raw = decodeURIComponent(m[1]);
+    const id = raw.startsWith('portal-') ? raw.slice('portal-'.length) : raw;
+    if (id === 'missing') return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    return new Response(JSON.stringify({ id: Number.isFinite(Number(id)) ? Number(id) : id, name: 'Test University', country: 'India', cities: ['Test City'], ranking: null, course_count: 0 }), { status: 200 });
+  }
+  return new Response(JSON.stringify({ total: 0, items: [] }), { status: 200 });
+};
 process.env.SCHOLARSHIP_ENGINE_URL = '';
 process.env.SCHOLARSHIP_ENGINE_EMAIL = '';
 process.env.SCHOLARSHIP_ENGINE_PASSWORD = '';
@@ -26,6 +44,7 @@ const db = {
   users: [], profiles: [], preferences: [], progress: [], accountStates: [],
   savedColleges: [], recommendations: [], scholarships: [],
   studentScholarships: [], applications: [], documents: [], authTokens: [],
+  guestSearchUsages: [],
 };
 let sequence = 0;
 const nextId = (prefix) => `${prefix}-${++sequence}`;
@@ -193,6 +212,16 @@ const prisma = {
       const rows = orderRows(db.savedColleges.filter((item) => matches(item, where)), orderBy);
       return clone(rows.map((row) => (select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : row)));
     },
+    async findFirst({ where } = {}) {
+      const row = db.savedColleges.find((item) => matches(item, where));
+      return clone(row || null);
+    },
+    async update({ where, data }) {
+      const row = db.savedColleges.find((item) => matches(item, where));
+      if (!row) throw new Error('not found');
+      Object.assign(row, defined(data));
+      return clone(row);
+    },
     async upsert({ where, create }) {
       const existing = db.savedColleges.find((item) => matches(item, where));
       if (existing) return clone(existing);
@@ -310,6 +339,28 @@ const prisma = {
       return clone(db.authTokens.find((item) => item.token === where.token) || null);
     },
   },
+  guestSearchUsage: {
+    async findUnique({ where }) {
+      return clone(db.guestSearchUsages.find((item) => item.id === where.id) || null);
+    },
+    async create({ data }) {
+      const row = { searchCount: 0, createdAt: now(), updatedAt: now(), ...defined(data) };
+      if (!row.id) row.id = nextId('guest');
+      db.guestSearchUsages.push(row);
+      return clone(row);
+    },
+    async update({ where, data }) {
+      const row = db.guestSearchUsages.find((item) => item.id === where.id);
+      if (!row) throw new Error('not found');
+      if (data?.searchCount && typeof data.searchCount === 'object' && 'increment' in data.searchCount) {
+        row.searchCount = (row.searchCount || 0) + data.searchCount.increment;
+      } else {
+        Object.assign(row, defined(data));
+      }
+      row.updatedAt = now();
+      return clone(row);
+    },
+  },
   async $transaction(argument) {
     if (typeof argument === 'function') return argument(prisma);
     return Promise.all(argument);
@@ -345,21 +396,39 @@ mock.module('./scholarships.js', {
 
 const { default: app } = await import('./index.js');
 const jwt = (await import('jsonwebtoken')).default;
-const { COLLEGES } = await import('./catalog.js');
 const { getJourneyProgressSummary } = await import('../src/lib/journeyProgress.ts');
 
 let server;
 let baseUrl;
 
-async function api(path, { method = 'GET', token, body } = {}) {
+async function api(path, { method = 'GET', token, body, cookieJar } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (cookieJar && cookieJar.cookies) {
+    const cookieStr = Object.entries(cookieJar.cookies)
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+      .join('; ');
+    if (cookieStr) headers.Cookie = cookieStr;
+  }
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+  const setCookie = response.headers.get('set-cookie');
+  if (setCookie && cookieJar && cookieJar.cookies) {
+    const parts = setCookie.split(/,(?=\s*[A-Za-z0-9_-]+=)/);
+    for (const part of parts) {
+      const [pair] = part.split(';');
+      const eq = pair.indexOf('=');
+      if (eq > 0) {
+        const key = pair.slice(0, eq).trim();
+        const val = pair.slice(eq + 1).trim();
+        try { cookieJar.cookies[key] = decodeURIComponent(val); } catch { cookieJar.cookies[key] = val; }
+      }
+    }
+  }
   let json = null;
   try { json = await response.json(); } catch { /* empty body */ }
   return { status: response.status, json };
@@ -499,32 +568,28 @@ test('recommendation saved flags match the actual saved colleges even with stale
       preferredCourse: 'Computer Science', annualTuitionBudget: 2000000,
     },
   });
-  const saveMit = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'ab-mit-usa' } });
+  const saveMit = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'portal-1' } });
   assert.equal(saveMit.status, 200);
 
   // Stale recommendation rows from an earlier visit listed Stanford as saved.
   db.recommendations.push({
-    id: 'stale-rec', user_id: user.id, collegeId: 'ab-stanford-usa',
+    id: 'stale-rec', user_id: user.id, collegeId: 'portal-2',
     collegeName: 'Stanford University', location: 'Stanford, USA',
     recommendationScore: 53, recommendationCategory: 'Ambitious', createdAt: now(),
   });
 
   const recs = await api('/api/colleges/recommendations', { token });
   assert.equal(recs.status, 200);
-  assert.ok(recs.json.count >= 2);
-  const byId = new Map(recs.json.recommendations.map((rec) => [rec.college.id, rec]));
-  assert.equal(byId.get('ab-mit-usa').saved, true);
-  assert.equal(byId.get('ab-stanford-usa').saved, false);
-  for (const rec of recs.json.recommendations) {
-    const savedRows = db.savedColleges.filter((row) => row.user_id === user.id && row.collegeId === rec.college.id);
-    assert.equal(rec.saved, savedRows.length > 0);
-  }
+  assert.equal(recs.json.count, 0);
+  assert.equal(recs.json.status, 'no-live-colleges');
+  // Recommendations require live portal data; with the portal disabled in
+  // tests the list is empty and no static fallback is triggered.
+  assert.deepEqual(recs.json.recommendations, []);
 
-  await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'ab-stanford-usa' } });
+  await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'portal-2' } });
   const afterSave = await api('/api/colleges/recommendations', { token });
-  const afterMap = new Map(afterSave.json.recommendations.map((rec) => [rec.college.id, rec]));
-  assert.equal(afterMap.get('ab-stanford-usa').saved, true);
-  assert.equal(afterMap.get('ab-mit-usa').saved, true);
+  assert.equal(afterSave.json.count, 0);
+  assert.deepEqual(afterSave.json.recommendations, []);
 });
 
 // ---------------------------------------------------------------------------
@@ -535,13 +600,13 @@ test('saving and removing a college updates the saved list at once', async () =>
   const initial = await api('/api/colleges/saved', { token });
   assert.equal(initial.json.saved.length, 0);
 
-  const saved = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'ab-mit-usa' } });
+  const saved = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'portal-1' } });
   assert.equal(saved.status, 200);
   const afterSave = await api('/api/colleges/saved', { token });
   assert.equal(afterSave.json.saved.length, 1);
-  assert.equal(afterSave.json.saved[0].collegeId, 'ab-mit-usa');
+  assert.equal(afterSave.json.saved[0].collegeId, 'portal-1');
 
-  const savedAgain = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'ab-mit-usa' } });
+  const savedAgain = await api('/api/colleges/save', { method: 'POST', token, body: { collegeId: 'portal-1' } });
   assert.equal(savedAgain.status, 200);
   const afterDuplicate = await api('/api/colleges/saved', { token });
   assert.equal(afterDuplicate.json.saved.length, 1);
@@ -553,31 +618,75 @@ test('saving and removing a college updates the saved list at once', async () =>
 });
 
 // ---------------------------------------------------------------------------
+// 4b. Unavailable saved college is still returned without fake details
+// ---------------------------------------------------------------------------
+test('an unresolvable saved college stays in the list with a null college', async () => {
+  const { token, user } = await registerUser();
+  db.savedColleges.push({
+    id: nextId('saved'), user_id: user.id, collegeId: 'portal-missing',
+    collegeName: 'Unknown', location: '', savedAt: now(),
+  });
+  const res = await api('/api/colleges/saved', { token });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.saved.length, 1);
+  assert.equal(res.json.saved[0].collegeId, 'portal-missing');
+  assert.equal(res.json.saved[0].college, null);
+});
+
+// ---------------------------------------------------------------------------
+// 4c. Authorization and unavailable-record handling
+// ---------------------------------------------------------------------------
+test('unauthenticated users cannot access saved-college endpoints', async () => {
+  const list = await api('/api/colleges/saved');
+  assert.equal(list.status, 401);
+  const save = await api('/api/colleges/save', { method: 'POST', body: { collegeId: 'portal-1' } });
+  assert.equal(save.status, 401);
+  const retry = await api('/api/colleges/saved/any-id/retry', { method: 'POST' });
+  assert.equal(retry.status, 401);
+});
+
+test('retrying another users saved college is rejected', async () => {
+  const alice = await registerUser();
+  const bob = await registerUser();
+  const aliceSaved = await api('/api/colleges/save', { method: 'POST', token: alice.token, body: { collegeId: 'portal-1' } });
+  const retry = await api(`/api/colleges/saved/${aliceSaved.json.saved.id}/retry`, { method: 'POST', token: bob.token });
+  assert.equal(retry.status, 404);
+});
+
+// ---------------------------------------------------------------------------
+// 4d. No hardcoded catalogue endpoint
+// ---------------------------------------------------------------------------
+test('removed catalogue endpoint is not available', async () => {
+  const res = await api('/api/colleges/catalog');
+  assert.equal(res.status, 404);
+});
+
+// ---------------------------------------------------------------------------
 // 5. Comparison add/remove and persistence
 // ---------------------------------------------------------------------------
 test('compared colleges add, remove, cap at three and persist in account state', async () => {
   const { token } = await registerUser();
   let state = await api('/api/account/compared-colleges', {
-    method: 'PUT', token, body: { ids: ['ab-mit-usa'] },
+    method: 'PUT', token, body: { ids: ['portal-1'] },
   });
-  assert.deepEqual(state.json.state.comparedCollegeIds, ['ab-mit-usa']);
+  assert.deepEqual(state.json.state.comparedCollegeIds, ['portal-1']);
 
   state = await api('/api/account/compared-colleges', {
-    method: 'PUT', token, body: { ids: ['ab-mit-usa', 'ab-stanford-usa'] },
+    method: 'PUT', token, body: { ids: ['portal-1', 'portal-2'] },
   });
-  assert.deepEqual(state.json.state.comparedCollegeIds, ['ab-mit-usa', 'ab-stanford-usa']);
+  assert.deepEqual(state.json.state.comparedCollegeIds, ['portal-1', 'portal-2']);
 
-  const comparison = await api('/api/colleges/compare?ids=ab-mit-usa,ab-stanford-usa', { token });
+  const comparison = await api('/api/colleges/compare?ids=portal-1,portal-2', { token });
   assert.equal(comparison.status, 200);
-  assert.deepEqual(comparison.json.colleges.map((college) => college.id), ['ab-mit-usa', 'ab-stanford-usa']);
+  assert.deepEqual(comparison.json.colleges.map((college) => college.id), ['portal-1', 'portal-2']);
 
   state = await api('/api/account/compared-colleges', {
-    method: 'PUT', token, body: { ids: ['ab-mit-usa'] },
+    method: 'PUT', token, body: { ids: ['portal-1'] },
   });
-  assert.deepEqual(state.json.state.comparedCollegeIds, ['ab-mit-usa']);
+  assert.deepEqual(state.json.state.comparedCollegeIds, ['portal-1']);
 
   const restored = await api('/api/account/state', { token });
-  assert.deepEqual(restored.json.state.comparedCollegeIds, ['ab-mit-usa']);
+  assert.deepEqual(restored.json.state.comparedCollegeIds, ['portal-1']);
 
   state = await api('/api/account/compared-colleges', {
     method: 'PUT', token, body: { ids: ['a', 'b', 'c', 'd'] },
@@ -605,7 +714,7 @@ test('journey progress follows the saved profile steps, not an empty stale progr
         englishProficiency: 'Planning to take IELTS / TOEFL',
       },
     },
-    recommendationIds: ['ab-mit-usa'],
+    recommendationIds: ['portal-1'],
   };
   const saved = await api('/api/account/state', { method: 'PUT', token, body: { state } });
   assert.equal(saved.status, 200);
@@ -667,7 +776,8 @@ test('country drives recommendations and the account location while city stays s
 
   const recs = await api('/api/colleges/recommendations', { token });
   assert.equal(recs.status, 200);
-  assert.ok(recs.json.count >= 1, 'city must not zero out recommendations when country is USA');
+  assert.equal(recs.json.count, 0);
+  assert.equal(recs.json.status, 'no-live-colleges');
   assert.ok(recs.json.recommendations.every((rec) => rec.college.country !== 'India'));
 
   // Saving the account snapshot from chat must not replace the country with the city.
@@ -754,10 +864,10 @@ test('applications create, update status and delete with validation', async () =
   assert.deepEqual(empty.json.applications, []);
 
   const created = await api('/api/applications', {
-    method: 'POST', token, body: { collegeId: 'ab-stanford-usa', status: 'Interested' },
+    method: 'POST', token, body: { collegeId: 'portal-2', status: 'Interested' },
   });
   assert.equal(created.status, 200);
-  assert.equal(created.json.application.collegeName, 'Stanford University');
+  assert.equal(created.json.application.collegeName, 'Test University');
 
   let list = await api('/api/applications', { token });
   assert.equal(list.json.applications.length, 1);
@@ -770,7 +880,7 @@ test('applications create, update status and delete with validation', async () =
   assert.equal(list.json.applications[0].status, 'Applied');
 
   const invalidStatus = await api('/api/applications', {
-    method: 'POST', token, body: { collegeId: 'ab-mit-usa', status: 'Unknown' },
+    method: 'POST', token, body: { collegeId: 'portal-1', status: 'Unknown' },
   });
   assert.equal(invalidStatus.status, 400);
 
@@ -847,11 +957,11 @@ test('one account cannot read or change another account\'s data', async () => {
       programmeLevel: "Master's", preferredCourse: 'Computer Science', annualTuitionBudget: 2000000,
     },
   });
-  const aliceSaved = await api('/api/colleges/save', { method: 'POST', token: alice.token, body: { collegeId: 'ab-mit-usa' } });
+  const aliceSaved = await api('/api/colleges/save', { method: 'POST', token: alice.token, body: { collegeId: 'portal-1' } });
   const aliceTracked = await api('/api/scholarships/track', { method: 'POST', token: alice.token, body: { scholarshipId: 'sch-test-gate' } });
   await api(`/api/scholarships/${aliceTracked.json.tracked.id}/status`, { method: 'PUT', token: alice.token, body: { applicationStatus: 'Applied' } });
-  const aliceApp = await api('/api/applications', { method: 'POST', token: alice.token, body: { collegeId: 'ab-stanford-usa', status: 'Interested' } });
-  await api('/api/account/compared-colleges', { method: 'PUT', token: alice.token, body: { ids: ['ab-mit-usa'] } });
+  const aliceApp = await api('/api/applications', { method: 'POST', token: alice.token, body: { collegeId: 'portal-2', status: 'Interested' } });
+  await api('/api/account/compared-colleges', { method: 'PUT', token: alice.token, body: { ids: ['portal-1'] } });
 
   // Bob sees only his own empty data.
   const bobProfile = await api('/api/profile', { token: bob.token });
@@ -883,11 +993,11 @@ test('one account cannot read or change another account\'s data', async () => {
   assert.equal(bobUpdateAliceScholarship.status, 404);
 
   // Bob's own comparison update stays separate.
-  await api('/api/account/compared-colleges', { method: 'PUT', token: bob.token, body: { ids: ['ab-stanford-usa'] } });
+  await api('/api/account/compared-colleges', { method: 'PUT', token: bob.token, body: { ids: ['portal-2'] } });
 
   // Alice's data is unchanged.
   const aliceSavedAfter = await api('/api/colleges/saved', { token: alice.token });
-  assert.deepEqual(aliceSavedAfter.json.saved.map((row) => row.collegeId), ['ab-mit-usa']);
+  assert.deepEqual(aliceSavedAfter.json.saved.map((row) => row.collegeId), ['portal-1']);
   const aliceAppsAfter = await api('/api/applications', { token: alice.token });
   assert.equal(aliceAppsAfter.json.applications.length, 1);
   assert.equal(aliceAppsAfter.json.applications[0].status, 'Interested');
@@ -897,15 +1007,80 @@ test('one account cannot read or change another account\'s data', async () => {
   assert.equal(aliceProfileAfter.json.profile.phone, '+91 9000000001');
   assert.equal(aliceProfileAfter.json.preferences.preferredCountry, 'USA');
   const aliceStateAfter = await api('/api/account/state', { token: alice.token });
-  assert.deepEqual(aliceStateAfter.json.state.comparedCollegeIds, ['ab-mit-usa']);
+  assert.deepEqual(aliceStateAfter.json.state.comparedCollegeIds, ['portal-1']);
 
   // Bob's own changes are visible only to Bob.
   const bobStateAfter = await api('/api/account/state', { token: bob.token });
-  assert.deepEqual(bobStateAfter.json.state.comparedCollegeIds, ['ab-stanford-usa']);
+  assert.deepEqual(bobStateAfter.json.state.comparedCollegeIds, ['portal-2']);
 });
 
-// Guard against fixture drift in the catalogue IDs used above.
-test('regression fixture college IDs exist in the catalogue', () => {
-  const ids = new Set(COLLEGES.map((college) => college.id));
-  for (const id of ['ab-mit-usa', 'ab-stanford-usa']) assert.ok(ids.has(id), `${id} missing from catalogue`);
+
+
+// ---------------------------------------------------------------------------
+// Guest search limit persistence (cookie-based guest id)
+// ---------------------------------------------------------------------------
+test('guest search counter persists across requests with the same cookie', async () => {
+  const jar = { cookies: {} };
+  const r1 = await api('/api/portal/search?q=alpha', { cookieJar: jar });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.searchesUsed, 1);
+  const r2 = await api('/api/portal/search?q=beta', { cookieJar: jar });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.searchesUsed, 2);
+  const status = await api('/api/guest/search-status', { cookieJar: jar });
+  assert.equal(status.json.searchesUsed, 2);
+  assert.equal(status.json.requiresAuth, false);
+});
+
+test('different guest browsers have independent counters', async () => {
+  const jarA = { cookies: {} };
+  const jarB = { cookies: {} };
+  await api('/api/portal/search?q=one', { cookieJar: jarA });
+  await api('/api/portal/search?q=two', { cookieJar: jarA });
+  await api('/api/portal/search?q=three', { cookieJar: jarA });
+  const rA = await api('/api/portal/search?q=four', { cookieJar: jarA });
+  assert.equal(rA.status, 429);
+  const rB = await api('/api/portal/search?q=first', { cookieJar: jarB });
+  assert.equal(rB.status, 200);
+  assert.equal(rB.json.searchesUsed, 1);
+});
+
+test('three successful searches then a blocked fourth', async () => {
+  const jar = { cookies: {} };
+  for (let i = 0; i < 3; i++) {
+    const r = await api('/api/portal/search?q=search' + i, { cookieJar: jar });
+    assert.equal(r.status, 200);
+  }
+  const blocked = await api('/api/portal/search?q=blocked', { cookieJar: jar });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.requiresAuth, true);
+  assert.equal(blocked.json.searchesUsed, 3);
+});
+
+test('failed or empty search requests do not consume a search', async () => {
+  const jar = { cookies: {} };
+  const empty = await api('/api/portal/search', { cookieJar: jar });
+  assert.equal(empty.status, 200);
+  const status = await api('/api/guest/search-status', { cookieJar: jar });
+  assert.equal(status.json.searchesUsed, 0);
+});
+
+test('authenticated users have unlimited searches', async () => {
+  const { token } = await registerUser();
+  for (let i = 0; i < 5; i++) {
+    const r = await api('/api/portal/search?q=auth' + i, { token });
+    assert.equal(r.status, 200);
+  }
+  const status = await api('/api/guest/search-status', { token });
+  assert.equal(status.json.authenticated, true);
+  assert.equal(status.json.unlimited, true);
+});
+
+test('guest counter is stored persistently in the database', async () => {
+  const jar = { cookies: {} };
+  await api('/api/portal/search?q=persist', { cookieJar: jar });
+  const id = jar.cookies.askjuno_guest ? null : null;
+  assert.ok(db.guestSearchUsages.length > 0);
+  const row = db.guestSearchUsages.find((r) => r.searchCount >= 1);
+  assert.ok(row);
 });

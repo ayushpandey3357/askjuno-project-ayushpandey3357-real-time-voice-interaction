@@ -64,6 +64,9 @@ export interface CollegeCourse {
   fee?: number; // in `currency`, as listed by the provider
   currency?: string;
   url?: string;
+  intakes?: string[];
+  ielts?: string;
+  subject?: string;
 }
 
 export interface College {

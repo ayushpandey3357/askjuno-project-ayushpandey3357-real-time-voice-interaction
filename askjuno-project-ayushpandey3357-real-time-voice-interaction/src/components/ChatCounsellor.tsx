@@ -57,7 +57,6 @@ import {
   LEVELS,
   LEVEL_OPTIONS,
   MBA_SPECIALIZATIONS,
-  SCHOLARSHIPS,
   formatFees,
 } from '../data';
 import type {
@@ -69,6 +68,7 @@ import type {
   ProgrammeLevel,
   Recommendation,
   RiskCategory,
+  Scholarship,
   StudentProfile,
 } from '../types';
 import { Badge } from './ui';
@@ -86,6 +86,7 @@ import {
   type SearchThread,
 } from '../lib/searchHistory';
 import { api } from '../lib/api';
+import { filterScholarshipsForDestination, loadScholarshipList } from '../lib/scholarshipService';
 import { ActivityHistoryPanel, BotFlowPanel } from './ChatSidePanels';
 import { examPlaceholder, isPostgraduateLevel, qualificationOptions } from '../lib/academicLevel';
 import { appendSavedReport, REPORT_HISTORY_KEY, type SavedReport } from '../lib/reportHistory';
@@ -1115,7 +1116,7 @@ export function ChatCounsellor({
   };
 
   // Funding question, asked after the all-in cost snapshot has been shown.
-  const onBudgetFunding = (value: string) => {
+  const onBudgetFunding = async (value: string) => {
     const needsFunding = value === 'need-funding';
     const nextProfile: StudentProfile = {
       ...profile,
@@ -1134,8 +1135,12 @@ export function ChatCounsellor({
 
     const next = openingMessage(nextProfile, role);
     if (needsFunding) {
-      next.richCard = buildFundingOverviewCard('all', nextProfile);
+      setTyping(true);
+      const { rows, error: scholarshipError } = await loadRelevantScholarships();
+      setTyping(false);
+      next.richCard = buildFundingOverviewCard('all', nextProfile, rows);
       next.text =
+        (scholarshipError ? `I could not load live scholarships right now. ${scholarshipError}\n\n` : '') +
         `That's a normal starting point — most students fund part of the cost through scholarships, assistantships or an education loan. Here is where to look for your destination, and I'll flag funding on every option I show.\n\n` +
         next.text;
     } else if (value === 'self-fund') {
@@ -1592,7 +1597,7 @@ export function ChatCounsellor({
           ? recs.length === 1
             ? `Based on your preferences, here is ${countLabel} worth exploring. You can open its details, check your eligibility and add it to your plan.`
             : `Based on your preferences, here are ${countLabel} worth exploring. You can explore these universities, compare them and check which ones match your profile.`
-          : "I couldn't find a university matching those exact filters in the sample catalogue. Try adjusting location or budget with 'Change an answer'.";
+          :           "I couldn't find a university matching those exact filters in the live MeetUniversity data. Try adjusting location or budget with 'Change an answer'.";
         junoSays(700, {
           role: 'juno',
           text: introPrefix ? `${introPrefix}\n\n${headline}` : headline,
@@ -1756,12 +1761,13 @@ export function ChatCounsellor({
     return [];
   };
 
-  const getRelevantScholarships = () =>
-    SCHOLARSHIPS.filter((s) =>
-      profile.destination === 'Abroad'
-        ? s.forAbroad
-        : !s.forAbroad || profile.destination === 'Both'
-    );
+  const loadRelevantScholarships = async (): Promise<{ rows: Scholarship[]; error: string }> => {
+    const res = await loadScholarshipList();
+    return {
+      rows: filterScholarshipsForDestination(res.scholarships, profile.destination),
+      error: res.error,
+    };
+  };
 
   const saveGeneratedReport = (report: Omit<SavedReport, 'id' | 'createdAt'>): boolean => {
     try {
@@ -1991,7 +1997,7 @@ export function ChatCounsellor({
     });
   };
 
-  const onFundingChoice = (topic: 'scholarships' | 'loans' | 'accommodation' | 'all') => {
+  const onFundingChoice = async (topic: 'scholarships' | 'loans' | 'accommodation' | 'all') => {
     const labelMap = {
       scholarships: 'Scholarships',
       loans: 'Education Loans',
@@ -1999,10 +2005,21 @@ export function ChatCounsellor({
       all: 'All Three',
     };
     push({ role: 'user', text: labelMap[topic] });
+    let rows: Scholarship[] = [];
+    let scholarshipError = '';
+    if (topic === 'scholarships' || topic === 'all') {
+      setTyping(true);
+      const loaded = await loadRelevantScholarships();
+      setTyping(false);
+      rows = loaded.rows;
+      scholarshipError = loaded.error;
+    }
     junoSays(500, {
       role: 'juno',
-      text: 'Here is what I found for your destination and preferences. What would you like to do next?',
-      richCard: buildFundingOverviewCard(topic, profile),
+      text: scholarshipError
+        ? `I could not load live scholarships from the Scholarship Engine right now. ${scholarshipError} Here are the other funding options I found.`
+        : 'Here is what I found for your destination and preferences. What would you like to do next?',
+      richCard: buildFundingOverviewCard(topic, profile, rows),
       step: 'colleges',
       chips: [
         { label: 'Book Free Consultation', value: 'action:consultation' },
@@ -2130,34 +2147,39 @@ export function ChatCounsellor({
     });
   };
 
-  const downloadPersonalizedPdf = (): boolean => {
-    const pdf = buildReportPDF(profile, getLastRecommendations(), getRelevantScholarships(), role);
+  const downloadPersonalizedPdf = async (): Promise<boolean> => {
+    setNotice('Loading scholarships…');
+    const { rows, error: scholarshipError } = await loadRelevantScholarships();
+    const suffix = scholarshipError ? ' Scholarships could not be loaded.' : '';
+    const pdf = buildReportPDF(profile, getLastRecommendations(), rows, role);
     const filename = pdfReportFilename(role === 'parent' ? profile.parentName : profile.studentName);
     downloadPDF(filename, pdf);
     const savedOk = saveGeneratedReport({ role, format: 'pdf', filename, content: pdf });
     setNotice(savedOk
-      ? 'Your personalized PDF report has been downloaded and saved in this browser.'
-      : 'Your PDF was downloaded, but Ask Juno could not keep a local copy. Check your browser storage settings.');
+      ? `Your personalized PDF report has been downloaded and saved in this browser.${suffix}`
+      : `Your PDF was downloaded, but Ask Juno could not keep a local copy. Check your browser storage settings.${suffix}`);
     return savedOk;
   };
 
-  const emailCsvReport = () => {
+  const emailCsvReport = async () => {
+    setNotice('Loading scholarships…');
     const recs = getLastRecommendations();
-    const schs = getRelevantScholarships();
-    const csv = buildReportCSV(profile, recs, schs, role);
+    const { rows, error: scholarshipError } = await loadRelevantScholarships();
+    const csv = buildReportCSV(profile, recs, rows, role);
     const filename = reportFilename(profile.studentEmail);
     const savedOk = saveGeneratedReport({ role, format: 'csv', filename, content: csv });
     downloadCSV(filename, csv);
     const subject = encodeURIComponent('My Ask Juno admission exploration');
     const body = encodeURIComponent(`I’m sharing my Ask Juno admission exploration. Please attach the downloaded ${filename} file before sending; Ask Juno cannot attach or send it automatically.`);
     window.location.href = `mailto:?subject=${subject}&body=${body}`;
+    const suffix = scholarshipError ? ' Scholarships could not be loaded.' : '';
     setNotice(savedOk
-      ? 'CSV downloaded and saved in this browser. An email draft may open; attach the downloaded file yourself before sending.'
-      : 'CSV downloaded, but Ask Juno could not keep a local copy. An email draft may open; attach the downloaded file yourself before sending.');
+      ? `CSV downloaded and saved in this browser. An email draft may open; attach the downloaded file yourself before sending.${suffix}`
+      : `CSV downloaded, but Ask Juno could not keep a local copy. An email draft may open; attach the downloaded file yourself before sending.${suffix}`);
   };
 
-  const sharePdfOnWhatsApp = () => {
-    const savedOk = downloadPersonalizedPdf();
+  const sharePdfOnWhatsApp = async () => {
+    const savedOk = await downloadPersonalizedPdf();
     const text = encodeURIComponent('I prepared an Ask Juno admission exploration report. I’ll attach the downloaded PDF manually in this chat; the report contains illustrative examples that should be verified.');
     window.open(`https://wa.me/?text=${text}`, '_blank', 'noopener,noreferrer');
     setNotice(savedOk
@@ -2871,12 +2893,6 @@ export function ChatCounsellor({
                               <dt className="inline text-neutral-400">Admission: </dt>
                               <dd className="inline">{c.admission}</dd>
                             </div>
-                            {c.scholarshipInfo && (
-                              <div>
-                                <dt className="inline text-neutral-400">Scholarships: </dt>
-                                <dd className="inline">{c.scholarshipInfo}</dd>
-                              </div>
-                            )}
                             {c.applicationDeadline && (
                               <div>
                                 <dt className="inline text-neutral-400">Deadlines: </dt>

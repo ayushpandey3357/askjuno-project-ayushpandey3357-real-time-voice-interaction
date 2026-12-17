@@ -37,6 +37,7 @@ export function Profile() {
   const [destination, setDestination] = useState('');
   const [country, setCountry] = useState('');
   const [city, setCity] = useState('');
+  const [nationality, setNationality] = useState('');
   const [programme, setProgramme] = useState('');
   const [course, setCourse] = useState('');
   const [budget, setBudget] = useState('');
@@ -62,6 +63,7 @@ export function Profile() {
         setDestination(pre.destination || '');
         setCountry(pre.preferredCountry || '');
         setCity(pre.preferredCity || '');
+        setNationality(pre.nationality || '');
         setProgramme(pre.programmeLevel || '');
         setCourse(pre.preferredCourse || '');
         setBudget(pre.annualTuitionBudget != null ? String(pre.annualTuitionBudget) : '');
@@ -94,7 +96,7 @@ export function Profile() {
           entranceScore: entranceScore ? Number(entranceScore) : null,
         }),
         api.profile.updatePreferences({
-          destination, preferredCountry: country, preferredCity: city,
+          destination, preferredCountry: country, preferredCity: city, nationality,
           programmeLevel: programme, preferredCourse: course,
           annualTuitionBudget: budget ? Number(budget) : null,
           totalBudget: totalBudget ? Number(totalBudget) : null,
@@ -222,6 +224,9 @@ export function Profile() {
           </Field>
           <Field label="City">
             <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. Mumbai" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
+          </Field>
+          <Field label="Nationality">
+            <input value={nationality} onChange={(e) => setNationality(e.target.value)} placeholder="e.g. India" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Programme level">
             <select value={programme} onChange={(e) => setProgramme(e.target.value)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400">

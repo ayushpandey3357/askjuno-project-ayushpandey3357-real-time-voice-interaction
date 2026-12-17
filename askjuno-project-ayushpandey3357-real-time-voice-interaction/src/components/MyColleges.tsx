@@ -11,11 +11,12 @@ import { addSavedCollegeToList } from '../lib/savedColleges';
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
-  const [saved, setSaved] = useState<(SavedCollegeRecord & { college: College })[]>([]);
+  const [saved, setSaved] = useState<(SavedCollegeRecord & { college: College | null })[]>([]);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
+  const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -71,16 +72,41 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
     }
   };
 
+  const retry = async (id: string) => {
+    if (retryingIds.has(id)) return;
+    setRetryingIds((prev) => new Set(prev).add(id));
+    setError('');
+    try {
+      const res = await api.colleges.retry(id);
+      if (res.college) {
+        setSaved((prev) => prev.map((row) => (row.id === id ? { ...row, college: res.college } : row)));
+      } else {
+        setError('University details unavailable.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not retry loading this university.');
+    } finally {
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+
   const unsave = async (id: string) => {
     const rec = recs.find((r) => r.college.id === id);
-    const savedRow = saved.find((x) => x.college.id === id);
+    const savedRow = saved.find((x) => x.college?.id === id);
     if (savedRow) await remove(savedRow.id);
     if (rec) setRecs((r) => r.map((x) => (x.college.id === id ? { ...x, saved: false } : x)));
   };
 
   if (loading) return <LoadingState label="Loading colleges…" />;
 
-  const filteredSaved = saved.filter((s) => s.college.name.toLowerCase().includes(q.toLowerCase()));
+  const filteredSaved = saved.filter((s) => {
+    if (!s.college) return true;
+    return s.college.name.toLowerCase().includes(q.toLowerCase());
+  });
   const filteredRecs = recs.filter((r) => r.college.name.toLowerCase().includes(q.toLowerCase()));
 
   return (
@@ -115,9 +141,30 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
             action={<button onClick={() => setTab('recommended')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Browse recommendations</button>} />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
-            {filteredSaved.map((s) => (
-              <SavedCard key={s.id} college={s.college} onRemove={() => remove(s.id)} onCompare={() => void compare(s.collegeId)} />
-            ))}
+            {filteredSaved.map((s) =>
+              s.college ? (
+                <SavedCard key={s.id} college={s.college} onRemove={() => remove(s.id)} onCompare={() => void compare(s.collegeId)} />
+              ) : (
+                <Card key={s.id} className="p-5">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <h3 className="font-semibold text-neutral-800">University details unavailable</h3>
+                      <p className="text-xs text-neutral-500">Saved university ID: {s.collegeId}</p>
+                    </div>
+                    <button onClick={() => remove(s.id)} className="text-neutral-400 hover:text-rose-600"><X className="size-4" /></button>
+                  </div>
+                  <div className="mt-3">
+                    <button
+                      onClick={() => void retry(s.id)}
+                      disabled={retryingIds.has(s.id)}
+                      className="text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50"
+                    >
+                      {retryingIds.has(s.id) ? 'Retrying…' : 'Retry'}
+                    </button>
+                  </div>
+                </Card>
+              )
+            )}
           </div>
         )
       ) : (

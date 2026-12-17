@@ -35,7 +35,7 @@ import { getJourneyProgressSummary } from '../lib/journeyProgress';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import { REPORT_HISTORY_KEY, readSavedReports, type SavedReport } from '../lib/reportHistory';
 import { downloadCSV, downloadPDF } from '../lib/report';
-import { COLLEGES, FREE_BENEFITS, formatFees } from '../data';
+import { FREE_BENEFITS, formatFees } from '../data';
 import { evaluateProfileFit, resolveProfileFitAnswers } from '../lib/valueFirst';
 
 const DASHBOARD_BENEFITS = [
@@ -60,7 +60,26 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [progress, setProgress] = useState<{ currentStep: string; completedSteps: string } | null>(null);
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
-  const [savedColleges, setSavedColleges] = useState<College[]>([]);
+  const [savedRecords, setSavedRecords] = useState<{ id: string; college: College | null }[]>([]);
+  const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
+  const retrySaved = async (id: string) => {
+    if (retryingIds.has(id)) return;
+    setRetryingIds((prev) => new Set(prev).add(id));
+    try {
+      const res = await api.colleges.retry(id);
+      if (res.college) {
+        setSavedRecords((prev) => prev.map((row) => (row.id === id ? { ...row, college: res.college } : row)));
+      }
+    } catch {
+      // Keep the record; show it as still unavailable.
+    } finally {
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
   const [savedCount, setSavedCount] = useState(0);
   const [appCount, setAppCount] = useState(0);
   const [schCount, setSchCount] = useState(0);
@@ -133,7 +152,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
             needsScholarship: Boolean(profile.needsScholarship),
           });
           setRecs(recommendations);
-          setSavedColleges(COLLEGES.filter((c) => savedIds.includes(c.id)));
+          setSavedRecords(candidates.filter((c) => savedIds.includes(c.id)).map((c) => ({ id: c.id, college: c })));
           setSavedCount(savedIds.length);
           setAppCount(0);
           setSchCount(0);
@@ -142,7 +161,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
         setProgress({ currentStep: 'destination', completedSteps: '' });
         setPrefs(null);
         setRecs([]);
-        setSavedColleges([]);
+        setSavedRecords([]);
         setSavedCount(0);
         setAppCount(0);
         setSchCount(0);
@@ -159,8 +178,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
       setProgress(journey.progress);
       setPrefs(journey.preferences);
       setRecs(recRes.recommendations);
-      const savedIds = new Set(savedRes.saved.map((item) => item.collegeId));
-      setSavedColleges(COLLEGES.filter((c) => savedIds.has(c.id)));
+      setSavedRecords(savedRes.saved.map((item) => ({ id: item.id, college: item.college })));
+
       setSavedCount(savedRes.saved.length);
       setAppCount(appsRes.applications.filter((a) => !['Accepted', 'Rejected'].includes(a.status)).length);
       setSchCount(schRes.tracked.length);
@@ -505,7 +524,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
             </button>
           )}
         </div>
-        {savedColleges.length === 0 && recs.length === 0 ? (
+        {savedRecords.length === 0 && recs.length === 0 ? (
           <EmptyState
             icon={<Compass className="size-8" />}
             title="No shortlisted universities yet"
@@ -514,8 +533,9 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
           />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
-            {savedColleges.map((c) => (
-              <div key={c.id} className="rounded-xl border border-rose-100 bg-rose-50/20 p-4">
+            {savedRecords.map(({ id: recordId, college: c }) =>
+              c ? (
+                <div key={c.id} className="rounded-xl border border-rose-100 bg-rose-50/20 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="font-medium text-neutral-800">{c.name}</h3>
@@ -529,8 +549,21 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
                   {prefs?.programmeLevel || c.levels[0]} · {prefs?.preferredCourse || c.courses[0]} · {formatFees(c)}
                 </p>
               </div>
-            ))}
-            {savedColleges.length === 0 && recs.slice(0, 4).map((r) => (
+              ) : (
+                <div key={`unavailable-${recordId}`} className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+                  <h3 className="font-medium text-neutral-800">University details unavailable</h3>
+                  <p className="mt-1 text-xs text-neutral-500">Please retry later.</p>
+                  <button
+                    onClick={() => void retrySaved(recordId)}
+                    disabled={retryingIds.has(recordId)}
+                    className="mt-2 text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50"
+                  >
+                    {retryingIds.has(recordId) ? 'Retrying…' : 'Retry'}
+                  </button>
+                </div>
+              )
+            )}
+            {savedRecords.length === 0 && recs.slice(0, 4).map((r) => (
               <RecCard key={r.college.id} rec={r} />
             ))}
           </div>

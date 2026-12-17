@@ -1,4 +1,4 @@
-import { COLLEGES, LOANS, SCHOLARSHIPS, SERVICES, formatFees } from '../data.ts';
+import { LOANS, SERVICES, formatFees } from '../data.ts';
 import {
   ABROAD_COST_FALLBACK,
   DESTINATION_COSTS,
@@ -12,6 +12,7 @@ import type {
   DestinationRoute,
   ProfileFitAnswers,
   Recommendation,
+  Scholarship,
   StudentProfile,
 } from '../types';
 
@@ -303,7 +304,9 @@ export function getCountryInsight(country: string): string {
   const sampleRange = sampleTuitionRange((college) =>
     country.split(',').some((item) => college.country.toLowerCase() === item.trim().toLowerCase())
   );
-  return sampleRange ? `${note} The small sample catalogue lists ${sampleRange}; it is illustrative and not a representative or current country cost range.` : note;
+  return sampleRange
+    ? `${note} The small sample catalogue lists ${sampleRange}; it is illustrative and not a representative or current country cost range.`
+    : `${note} No live admissions or visa-policy check; costs are not a representative or current country cost range.`;
 }
 
 export function getDestinationContextPrompt(
@@ -620,12 +623,12 @@ export function buildProfileFitReportCard(profile: StudentProfile): Conversation
   }
 
   const indiaFunding = 'Investigate merit scholarships (India Central Sector, state merit-cum-means, GATE/CUET fee waivers) + education loans';
-  const abroadFunding = 'Investigate merit scholarships (Chevening, DAAD, Australia Awards, university bursaries) + education loans';
+  const abroadFunding = 'Investigate merit scholarships (destination government and university awards, bursaries) + education loans';
   const funding = profile.needsScholarship || (Number(profile.budget) > 0 && Number(profile.budget) <= 2000000)
     ? profile.destination === 'India'
       ? indiaFunding
       : profile.destination === 'Both'
-        ? 'Investigate India Central Sector and state merit awards alongside destination scholarships (Chevening, DAAD, Australia Awards) + education loans'
+        ? 'Investigate India Central Sector and state merit awards alongside destination scholarships (government and university awards) + education loans'
         : abroadFunding
     : 'Explore university merit bursaries, early-bird waivers & education loan comparisons';
 
@@ -880,7 +883,7 @@ export function buildCollegeComparisonCard(colleges: College[]): ConversationRic
       ...picked.map((c) => c.programmeDuration || (c.country === 'UK' || c.country === 'Ireland' ? '1–2 yrs (PG) / 3–4 yrs (UG)' : '1.5–2 yrs (PG) / 3–4 yrs (UG)')),
     ],
     ['Eligibility', ...picked.map((c) => c.admission)],
-    ['Scholarships', ...picked.map((c) => c.scholarshipInfo || 'Check official portal')],
+    ['Scholarships', ...picked.map(() => 'See Scholarships & Loans')],
     ['Application deadline', ...picked.map((c) => c.applicationDeadline || 'Check university calendar')],
     ['Location', ...picked.map((c) => `${c.city}, ${c.country}`)],
     ['Accommodation estimates', ...picked.map((c) => c.accommodationEstimate || c.hostel)],
@@ -897,9 +900,10 @@ export function buildCollegeComparisonCard(colleges: College[]): ConversationRic
 export function buildFundingOverviewCard(
   topic: 'scholarships' | 'loans' | 'accommodation' | 'all',
   profile: StudentProfile,
+  scholarships: Scholarship[] = [],
 ): ConversationRichCard {
   const isAbroad = profile.destination === 'Abroad';
-  const relevantScholarships = SCHOLARSHIPS.filter((s) =>
+  const relevantScholarships = scholarships.filter((s) =>
     isAbroad ? s.forAbroad : !s.forAbroad || profile.destination === 'Both'
   );
   const items: { label: string; value: string; note?: string }[] = [];
@@ -908,8 +912,15 @@ export function buildFundingOverviewCard(
     for (const s of relevantScholarships.slice(0, 4)) {
       items.push({
         label: `Scholarship · ${s.name}`,
-        value: `${s.amount} · Deadline: ${s.deadline}`,
-        note: `${s.eligibility} · Apply: ${s.link}`,
+        value: `${s.amount || 'Amount not listed'} · Deadline: ${s.deadline}`,
+        note: `${s.eligibility || 'See official page'}${s.link ? ` · Apply: ${s.link}` : ''}`,
+      });
+    }
+    if (relevantScholarships.length === 0) {
+      items.push({
+        label: 'Scholarships',
+        value: 'No scholarship records are available for your selected destination right now.',
+        note: 'Try again later or open the Scholarships section.',
       });
     }
   }
@@ -1140,20 +1151,9 @@ function durationForLevel(level: StudentProfile['level']): string {
   }
 }
 
-function sampleTuitionRange(matches: (college: (typeof COLLEGES)[number]) => boolean): string {
-  const byCurrency = new Map<string, number[]>();
-  for (const college of COLLEGES.filter(matches)) {
-    const fees = byCurrency.get(college.currency) ?? [];
-    fees.push(college.annualFees);
-    byCurrency.set(college.currency, fees);
-  }
-  return [...byCurrency.entries()]
-    .map(([currency, fees]) => {
-      const min = Math.min(...fees).toLocaleString('en-IN');
-      const max = Math.max(...fees).toLocaleString('en-IN');
-      return `${currency} ${min}–${max} across ${fees.length} sample listing${fees.length === 1 ? '' : 's'}`;
-    })
-    .join('; ');
+function sampleTuitionRange(_matches: (college: any) => boolean): string {
+  // Hardcoded sample catalogue removed; live data comes from MeetUniversity.
+  return '';
 }
 
 export function getRelevantFreeResources(profile: StudentProfile) {

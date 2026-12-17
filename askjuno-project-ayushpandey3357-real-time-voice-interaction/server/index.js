@@ -14,16 +14,28 @@ import multer from 'multer';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
-import { hashPassword, verifyPassword, signToken, requireAuth, isValidEmail } from './auth.js';
-import { recommend, getCollegeById, COLLEGES } from './catalog.js';
-import { fetchPortalColleges, portalEnabled, resolveCollegeById } from './portal.js';
+import { hashPassword, verifyPassword, signToken, requireAuth, verifyToken, isValidEmail } from './auth.js';
+import { recommend } from './catalog.js';
+import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversities, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup } from './portal.js';
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
 import { fetchLiveScholarships, SCHOLARSHIPS_CACHE_TTL_MS, FIND_SCHOLARSHIP_TTL_MS, findScholarshipEnabled } from './scholarships.js';
+import {
+  ScholarshipEngineError,
+  scholarshipEngineEnabled,
+  getScholarshipCountries,
+  getScholarshipCountry,
+  submitScholarshipReport,
+  verifyEngineAdmin,
+  isAskJunoScholarshipAdmin,
+  getScholarshipAdminSummary,
+  getScholarshipReports,
+  deleteScholarshipReport,
+} from './services/scholarshipEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Uploads need a writable directory. Set UPLOAD_DIR when the API runs on a host
@@ -72,6 +84,117 @@ app.use(express.json({ limit: '5mb' }));
 
 // Wrap async handlers so rejections reach the error middleware reliably.
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------------------------------------------------------------------------
+// Guest search limit (3 free searches for unauthenticated users)
+// ---------------------------------------------------------------------------
+const GUEST_SEARCH_LIMIT = 3;
+const GUEST_COOKIE_NAME = 'askjuno_guest';
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const out = {};
+  for (const part of header.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf('=');
+    if (idx < 0) continue;
+    const key = trimmed.slice(0, idx).trim();
+    const value = trimmed.slice(idx + 1).trim();
+    try { out[key] = decodeURIComponent(value); } catch { out[key] = value; }
+  }
+  return out;
+}
+function isValidGuestId(id) {
+  return typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+}
+function guestCookieSecret() {
+  return process.env.JWT_SECRET || 'askjuno-guest-cookie-secret';
+}
+function signGuestId(id) {
+  return createHmac('sha256', guestCookieSecret()).update(id).digest('hex');
+}
+function makeGuestCookieValue(id) {
+  return `${id}.${signGuestId(id)}`;
+}
+function verifyGuestCookieValue(value) {
+  if (typeof value !== 'string') return null;
+  const idx = value.lastIndexOf('.');
+  if (idx < 0) return null;
+  const id = value.slice(0, idx);
+  const sig = value.slice(idx + 1);
+  if (!isValidGuestId(id)) return null;
+  const expected = signGuestId(id);
+  if (sig.length !== expected.length) return null;
+  try {
+    if (!timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'))) return null;
+  } catch {
+    return null;
+  }
+  return id;
+}
+function getOrCreateGuestId(req, res) {
+  const cookies = parseCookies(req);
+  const verified = verifyGuestCookieValue(cookies[GUEST_COOKIE_NAME]);
+  if (verified) return verified;
+  const id = randomBytes(32).toString('hex');
+  res.cookie(GUEST_COOKIE_NAME, makeGuestCookieValue(id), {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 365 * 24 * 60 * 60 * 1000,
+    secure: process.env.NODE_ENV === 'production',
+  });
+  return id;
+}
+async function ensureGuestRow(id) {
+  let row = await prisma.guestSearchUsage.findUnique({ where: { id } });
+  if (!row) {
+    row = await prisma.guestSearchUsage.create({ data: { id, searchCount: 0 } });
+  }
+  return row;
+}
+function authenticatedUser(req) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return null;
+  try { return verifyToken(token); } catch { return null; }
+}
+function guestSearchGuard(shouldCount) {
+  return async (req, res, next) => {
+    const payload = authenticatedUser(req);
+    if (payload) { req.user = { id: payload.sub, email: payload.email, name: payload.name }; return next(); }
+    const guestId = getOrCreateGuestId(req, res);
+    const row = await ensureGuestRow(guestId);
+    const used = row.searchCount || 0;
+    if (used >= GUEST_SEARCH_LIMIT) {
+      return res.status(429).json({
+        success: false,
+        error: 'You have used all 3 free searches. Please log in or create an account to continue.',
+        requiresAuth: true,
+        searchesUsed: used,
+        searchLimit: GUEST_SEARCH_LIMIT,
+      });
+    }
+    if (shouldCount(req)) {
+      const originalJson = res.json.bind(res);
+      res.json = async (body) => {
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          const updated = await prisma.guestSearchUsage.update({
+            where: { id: guestId },
+            data: { searchCount: { increment: 1 } },
+          });
+          const nextCount = updated.searchCount;
+          if (body && typeof body === 'object' && !Array.isArray(body)) {
+            body.searchesUsed = nextCount;
+            body.searchLimit = GUEST_SEARCH_LIMIT;
+          }
+        }
+        return originalJson(body);
+      };
+    }
+    next();
+  };
+}
 
 // Prisma interactive transactions default to a 5 second limit. The hosted
 // database (Neon) can take 1-2 seconds per query, so a sign-up that writes the
@@ -149,17 +272,14 @@ async function syncAccountSnapshot(tx, userId, state) {
       : { user_id: userId },
   });
   for (const collegeId of savedIds) {
-    // Portal colleges are resolved through the portal API, not the offline
-    // catalogue. Keep their ids even when the name cannot be read right now.
-    const college = getCollegeById(collegeId);
     await tx.savedCollege.upsert({
       where: { user_id_collegeId: { user_id: userId, collegeId } },
       update: {},
       create: {
         user_id: userId,
         collegeId,
-        collegeName: college ? college.name : collegeId,
-        location: college ? `${college.city}, ${college.country}` : '',
+        collegeName: collegeId,
+        location: '',
       },
     });
   }
@@ -597,7 +717,7 @@ app.put('/api/preferences', requireAuth, wrap(async (req, res) => {
   // preferences and must not erase country/city fields saved on the profile page.
   const has = (key) => Object.prototype.hasOwnProperty.call(b, key);
   const data = {};
-  for (const field of ['destination', 'preferredCountry', 'preferredState', 'preferredCity', 'programmeLevel', 'preferredCourse', 'accommodationType']) {
+  for (const field of ['destination', 'preferredCountry', 'preferredState', 'preferredCity', 'nationality', 'programmeLevel', 'preferredCourse', 'accommodationType']) {
     if (has(field)) data[field] = b[field] != null ? String(b[field]) : null;
   }
   for (const field of ['annualTuitionBudget', 'totalBudget', 'accommodationBudget']) {
@@ -674,9 +794,6 @@ function buildProfileFromPreferences(prefs, profile) {
   };
 }
 
-app.get('/api/colleges/catalog', wrap(async (_req, res) => {
-  res.json({ success: true, colleges: COLLEGES });
-}));
 
 // MuCommissionSearchPortal proxy. Public like the catalogue: guests explore
 // before signup. Portal credentials never leave the server.
@@ -699,11 +816,83 @@ app.get('/api/portal/colleges', wrap(async (req, res) => {
     const items = await fetchPortalColleges(profile);
     res.json({ success: true, enabled: true, items });
   } catch (error) {
-    // The app must keep working when the portal is down: report no data and
-    // let the client fall back to its offline catalogue.
+    // The app must keep working when the portal is down: report no data.
+    // No hardcoded catalogue fallback is used.
     console.warn('[portal] unavailable:', error.message);
     res.json({ success: true, enabled: true, available: false, items: [] });
   }
+}));
+
+app.get('/api/guest/search-status', wrap(async (req, res) => {
+  const payload = authenticatedUser(req);
+  if (payload) {
+    return res.json({ success: true, authenticated: true, unlimited: true, searchesUsed: 0, searchLimit: GUEST_SEARCH_LIMIT });
+  }
+  const guestId = getOrCreateGuestId(req, res);
+  const row = await ensureGuestRow(guestId);
+  const used = row.searchCount || 0;
+  res.json({ success: true, authenticated: false, searchesUsed: used, searchLimit: GUEST_SEARCH_LIMIT, requiresAuth: used >= GUEST_SEARCH_LIMIT });
+}));
+
+// MeetUniversity proxy endpoints (credentials stay server-side).
+app.get('/api/portal/search', guestSearchGuard((req) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  return Boolean(q);
+}), wrap(async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200) : '';
+  if (!q) return res.json({ success: true, items: [] });
+  const types = typeof req.query.types === 'string' ? req.query.types.trim().slice(0, 100) : undefined;
+  const limit = Number(req.query.limit) || undefined;
+  if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
+  const data = await searchPortal(q, { types, limit }).catch(() => null);
+  res.json({ success: true, enabled: true, ...(data || { items: [] }) });
+}));
+
+app.get('/api/portal/suggest', guestSearchGuard((req) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  return Boolean(q);
+}), wrap(async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200) : '';
+  if (!q) return res.json({ success: true, items: [] });
+  const type = typeof req.query.type === 'string' ? req.query.type.trim().slice(0, 50) : undefined;
+  const limit = Number(req.query.limit) || undefined;
+  if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
+  const items = await suggestPortal(q, { type, limit }).catch(() => []);
+  res.json({ success: true, enabled: true, items });
+}));
+
+app.get('/api/portal/universities', guestSearchGuard((req) => Boolean(typeof req.query.q === 'string' && req.query.q.trim())), wrap(async (req, res) => {
+  if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
+  const params = {};
+  for (const key of ['q', 'country', 'partner', 'sort']) {
+    if (typeof req.query[key] === 'string') params[key] = req.query[key].trim().slice(0, 200);
+  }
+  if (req.query.limit) params.limit = Number(req.query.limit);
+  if (req.query.offset) params.offset = Number(req.query.offset);
+  const data = await fetchPortalUniversities(params).catch(() => []);
+  const items = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+  res.json({ success: true, enabled: true, items, total: data?.total });
+}));
+
+app.get('/api/portal/universities/:id', wrap(async (req, res) => {
+  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.' });
+  const data = await fetchPortalUniversityById(req.params.id).catch(() => null);
+  if (!data) return res.status(404).json({ success: false, error: 'University not found.' });
+  res.json({ success: true, university: data });
+}));
+
+app.get('/api/portal/courses/:id', wrap(async (req, res) => {
+  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.' });
+  const data = await fetchPortalCourseById(req.params.id).catch(() => null);
+  if (!data) return res.status(404).json({ success: false, error: 'Course not found.' });
+  res.json({ success: true, course: data });
+}));
+
+app.get('/api/portal/lookups/:type', wrap(async (req, res) => {
+  if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
+  const data = await fetchLookup(req.params.type).catch(() => null);
+  if (!data) return res.json({ success: true, enabled: true, items: [] });
+  res.json({ success: true, enabled: true, ...data });
 }));
 
 // Optional AI wording for the budget read. Every figure comes from the client's
@@ -730,7 +919,8 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
     console.warn('[portal] recommendations fallback:', error.message);
     return [];
   });
-  const recs = recommend(portalColleges.length ? portalColleges : COLLEGES, prof);
+  const recs = portalColleges.length ? recommend(portalColleges, prof) : [];
+  const recommendationsStatus = portalColleges.length ? "ok" : "no-live-colleges";
 
   // Persist the newly generated recommendations (replace previous set for this user).
   if (recs.length > 0) {
@@ -754,6 +944,8 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
       saved: savedIds.has(r.college.id),
     })),
     count: recs.length,
+    status: recommendationsStatus,
+    message: recommendationsStatus === "ok" ? "" : "No live college records are available right now. Please try again later.",
   });
 }));
 
@@ -766,7 +958,7 @@ app.get('/api/colleges/saved', requireAuth, wrap(async (req, res) => {
     success: true,
     saved: saved.map((s, i) => ({
       ...s,
-      college: colleges[i] || { id: s.collegeId, name: s.collegeName, city: '', country: '', courses: [], annualFees: 0, currency: 'INR' },
+      college: colleges[i] || null,
     })),
   });
 }));
@@ -786,6 +978,20 @@ app.post('/api/colleges/save', requireAuth, wrap(async (req, res) => {
 app.delete('/api/colleges/save/:id', requireAuth, wrap(async (req, res) => {
   await prisma.savedCollege.deleteMany({ where: { id: req.params.id, user_id: req.user.id } });
   res.json({ success: true });
+}));
+
+app.post('/api/colleges/saved/:id/retry', requireAuth, wrap(async (req, res) => {
+  const saved = await prisma.savedCollege.findFirst({ where: { id: req.params.id, user_id: req.user.id } });
+  if (!saved) return res.status(404).json({ success: false, error: 'Saved college not found.' });
+  const college = await resolveCollegeById(saved.collegeId);
+  if (!college) {
+    return res.status(503).json({ success: false, error: 'University details currently unavailable.', saved });
+  }
+  await prisma.savedCollege.update({
+    where: { id: saved.id },
+    data: { collegeName: college.name, location: `${college.city}, ${college.country}` },
+  });
+  res.json({ success: true, college, saved: { ...saved, collegeName: college.name, location: `${college.city}, ${college.country}` } });
 }));
 
 app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
@@ -855,7 +1061,7 @@ async function syncLiveScholarships() {
   }
 }
 
-app.get('/api/scholarships', wrap(async (req, res) => {
+app.get('/api/scholarships', guestSearchGuard((req) => Boolean(typeof req.query.q === 'string' && req.query.q.trim())), wrap(async (req, res) => {
   const { destination, q } = req.query;
   await syncLiveScholarships();
   const where = {};
@@ -900,6 +1106,178 @@ app.put('/api/scholarships/:id/status', requireAuth, wrap(async (req, res) => {
     data: { applicationStatus },
   });
   if (tracked.count === 0) return res.status(404).json({ success: false, error: 'Not found.' });
+  res.json({ success: true });
+}));
+
+// ---------------------------------------------------------------------------
+// SCHOLARSHIP ENGINE (country discovery, matching data, reports, admin)
+// ---------------------------------------------------------------------------
+function engineScholarshipRow(detail, item) {
+  const requirementParts = item.eligibilityRequirements.length > 0
+    ? item.eligibilityRequirements
+    : [
+      item.studyLevels.length ? `Study levels: ${item.studyLevels.join(', ')}` : '',
+      item.studyFields.length ? `Study fields: ${item.studyFields.join(', ')}` : '',
+      item.eligibleNationalities.length ? `Eligible nationalities: ${item.eligibleNationalities.join(', ')}` : '',
+    ].filter(Boolean);
+  const eligibility = requirementParts.join('; ')
+    || (item.eligibilityBasis ? `Eligibility basis: ${item.eligibilityBasis}` : 'See official page for eligibility');
+
+  let amount = '';
+  if (item.awardValue) amount = item.currency ? `${item.currency} ${item.awardValue}` : item.awardValue;
+  else if (item.fundingCoverage) amount = item.fundingCoverage;
+  else if (item.currency) amount = `${item.currency} award`;
+  if (item.fundingDuration) amount = amount ? `${amount} · ${item.fundingDuration}` : item.fundingDuration;
+  if (!amount) amount = 'Amount on the official page';
+
+  const deadline = item.applicationDeadline || 'See official page';
+  const applicationUrl = item.officialApplicationUrl || item.supportingSources?.[0]?.url || '';
+  const source = item.provider || detail.name || 'Scholarship Engine';
+  const names = [detail.slug, detail.name, detail.code, item.countrySlug, item.countryName]
+    .map((value) => String(value || '').trim().toLowerCase());
+  const isIndia = names.some((value) => value === 'india' || value === 'in');
+  const verified = String(item.indiaEligibility || '').trim().toLowerCase() === 'verified';
+
+  return {
+    name: item.scholarshipName,
+    eligibility,
+    amount,
+    deadline,
+    applicationUrl,
+    source,
+    forAbroad: !isIndia,
+    verified,
+    externalRecordId: item.recordId,
+    countrySlug: detail.slug,
+  };
+}
+
+// Ask Juno capability check for the UI. It does not reveal admin endpoints.
+app.get('/api/scholarships/status', requireAuth, wrap(async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  const engineConfigured = scholarshipEngineEnabled();
+  let admin = false;
+  if (isAskJunoScholarshipAdmin(user) && engineConfigured) {
+    try {
+      admin = await verifyEngineAdmin();
+    } catch {
+      admin = false;
+    }
+  }
+  res.json({ success: true, engineConfigured, admin });
+}));
+
+app.get('/api/scholarships/countries', requireAuth, wrap(async (_req, res) => {
+  const countries = await getScholarshipCountries();
+  res.json({ success: true, countries });
+}));
+
+app.get('/api/scholarships/countries/:slug', requireAuth, wrap(async (req, res) => {
+  const country = await getScholarshipCountry(req.params.slug);
+  res.json({ success: true, country });
+}));
+
+// Save/track an engine record. The server fetches the record again from the
+// engine, upserts one local Scholarship row by externalRecordId, then upserts
+// the user's StudentScholarship row. Repeated clicks never create duplicates.
+app.post('/api/scholarships/engine/track', requireAuth, wrap(async (req, res) => {
+  const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
+  const countrySlug = typeof req.body?.countrySlug === 'string' ? req.body.countrySlug.trim().toLowerCase() : '';
+  if (!recordId || !countrySlug) {
+    return res.status(400).json({ success: false, error: 'A scholarship record and country are required.' });
+  }
+
+  const detail = await getScholarshipCountry(countrySlug);
+  const item = detail.scholarships.find((scholarship) => scholarship.recordId === recordId);
+  if (!item) {
+    return res.status(404).json({ success: false, error: 'Scholarship not found in this country.' });
+  }
+
+  const row = engineScholarshipRow(detail, item);
+  let scholarship = await prisma.scholarship.findUnique({ where: { externalRecordId: recordId } });
+  if (!scholarship) {
+    const byName = await prisma.scholarship.findUnique({ where: { name: row.name } });
+    if (byName && !byName.externalRecordId) {
+      // Link an existing catalogue row with the same name once.
+      scholarship = await prisma.scholarship.update({
+        where: { id: byName.id },
+        data: { ...row, externalRecordId: recordId },
+      });
+    } else {
+      if (byName && byName.externalRecordId !== recordId) {
+        row.name = `${row.name} (${detail.code || detail.slug})`;
+      }
+      scholarship = await prisma.scholarship.upsert({
+        where: { externalRecordId: recordId },
+        update: row,
+        create: row,
+      });
+    }
+  } else {
+    scholarship = await prisma.scholarship.update({ where: { id: scholarship.id }, data: row });
+  }
+
+  const tracked = await prisma.studentScholarship.upsert({
+    where: { user_id_scholarship_id: { user_id: req.user.id, scholarship_id: scholarship.id } },
+    update: {},
+    create: { user_id: req.user.id, scholarship_id: scholarship.id, applicationStatus: 'Interested' },
+  });
+  res.json({ success: true, tracked: { ...tracked, scholarship }, scholarship });
+}));
+
+app.post('/api/scholarships/reports', requireAuth, wrap(async (req, res) => {
+  const b = req.body || {};
+  const recordId = typeof (b.recordId ?? b.record_id) === 'string' ? String(b.recordId ?? b.record_id).trim() : '';
+  const countrySlug = typeof (b.countrySlug ?? b.country_slug) === 'string'
+    ? String(b.countrySlug ?? b.country_slug).trim().toLowerCase()
+    : '';
+  const reason = typeof b.reason === 'string' ? b.reason.trim() : '';
+  if (!recordId || recordId.length > 200) {
+    return res.status(400).json({ success: false, error: 'A valid scholarship record is required.' });
+  }
+  if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(countrySlug)) {
+    return res.status(400).json({ success: false, error: 'A valid country code is required.' });
+  }
+  if (reason.length < 3 || reason.length > 1000) {
+    return res.status(400).json({ success: false, error: 'Describe the incorrect information in 3 to 1000 characters.' });
+  }
+  const report = await submitScholarshipReport({ recordId, countrySlug, reason });
+  res.status(201).json({
+    success: true,
+    message: 'Thank you. Your report was sent for review.',
+    report,
+  });
+}));
+
+// Admin access needs BOTH an Ask Juno admin user and an engine admin account.
+const requireScholarshipAdmin = wrap(async (req, res, next) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+  if (!isAskJunoScholarshipAdmin(user)) {
+    return res.status(403).json({ success: false, error: 'Scholarship admin access is required.' });
+  }
+  if (!scholarshipEngineEnabled()) {
+    return res.status(503).json({ success: false, error: 'Scholarship Engine is not configured on the Ask Juno server.' });
+  }
+  const engineAdmin = await verifyEngineAdmin();
+  if (!engineAdmin) {
+    return res.status(403).json({ success: false, error: 'Scholarship admin access is required.' });
+  }
+  next();
+});
+
+app.get('/api/scholarships/admin/summary', requireAuth, requireScholarshipAdmin, wrap(async (_req, res) => {
+  const summary = await getScholarshipAdminSummary();
+  res.json({ success: true, summary });
+}));
+
+app.get('/api/scholarships/admin/reports', requireAuth, requireScholarshipAdmin, wrap(async (_req, res) => {
+  const reports = await getScholarshipReports();
+  res.json({ success: true, reports });
+}));
+
+app.delete('/api/scholarships/admin/reports/:id', requireAuth, requireScholarshipAdmin, wrap(async (req, res) => {
+  await deleteScholarshipReport(req.params.id);
   res.json({ success: true });
 }));
 
@@ -1046,16 +1424,16 @@ app.post('/api/reports/generate', requireAuth, wrap(async (req, res) => {
   ]);
   if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
 
-  // Resolve full college objects for recommendations.
-  const recs = recRows.map((r) => {
-    const college = getCollegeById(r.collegeId);
+  // Resolve full college objects for recommendations through MeetUniversity.
+  const recs = await Promise.all(recRows.map(async (r) => {
+    const college = await resolveCollegeById(r.collegeId);
     return {
       college: college || { id: r.collegeId, name: r.collegeName, city: '', state: '', country: '', courses: [], annualFees: 0, currency: 'INR', cutoff: {}, admission: '', hostel: '', placements: '', sourceUrl: '', source: '' },
       score: r.recommendationScore,
       risk: r.recommendationCategory,
       reasons: r.reasons,
     };
-  });
+  }));
   const scholarships = schRows.map((s) => s.scholarship);
 
   const reportProfile = {
@@ -1275,14 +1653,11 @@ app.post('/api/guest/signup', wrap(async (req, res) => {
     if (guest.savedCollegeIds) {
       const ids = guest.savedCollegeIds.split(',').filter(Boolean);
       for (const cid of ids) {
-        const college = getCollegeById(cid);
-        if (college) {
-          await tx.savedCollege.upsert({
-            where: { user_id_collegeId: { user_id: created.id, collegeId: cid } },
-            update: {},
-            create: { user_id: created.id, collegeId: cid, collegeName: college.name, location: `${college.city}, ${college.country}` },
-          });
-        }
+        await tx.savedCollege.upsert({
+          where: { user_id_collegeId: { user_id: created.id, collegeId: cid } },
+          update: {},
+          create: { user_id: created.id, collegeId: cid, collegeName: cid, location: '' },
+        });
       }
     }
 
@@ -1311,7 +1686,7 @@ app.post('/api/guest/signup', wrap(async (req, res) => {
       marks: guest.marks || 0,
       accommodation: guest.accommodationType || '',
     };
-    const recs = recommend(COLLEGES, prof);
+    const recs = []; // no hardcoded college catalogue fallback
     if (recs.length > 0) {
       for (const r of recs.slice(0, 12)) {
         await tx.collegeRecommendation.create({
@@ -1404,14 +1779,11 @@ app.post('/api/guest/merge', requireAuth, wrap(async (req, res) => {
     // Saved colleges — upsert (idempotent).
     if (guest.savedCollegeIds) {
       for (const cid of guest.savedCollegeIds.split(',').filter(Boolean)) {
-        const college = getCollegeById(cid);
-        if (college) {
-          await tx.savedCollege.upsert({
-            where: { user_id_collegeId: { user_id: userId, collegeId: cid } },
-            update: {},
-            create: { user_id: userId, collegeId: cid, collegeName: college.name, location: `${college.city}, ${college.country}` },
-          });
-        }
+        await tx.savedCollege.upsert({
+          where: { user_id_collegeId: { user_id: userId, collegeId: cid } },
+          update: {},
+          create: { user_id: userId, collegeId: cid, collegeName: cid, location: '' },
+        });
       }
     }
     // Scholarships — upsert (idempotent).
@@ -1458,6 +1830,9 @@ app.use((err, _req, res, _next) => {
   }
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ success: false, error: 'The request body is not valid JSON.' });
+  }
+  if (err instanceof ScholarshipEngineError) {
+    return res.status(err.status).json({ success: false, error: err.message, code: err.code });
   }
   const status = Number(err?.status) || 500;
   if (status >= 500) {

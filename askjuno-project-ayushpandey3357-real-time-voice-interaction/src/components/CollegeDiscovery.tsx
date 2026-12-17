@@ -150,7 +150,7 @@ export function CollegeDiscovery({
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Search className="size-10" />}
-          title="No colleges found"
+          title="No results found."
           description="Try adjusting your search, filters, or restart the journey with different preferences."
           action={<Button onClick={load}>Retry</Button>}
         />

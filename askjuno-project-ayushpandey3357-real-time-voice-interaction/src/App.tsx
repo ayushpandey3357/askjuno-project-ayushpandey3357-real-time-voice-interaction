@@ -6,8 +6,10 @@
 // Logged-in users get the sidebar + dashboard screens. All screens connect to
 // the backend API (database as source of truth).
 // ============================================================================
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './lib/auth';
+import { api, replayPendingSearch } from './lib/api';
+import { getPendingSearch } from './lib/pendingSearch';
 import { MobileNav, NAV_ITEMS, Sidebar, type JourneyStep, type NavKey } from './components/Sidebar';
 import { getJourneyProgressSummary } from './lib/journeyProgress';
 import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
@@ -70,7 +72,38 @@ function AppShell() {
     ? audienceRole
     : accountState?.role ?? user?.role ?? audienceRole;
   const [signupProfile, setSignupProfile] = useState<StudentProfile | null>(null);
+  const [guestSearchesUsed, setGuestSearchesUsed] = useState(0);
+  const [guestSearchLimitOpen, setGuestSearchLimitOpen] = useState(false);
+  const [pendingSearchLoading, setPendingSearchLoading] = useState(false);
+  const [pendingSearchResults, setPendingSearchResults] = useState<any>(null);
+  const [pendingSearchError, setPendingSearchError] = useState('');
   const guestSignupPending = !!user && (view === 'signup' || view === 'auth');
+
+  useEffect(() => {
+    if (user) {
+      setGuestSearchLimitOpen(false);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      api.guest.searchStatus()
+        .then((status) => { if (!cancelled) setGuestSearchesUsed(status.searchesUsed || 0); })
+        .catch(() => {});
+    };
+    load();
+    const onUpdate = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { searchesUsed?: number } | undefined;
+      if (typeof detail?.searchesUsed === 'number') setGuestSearchesUsed(detail.searchesUsed);
+    };
+    const onLimit = () => setGuestSearchLimitOpen(true);
+    window.addEventListener('askjuno:guest-search-updated', onUpdate);
+    window.addEventListener('askjuno:guest-search-limit', onLimit);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('askjuno:guest-search-updated', onUpdate);
+      window.removeEventListener('askjuno:guest-search-limit', onLimit);
+    };
+  }, [user]);
 
   const handleLogout = () => {
     logout();
@@ -153,6 +186,48 @@ function AppShell() {
           visibleKeys={visibleKeys}
           progress={sidebarProgress}
         />
+        {(pendingSearchLoading || pendingSearchResults || pendingSearchError) && (
+          <div className="fixed right-4 top-16 z-40 w-full max-w-md rounded-2xl border border-neutral-200 bg-white p-4 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-semibold text-neutral-900">Pending search results</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSearchLoading(false);
+                  setPendingSearchResults(null);
+                  setPendingSearchError('');
+                }}
+                className="text-xs text-neutral-500 hover:text-neutral-700"
+              >
+                Close
+              </button>
+            </div>
+            {pendingSearchLoading && <p className="mt-2 text-sm text-neutral-600">Loading…</p>}
+            {pendingSearchError && <p className="mt-2 text-sm text-rose-600">{pendingSearchError}</p>}
+            {pendingSearchResults && (
+              <div className="mt-2 space-y-1 text-sm text-neutral-700">
+                {Array.isArray(pendingSearchResults.items) && pendingSearchResults.items.length > 0 && (
+                  <ul className="list-disc pl-5">
+                    {pendingSearchResults.items.slice(0, 10).map((item: any, i: number) => (
+                      <li key={i}>{item?.name || item?.title || JSON.stringify(item)}</li>
+                    ))}
+                  </ul>
+                )}
+                {Array.isArray(pendingSearchResults.scholarships) && pendingSearchResults.scholarships.length > 0 && (
+                  <ul className="list-disc pl-5">
+                    {pendingSearchResults.scholarships.slice(0, 10).map((item: any, i: number) => (
+                      <li key={i}>{item?.name || JSON.stringify(item)}</li>
+                    ))}
+                  </ul>
+                )}
+                {((!Array.isArray(pendingSearchResults.items) || pendingSearchResults.items.length === 0) &&
+                  (!Array.isArray(pendingSearchResults.scholarships) || pendingSearchResults.scholarships.length === 0)) && (
+                  <p className="text-neutral-500">No results found.</p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <main className="min-w-0 pl-16 md:pl-20">
           <MobileNav active={activeView} onNavigate={navigate} visibleKeys={visibleKeys} onLogout={isLocalDemo ? handleLogout : undefined} />
           <div className="min-h-full p-4 sm:p-6 lg:p-8">
@@ -195,6 +270,17 @@ function AppShell() {
   };
 
   const onLoggedIn = () => {
+    const pending = getPendingSearch();
+    if (pending) {
+      setPendingSearchLoading(true);
+      setPendingSearchResults(null);
+      setPendingSearchError('');
+      void replayPendingSearch().then((data) => {
+        setPendingSearchLoading(false);
+        if (data) setPendingSearchResults(data);
+        else setPendingSearchError('Could not replay the pending search. Please try again.');
+      });
+    }
     // The auth user is set; re-render will show the dashboard.
     setView('dashboard');
   };
@@ -237,6 +323,48 @@ function AppShell() {
   return (
     <div className="min-h-full bg-paper">
       {logoButton}
+
+      {!user && (
+        <div className="fixed right-3 top-3 z-40 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 shadow-sm">
+          {guestSearchesUsed} of 3 free searches used
+        </div>
+      )}
+
+      {guestSearchLimitOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h2 className="text-lg font-semibold text-neutral-900">You have used all 3 free searches</h2>
+            <p className="mt-2 text-sm text-neutral-600">
+              Create an account or log in to continue searching universities, courses and scholarships.
+            </p>
+            {(() => {
+              const pending = getPendingSearch();
+              if (!pending) return null;
+              return (
+                <p className="mt-2 text-xs text-neutral-500">
+                  Pending search: {pending.path}
+                </p>
+              );
+            })()}
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() => { setGuestSearchLimitOpen(false); setView('auth'); }}
+                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => { setGuestSearchLimitOpen(false); setView('signup'); }}
+                className="flex-1 rounded-xl border border-neutral-300 px-4 py-2.5 text-sm font-semibold text-neutral-800 hover:bg-neutral-50"
+              >
+                Create Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {backendOffline && (
         <div role="status" className="mx-auto mt-4 flex max-w-5xl flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">

@@ -13,6 +13,7 @@ import type {
   AcademicDocument,
 } from '../types';
 import { API_BASE } from './apiBase';
+import { setPendingSearch, getPendingSearch, clearPendingSearch } from './pendingSearch';
 
 const BASE = API_BASE;
 
@@ -121,7 +122,21 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     if (res.status === 401 && token && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
       unauthorizedHandler?.();
     }
+    if (typeof window !== 'undefined' && data && typeof data === 'object' && 'requiresAuth' in data) {
+      const isSearch = /\/portal\/(search|suggest|universities)|\/scholarships(\?|$)/.test(path);
+      if (isSearch) {
+        setPendingSearch({ path, method, body });
+      }
+      window.dispatchEvent(new CustomEvent('askjuno:guest-search-limit', { detail: { ...(data as object), pendingPath: path } }));
+    }
     throw new ApiError(message, res.status, offline);
+  }
+  if (typeof window !== 'undefined') {
+    const isSearch = /\/portal\/(search|suggest|universities)|\/scholarships(\?|$)/.test(path);
+    if (isSearch && data && typeof data === 'object' && 'searchesUsed' in (data as Record<string, unknown>)) {
+      const detail = data as { searchesUsed?: number; searchLimit?: number };
+      window.dispatchEvent(new CustomEvent('askjuno:guest-search-updated', { detail }));
+    }
   }
   return data as T;
 }
@@ -147,6 +162,34 @@ export interface AuthResult {
   message?: string;
   error?: string;
   accountState?: AccountState;
+}
+
+let pendingReplayInFlight = false;
+export async function replayPendingSearch(): Promise<unknown | null> {
+  if (pendingReplayInFlight) return null;
+  const pending = getPendingSearch();
+  if (!pending) return null;
+  pendingReplayInFlight = true;
+  try {
+    const res = await fetch(`${BASE}${pending.path}`, {
+      method: pending.method,
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+      body: pending.body !== undefined ? JSON.stringify(pending.body) : undefined,
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok) {
+      clearPendingSearch();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('askjuno:pending-search-result', { detail: data }));
+      }
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    pendingReplayInFlight = false;
+  }
 }
 
 export const api = {
@@ -210,7 +253,6 @@ export const api = {
   },
 
   colleges: {
-    catalog: () => request<{ success: boolean; colleges: College[] }>('GET', '/colleges/catalog'),
     recommendations: () =>
       request<{
         success: boolean;
@@ -218,13 +260,21 @@ export const api = {
         count: number;
       }>('GET', '/colleges/recommendations'),
     saved: () =>
-      request<{ success: boolean; saved: (SavedCollegeRecord & { college: College })[] }>('GET', '/colleges/saved'),
+      request<{ success: boolean; saved: (SavedCollegeRecord & { college: College | null })[] }>('GET', '/colleges/saved'),
     save: (collegeId: string) =>
       request<{ success: boolean; saved: SavedCollegeRecord }>('POST', '/colleges/save', { collegeId }),
     remove: (id: string) =>
       request<{ success: boolean }>('DELETE', `/colleges/save/${id}`),
+    retry: (id: string) =>
+      request<{ success: boolean; college: College | null }>('POST', `/colleges/saved/${id}/retry`),
     compare: (ids: string[]) =>
       request<{ success: boolean; colleges: College[] }>('GET', `/colleges/compare?ids=${ids.join(',')}`),
+  },
+  portal: {
+    universities: (q = '') =>
+      request<{ success: boolean; items: any[] }>('GET', `/portal/universities${q ? `?q=${encodeURIComponent(q)}&limit=100` : '?limit=100'}`),
+    search: (q: string) =>
+      request<{ success: boolean; items: any[] }>('GET', `/portal/search?q=${encodeURIComponent(q)}`),
   },
 
   scholarships: {
@@ -241,6 +291,26 @@ export const api = {
       request<{ success: boolean; tracked: ScholarshipTrack }>('POST', '/scholarships/track', { scholarshipId }),
     updateStatus: (id: string, applicationStatus: string) =>
       request<{ success: boolean }>('PUT', `/scholarships/${id}/status`, { applicationStatus }),
+    status: () =>
+      request<{ success: boolean; engineConfigured: boolean; admin: boolean }>('GET', '/scholarships/status'),
+    countries: () =>
+      request<{ success: boolean; countries: ScholarshipCountry[] }>('GET', '/scholarships/countries'),
+    country: (slug: string) =>
+      request<{ success: boolean; country: ScholarshipCountryDetail }>('GET', `/scholarships/countries/${encodeURIComponent(slug)}`),
+    trackEngine: (body: { recordId: string; countrySlug: string }) =>
+      request<{ success: boolean; tracked: ScholarshipTrack & { scholarship: ScholarshipRecord }; scholarship: ScholarshipRecord }>(
+        'POST',
+        '/scholarships/engine/track',
+        body,
+      ),
+    report: (body: { recordId: string; countrySlug: string; reason: string }) =>
+      request<{ success: boolean; message: string; report: ScholarshipReport }>('POST', '/scholarships/reports', body),
+    adminSummary: () =>
+      request<{ success: boolean; summary: ScholarshipAdminSummary }>('GET', '/scholarships/admin/summary'),
+    adminReports: () =>
+      request<{ success: boolean; reports: ScholarshipReport[] }>('GET', '/scholarships/admin/reports'),
+    adminDeleteReport: (id: string) =>
+      request<{ success: boolean }>('DELETE', `/scholarships/admin/reports/${encodeURIComponent(id)}`),
   },
 
   applications: {
@@ -299,6 +369,8 @@ export const api = {
       request<{ success: boolean; message?: string }>('POST', '/guest/merge', { sessionId }),
     deleteSession: (id: string) =>
       request<{ success: boolean }>('DELETE', `/guest/session?id=${encodeURIComponent(id)}`),
+    searchStatus: () =>
+      request<{ success: boolean; searchesUsed: number; searchLimit: number; requiresAuth?: boolean; authenticated?: boolean; unlimited?: boolean }>('GET', '/guest/search-status'),
   },
 
   reports: {
@@ -343,6 +415,7 @@ export interface PreferencesData {
   preferredCountry: string | null;
   preferredState: string | null;
   preferredCity: string | null;
+  nationality?: string | null;
   programmeLevel: string | null;
   preferredCourse: string | null;
   annualTuitionBudget: number | null;
@@ -378,6 +451,8 @@ export interface ScholarshipRecord {
   source: string | null;
   forAbroad: boolean;
   verified: boolean;
+  externalRecordId?: string | null;
+  countrySlug?: string | null;
 }
 
 export interface ScholarshipTrack {
@@ -387,6 +462,86 @@ export interface ScholarshipTrack {
   applicationStatus: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScholarshipSupportingSource {
+  label: string;
+  url: string;
+}
+
+export interface ScholarshipCountry {
+  slug: string;
+  name: string;
+  code: string | null;
+  totalScholarships: number | null;
+  verifiedEligibilityCount: number | null;
+  openScholarshipsCount: number | null;
+  officialSourceCount: number | null;
+  summary: string | null;
+  summaryData?: Record<string, unknown> | null;
+}
+
+export interface EngineScholarship {
+  recordId: string | null;
+  countrySlug: string;
+  countryName: string;
+  scholarshipName: string;
+  provider: string | null;
+  awardValue: string | null;
+  awardAmount: number | null;
+  currency: string | null;
+  fundingDuration: string | null;
+  fundingCoverage: string | null;
+  applicationDeadline: string | null;
+  applicationDeadlineIso: string | null;
+  applicationStatus: string | null;
+  studyLevels: string[];
+  studyFields: string[];
+  eligibleNationalities: string[];
+  indiaEligibility: string | null;
+  eligibilityRequirements: string[];
+  eligibilityBasis: string | null;
+  officialApplicationUrl: string | null;
+  supportingSources: ScholarshipSupportingSource[];
+  officialSourceCount: number | null;
+  evidenceText?: string | null;
+  notes?: string | null;
+  sourceType?: string | null;
+}
+
+export interface ScholarshipCountryDetail extends ScholarshipCountry {
+  sourceCountry?: string | null;
+  eligibilityRule?: string | null;
+  generatedAt?: string | null;
+  scholarships: EngineScholarship[];
+}
+
+export interface ScholarshipReport {
+  id: string | null;
+  recordId: string | null;
+  countrySlug: string | null;
+  reason: string;
+  status: string | null;
+  createdAt: string | null;
+  countryName: string | null;
+  scholarshipName: string | null;
+  provider: string | null;
+  scholarship: {
+    recordId: string | null;
+    name: string | null;
+    provider: string | null;
+    applicationDeadline: string | null;
+    applicationStatus: string | null;
+  } | null;
+  country: { slug: string | null; name: string | null; code: string | null } | null;
+}
+
+export interface ScholarshipAdminSummary {
+  totalCountries: number | null;
+  countriesWithScholarships: number | null;
+  totalScholarships: number | null;
+  totalReports: number | null;
+  perCountry?: { slug: string | null; name: string | null; total: number | null }[] | null;
 }
 
 // Guest session data shape (backend mirror).

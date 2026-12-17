@@ -11,9 +11,11 @@ import {
   Trash2,
   ArrowUpRight,
 } from 'lucide-react';
-import { COLLEGES, SERVICES, annualCostINR, formatFees } from '../data';
+import { SERVICES, annualCostINR, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Card, EmptyState } from './ui';
+import { api } from '../lib/api';
+import { useEffect, useState } from 'react';
 
 export function StudentDashboard({
   profile,
@@ -26,7 +28,52 @@ export function StudentDashboard({
   setSaved: (s: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   onOpenDetails: (c: College) => void;
 }) {
-  const savedColleges = COLLEGES.filter((c) => saved.has(c.id));
+  const [savedRecords, setSavedRecords] = useState<{ id: string; college: College | null }[]>([]);
+  const [loadingSaved, setLoadingSaved] = useState(false);
+  const [savedError, setSavedError] = useState('');
+  const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingSaved(true);
+    setSavedError('');
+    api.colleges
+      .saved()
+      .then((res) => {
+        if (cancelled) return;
+        setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
+        setLoadingSaved(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSavedError('Could not load saved universities.');
+        setLoadingSaved(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+    const retry = async (id: string) => {
+    if (retryingIds.has(id)) return;
+    setRetryingIds((prev) => new Set(prev).add(id));
+    setSavedError('');
+    try {
+      const res = await api.colleges.retry(id);
+      if (res.college) {
+        setSavedRecords((prev) => prev.map((row) => (row.id === id ? { ...row, college: res.college } : row)));
+      } else {
+        setSavedError('University details unavailable.');
+      }
+    } catch (err) {
+      setSavedError(err instanceof Error ? err.message : 'Could not retry loading this university.');
+    } finally {
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+
   const progress = computeProgress(profile);
 
   return (
@@ -108,7 +155,11 @@ export function StudentDashboard({
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
           <Heart className="size-4 text-rose-500" /> Saved colleges ({saved.size})
         </h3>
-        {savedColleges.length === 0 ? (
+        {loadingSaved ? (
+          <p className="text-sm text-neutral-500">Loading saved universities…</p>
+        ) : savedError ? (
+          <p className="text-sm text-rose-600">{savedError}</p>
+        ) : savedRecords.length === 0 ? (
           <EmptyState
             icon={<Heart className="size-10" />}
             title="No saved colleges yet"
@@ -116,8 +167,9 @@ export function StudentDashboard({
           />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
-            {savedColleges.map((c) => (
-              <Card key={c.id} className="p-4">
+            {savedRecords.map(({ id: recordId, college: c }) =>
+              c ? (
+                <Card key={recordId} className="p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <h4 className="truncate font-semibold">{c.name}</h4>
@@ -126,13 +178,19 @@ export function StudentDashboard({
                     </p>
                   </div>
                   <button
-                    onClick={() =>
-                      setSaved((s) => {
-                        const n = new Set(s);
-                        n.delete(c.id);
-                        return n;
-                      })
-                    }
+                    onClick={async () => {
+                      try {
+                        await api.colleges.remove(recordId);
+                        setSavedRecords((prev) => prev.filter((r) => r.id !== recordId));
+                        setSaved((s) => {
+                          const n = new Set(s);
+                          n.delete(c.id);
+                          return n;
+                        });
+                      } catch {
+                        setSavedError('Could not remove saved university.');
+                      }
+                    }}
                     className="rounded-full p-1.5 text-neutral-400 hover:bg-rose-50 hover:text-rose-500"
                   >
                     <Trash2 className="size-3.5" />
@@ -155,7 +213,39 @@ export function StudentDashboard({
                   </Badge>
                 </div>
               </Card>
-            ))}
+              ) : (
+                <Card key={recordId} className="p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="truncate font-semibold">University details unavailable</h4>
+                      <p className="mt-0.5 text-xs text-neutral-500">Saved university ID: {recordId}</p>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await api.colleges.remove(recordId);
+                          setSavedRecords((prev) => prev.filter((r) => r.id !== recordId));
+                        } catch {
+                          setSavedError('Could not remove saved university.');
+                        }
+                      }}
+                      className="rounded-full p-1.5 text-neutral-400 hover:bg-rose-50 hover:text-rose-500"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-2">
+                    <button
+                      onClick={() => void retry(recordId)}
+                      disabled={retryingIds.has(recordId)}
+                      className="text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50"
+                    >
+                      {retryingIds.has(recordId) ? 'Retrying…' : 'Retry'}
+                    </button>
+                  </div>
+                </Card>
+              )
+            )}
           </div>
         )}
       </div>

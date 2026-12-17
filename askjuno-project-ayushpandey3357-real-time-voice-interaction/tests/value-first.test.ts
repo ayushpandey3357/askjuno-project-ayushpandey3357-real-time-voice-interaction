@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getNextJourneyStep } from '../src/lib/journey.ts';
 import { matchSpokenChoice } from '../src/lib/voice.ts';
-import { COLLEGES } from '../src/data.ts';
 import {
   EMPTY_PROFILE_FIT_ANSWERS,
   PROFILE_FIT_QUESTIONS,
@@ -257,7 +256,7 @@ test('contextual benefits, eligibility assessment, 7-factor comparison, funding,
   assert.equal(eligibility.items?.length, 4);
   assert.match(eligibility.note ?? '', /never a guarantee of admission/i);
 
-  const comparison = buildCollegeComparisonCard(COLLEGES.slice(0, 3));
+  const comparison = buildCollegeComparisonCard([{ id: 'c1', name: 'Uni 1', city: 'City', country: 'India', state: '', region: '', type: 'Multi', levels: ["Bachelor's"], courses: ['Computer Science'], courseDetails: [], annualFees: 100000, currency: 'INR', cutoff: {}, admission: 'See official website', hostel: 'See official website', attendance: 'See official website', placements: 'See official website', campusLife: 'See official website', facilities: [], accreditation: 'See official website', verified: false, source: 'MeetUniversity', sourceUrl: '', lastUpdated: '' } as any]);
   assert.equal(comparison.table?.rows.length, 7);
 
   const funding = buildFundingOverviewCard('all', { ...profile, destination: 'Abroad', location: 'Australia' });

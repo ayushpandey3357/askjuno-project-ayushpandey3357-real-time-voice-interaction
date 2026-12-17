@@ -27,9 +27,9 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
 
   const load = useCallback(async () => {
     try {
-      const [a, c] = await Promise.all([api.applications.list(), api.colleges.catalog()]);
+      const [a, s] = await Promise.all([api.applications.list(), api.colleges.saved()]);
       setApps(a.applications);
-      setList(c.colleges);
+      setList(s.saved.map((row) => row.college).filter(Boolean) as College[]);
     } catch {
       /* ignore */
     } finally {

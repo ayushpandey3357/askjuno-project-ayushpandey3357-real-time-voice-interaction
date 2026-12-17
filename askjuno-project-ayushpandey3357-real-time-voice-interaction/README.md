@@ -103,6 +103,7 @@ then takes a few seconds.
 | File | Purpose |
 |------|---------|
 | `index.js` | Express API server — auth, profile, journey, colleges, scholarships, applications, documents, reports |
+| `services/scholarshipEngine.js` | Server-only Scholarship Engine client: token login, timeout/retry, cache, country/report/admin calls and field normalisation |
 | `db.js` | Prisma client singleton |
 | `catalog.js` | College + scholarship catalogue and server-side recommendation engine |
 | `mailer.js` | CSV report builder + email delivery (Resend/SMTP/mock) |
@@ -143,7 +144,8 @@ constraints, indexes, and created/updated timestamps.
 | `Profile.tsx` | Edit personal, academic, preferences, financial, accommodation |
 | `MyColleges.tsx` | Saved + recommended colleges |
 | `Compare.tsx` | College comparison (up to 3) |
-| `ScholarshipsScreen.tsx` | Scholarship discovery + tracking |
+| `ScholarshipsScreen.tsx` | Country scholarship discovery, profile-based matching, filters, reporting and tracking |
+| `ScholarshipAdmin.tsx` | Admin-only scholarship summary and report management (shown only when the server confirms admin access) |
 | `Applications.tsx` | Application tracker |
 | `Documents.tsx` | Document uploads + CSV report generation |
 | `Settings.tsx` | Account & security info |
@@ -238,6 +240,38 @@ Behaviour:
 - If the portal is unconfigured, unreachable, or has no match for the student's
   destination/course, Ask Juno silently falls back to the offline catalogue.
 - `/api/health` reports `portal: "configured" | "disabled"`.
+
+## Scholarship Engine
+
+Ask Juno reads country scholarships from the external Scholarship Engine through
+server-only routes. The browser never receives the engine token or credentials.
+The existing scholarship tracking tables are preserved: each engine record is
+linked to a local `Scholarship` row by a unique `externalRecordId`.
+
+Configure on the API host (not in Vercel frontend variables):
+
+```bash
+SCHOLARSHIP_ENGINE_BASE_URL=http://localhost:8787
+SCHOLARSHIP_ENGINE_EMAIL=
+SCHOLARSHIP_ENGINE_PASSWORD=
+# Optional: Ask Juno account emails allowed to use the scholarship admin panel.
+SCHOLARSHIP_ADMIN_EMAILS=
+```
+
+Apply the additive database migration once before using tracking on this
+version:
+
+```bash
+npx prisma migrate deploy --schema server/prisma/schema.prisma
+```
+
+The integration adds these authenticated Ask Juno routes:
+
+- `GET /api/scholarships/countries` and `GET /api/scholarships/countries/:slug`
+- `POST /api/scholarships/engine/track` (saves an engine record and tracks it)
+- `POST /api/scholarships/reports` (forwards a report to the engine)
+- `GET /api/scholarships/admin/summary`, `GET /api/scholarships/admin/reports`, `DELETE /api/scholarships/admin/reports/:id`
+- `GET /api/scholarships/status` (UI capability check for the admin panel)
 
 ## Remaining Configuration / Notes
 

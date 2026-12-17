@@ -66,7 +66,7 @@ services:
         value: 86400000
       - key: FINDSCHOLARSHIP_MAX_PAGES
         value: 4
-      - key: SCHOLARSHIP_ENGINE_URL
+      - key: SCHOLARSHIP_ENGINE_BASE_URL
         sync: false
       - key: SCHOLARSHIP_ENGINE_EMAIL
         sync: false
@@ -78,3 +78,7 @@ services:
         value: 21600000
       - key: SCHOLARSHIP_ENGINE_MAX_COUNTRIES
         value: 60
+      # Ask Juno account emails allowed to use the scholarship admin panel.
+      # The configured Scholarship Engine account must also be an engine admin.
+      - key: SCHOLARSHIP_ADMIN_EMAILS
+        sync: false
