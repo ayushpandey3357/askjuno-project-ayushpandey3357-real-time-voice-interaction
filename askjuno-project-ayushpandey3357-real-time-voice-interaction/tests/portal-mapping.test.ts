@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mapPortalCourses, mapPortalCountryFilter } from '../server/portal.js';
+import { displayUniversityName, UNIVERSITY_NAME_UNAVAILABLE } from '../src/data.ts';
 
 const university = {
   id: 7,
@@ -89,4 +90,67 @@ test('rows without a course name still produce a usable college', () => {
   assert.equal(college.courseDetails.length, 0);
   assert.equal(college.name, 'University of Toronto');
   assert.equal(college.courses.includes('Management'), true);
+});
+
+test('a missing university name uses the required fallback', () => {
+  const [college] = mapPortalCourses([
+    {
+      name: 'MBA',
+      level: 'PG',
+      subject: 'Management',
+      tuition: { amount: 42000, currency: 'CAD' },
+      university: { id: 7, country: 'Canada' },
+    },
+  ]);
+  assert.equal(college.name, UNIVERSITY_NAME_UNAVAILABLE);
+  assert.equal(displayUniversityName({ name: '   ' }), UNIVERSITY_NAME_UNAVAILABLE);
+  assert.equal(displayUniversityName({ name: 'University of Toronto' }), 'University of Toronto');
+});
+
+test('an empty nested university id falls back to university_id without dropping the row', () => {
+  const [college] = mapPortalCourses([
+    {
+      name: 'MBA',
+      level: 'PG',
+      subject: 'Management',
+      university: { id: '   ', country: 'Canada', name: '  ' },
+      university_id: 77,
+    },
+  ]);
+  assert.ok(college);
+  assert.equal(college.id, 'portal-77');
+  assert.equal(college.name, UNIVERSITY_NAME_UNAVAILABLE);
+});
+
+test('an empty nested university id keeps a named university', () => {
+  const [college] = mapPortalCourses([
+    {
+      name: 'MBA',
+      level: 'PG',
+      subject: 'Management',
+      university: { id: '', name: 'Named University' },
+    },
+  ]);
+  assert.ok(college);
+  assert.equal(college.id, 'portal-Named University');
+  assert.equal(college.name, 'Named University');
+});
+
+test('a later course row fills a missing university name for the same id', () => {
+  const [college] = mapPortalCourses([
+    {
+      name: 'MBA',
+      level: 'PG',
+      subject: 'Management',
+      university: { id: 7, country: 'Canada' },
+    },
+    {
+      name: 'MSc Finance',
+      level: 'PG',
+      subject: 'Finance',
+      university: { id: 7, name: 'Later Named University', country: 'Canada' },
+    },
+  ]);
+  assert.equal(college.id, 'portal-7');
+  assert.equal(college.name, 'Later Named University');
 });

@@ -30,6 +30,26 @@ globalThis.fetch = async (url, opts) => {
     if (id === 'missing') return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
     return new Response(JSON.stringify({ id: Number.isFinite(Number(id)) ? Number(id) : id, name: 'Test University', country: 'India', cities: ['Test City'], ranking: null, course_count: 0 }), { status: 200 });
   }
+  if (/\/universities(?:\?|$)/.test(u)) {
+    const q = new URL(u).searchParams.get('q');
+    if (q === 'with-total') {
+      return new Response(JSON.stringify({
+        total: 25,
+        limit: 100,
+        offset: 0,
+        items: [
+          { id: 1, name: 'Uni One', country: 'India' },
+          { id: 2, country: 'India' },
+        ],
+      }), { status: 200 });
+    }
+    if (q === 'without-total') {
+      return new Response(JSON.stringify({ items: [{ id: 3, name: 'Uni Three', country: 'India' }] }), { status: 200 });
+    }
+    if (q === 'empty-universities') {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+  }
   return new Response(JSON.stringify({ total: 0, items: [] }), { status: 200 });
 };
 process.env.SCHOLARSHIP_ENGINE_URL = '';
@@ -1122,4 +1142,31 @@ test('authenticated users have unlimited portal colleges searches', async () => 
   const status = await api('/api/guest/search-status', { token });
   assert.equal(status.json.authenticated, true);
   assert.equal(status.json.unlimited, true);
+});
+
+test('portal universities endpoint preserves the provider total and items', async () => {
+  const { token } = await registerUser();
+  const r = await api('/api/portal/universities?q=with-total', { token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.total, 25);
+  assert.equal(r.json.items.length, 2);
+  assert.equal(r.json.items[0].name, 'Uni One');
+  assert.equal(r.json.items[1].name, 'University name unavailable');
+});
+
+test('portal universities endpoint falls back to items.length when total is absent', async () => {
+  const { token } = await registerUser();
+  const r = await api('/api/portal/universities?q=without-total', { token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.total, 1);
+  assert.equal(r.json.items.length, 1);
+  assert.equal(r.json.items[0].name, 'Uni Three');
+});
+
+test('portal universities endpoint returns zero total for an empty response', async () => {
+  const { token } = await registerUser();
+  const r = await api('/api/portal/universities?q=empty-universities', { token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.total, 0);
+  assert.deepEqual(r.json.items, []);
 });

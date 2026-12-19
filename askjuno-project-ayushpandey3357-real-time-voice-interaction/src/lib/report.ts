@@ -14,7 +14,7 @@ import type {
   Scholarship,
   StudentProfile,
 } from '../types';
-import { feeInINR } from '../data.ts';
+import { displayUniversityName, feeInINR } from '../data.ts';
 import type { AudienceRole } from './roles.ts';
 import { evaluateProfileFit, resolveProfileFitAnswers } from './valueFirst.ts';
 
@@ -156,7 +156,7 @@ export function buildReportCSV(
     lines.push(
       row([
         'College',
-        c.name,
+        displayUniversityName(c),
         `${c.city}, ${c.state}, ${c.country}`,
         c.courses.join(', '),
         feeInINR(c).toLocaleString('en-IN'),
@@ -296,7 +296,7 @@ export function buildReportPDF(
     ...(recommendations.length ? recommendations.map((rec, index) => {
       const college = rec.college;
       return [
-        `${index + 1}. ${college.name} - ${college.city}, ${college.country}`,
+        `${index + 1}. ${displayUniversityName(college)} - ${college.city}, ${college.country}`,
         `   Preference match: ${rec.score}% (not an admission probability)`,
         `   Sample annual tuition: ${formatINR(feeInINR(college))}`,
         `   Why it appeared: ${rec.reasons.slice(0, 2).join(' ') || 'Matches the provided preferences.'}`,

@@ -14,7 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { recommend } from '../lib/recommender';
-import { annualCostINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
+import { annualCostINR, displayUniversityName, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card } from './ui';
 
@@ -81,7 +81,7 @@ export function CollegeDetails({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="font-serif text-2xl font-semibold">{college.name}</h2>
+              <h2 className="font-serif text-2xl font-semibold">{displayUniversityName(college)}</h2>
               {college.verified ? (
                 <Badge tone="emerald">
                   <BadgeCheck className="size-3" /> Verified

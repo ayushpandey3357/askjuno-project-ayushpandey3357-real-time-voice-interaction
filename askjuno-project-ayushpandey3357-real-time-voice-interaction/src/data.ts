@@ -229,6 +229,21 @@ export function formatFees(c: College): string {
   return `${sym}${c.annualFees.toLocaleString('en-IN')} / year`;
 }
 
+export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
+
+/** Actual provider name, or the required fallback when the API omits it. */
+export function displayUniversityName(
+  value: { name?: string | null } | string | null | undefined
+): string {
+  const name =
+    typeof value === 'string'
+      ? value.trim()
+      : typeof value?.name === 'string'
+        ? value.name.trim()
+        : '';
+  return name || UNIVERSITY_NAME_UNAVAILABLE;
+}
+
 /** "City, State, Country" with blank parts skipped (API rows often lack a city). */
 export function formatCollegeLocation(c: College): string {
   const parts = [c.city, c.state, c.country].map((part) => part?.trim()).filter(Boolean);

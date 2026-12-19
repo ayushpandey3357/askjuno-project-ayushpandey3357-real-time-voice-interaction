@@ -1,4 +1,4 @@
-import { LOANS, SERVICES, formatFees } from '../data.ts';
+import { LOANS, SERVICES, displayUniversityName, formatFees } from '../data.ts';
 import {
   ABROAD_COST_FALLBACK,
   DESTINATION_COSTS,
@@ -875,7 +875,7 @@ export function buildEligibilityAssessmentCard(
 
 export function buildCollegeComparisonCard(colleges: College[]): ConversationRichCard {
   const picked = colleges.slice(0, 3);
-  const headers = ['Comparison factor', ...picked.map((c) => c.name)];
+  const headers = ['Comparison factor', ...picked.map((c) => displayUniversityName(c))];
   const rows: string[][] = [
     ['Tuition fees', ...picked.map((c) => formatFees(c))],
     [

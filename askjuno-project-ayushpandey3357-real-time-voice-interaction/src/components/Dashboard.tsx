@@ -35,7 +35,7 @@ import { getJourneyProgressSummary } from '../lib/journeyProgress';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import { REPORT_HISTORY_KEY, readSavedReports, type SavedReport } from '../lib/reportHistory';
 import { downloadCSV, downloadPDF } from '../lib/report';
-import { FREE_BENEFITS, formatFees } from '../data';
+import { FREE_BENEFITS, displayUniversityName, formatFees } from '../data';
 import { evaluateProfileFit, resolveProfileFitAnswers } from '../lib/valueFirst';
 
 const DASHBOARD_BENEFITS = [
@@ -538,7 +538,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
                 <div key={c.id} className="rounded-xl border border-rose-100 bg-rose-50/20 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="font-medium text-neutral-800">{c.name}</h3>
+                    <h3 className="font-medium text-neutral-800">{displayUniversityName(c)}</h3>
                     <p className="flex items-center gap-1 text-xs text-neutral-500">
                       <MapPin className="size-3" /> {c.city}, {c.country}
                     </p>
@@ -632,7 +632,7 @@ function RecCard({ rec }: { rec: Recommendation & { saved: boolean } }) {
     <div className="rounded-xl border border-neutral-200 p-4">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h3 className="font-medium text-neutral-800">{c.name}</h3>
+          <h3 className="font-medium text-neutral-800">{displayUniversityName(c)}</h3>
           <p className="text-xs text-neutral-500">{c.city}, {c.country}</p>
         </div>
         <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>{rec.score}/100</Badge>

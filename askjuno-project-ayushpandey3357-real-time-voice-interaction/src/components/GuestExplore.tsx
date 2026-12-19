@@ -17,7 +17,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { Card, Badge, EmptyState, LoadingState } from './ui';
-import { LOANS, formatFees } from '../data';
+import { LOANS, displayUniversityName, formatFees } from '../data';
 import { isPlaceholderUrl } from '../lib/funding';
 import { fetchScholarships, filterScholarshipsForDestination } from '../lib/scholarshipService';
 import type { College, Recommendation, Scholarship, StudentProfile } from '../types';
@@ -118,7 +118,7 @@ export function GuestExplore({
             <Card key={c.id} className="p-5">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h3 className="font-semibold text-neutral-800">{c.name}</h3>
+                  <h3 className="font-semibold text-neutral-800">{displayUniversityName(c)}</h3>
                   <p className="flex items-center gap-1 text-xs text-neutral-500">
                     <MapPin className="size-3" /> {c.city}, {c.country}
                   </p>
@@ -211,6 +211,16 @@ export function GuestExplore({
             </button>
           </div>
           <table className="w-full min-w-[560px] border-collapse">
+            <thead>
+              <tr className="border-b border-neutral-200 bg-neutral-50/60">
+                <th className="p-3 text-left text-xs font-medium text-neutral-400" style={{ width: 110 }}>College</th>
+                {compareColleges.map((c) => (
+                  <th key={c.id} className="p-3 text-left text-xs font-semibold text-neutral-800">
+                    {displayUniversityName(c)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
             <tbody>
               <CompareRow label="Tuition fees" colleges={compareColleges} get={(c) => formatFees(c)} />
               <CompareRow label="Programme duration" colleges={compareColleges} get={(c) => c.programmeDuration || (c.country === 'UK' || c.country === 'Ireland' ? '1–2 yrs (PG) · 3–4 yrs (UG)' : '1.5–2 yrs (PG) · 3–4 yrs (UG)')} />

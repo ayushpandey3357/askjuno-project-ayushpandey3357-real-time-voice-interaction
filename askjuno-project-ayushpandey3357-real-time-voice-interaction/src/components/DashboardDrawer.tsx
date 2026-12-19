@@ -21,7 +21,7 @@ import {
   LogIn,
   MapPin,
 } from 'lucide-react';
-import { FREE_BENEFITS, formatFees } from '../data';
+import { FREE_BENEFITS, displayUniversityName, formatFees } from '../data';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import type { AccountState, StudentProfile } from '../types';
@@ -364,7 +364,7 @@ export function DashboardDrawer({
                 {shortlistPreview.map((record) =>
                   record.college ? (
                     <li key={record.id} className="rounded-md border border-mist bg-paper/70 px-3 py-2">
-                      <p className="text-[12.5px] font-semibold text-ink">{record.college.name}</p>
+                      <p className="text-[12.5px] font-semibold text-ink">{displayUniversityName(record.college)}</p>
                       <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[#5C6272]">
                         <MapPin className="size-3" aria-hidden="true" />
                         {record.college.city}, {record.college.country} · {formatFees(record.college)}

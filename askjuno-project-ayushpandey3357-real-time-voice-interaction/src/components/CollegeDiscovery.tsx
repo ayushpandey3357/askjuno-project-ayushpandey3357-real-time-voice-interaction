@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
-import { annualCostINR, feeInINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
+import { annualCostINR, displayUniversityName, feeInINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card, EmptyState, LoadingState } from './ui';
 
@@ -67,7 +67,7 @@ export function CollegeDiscovery({
       const q = query.toLowerCase();
       list = list.filter(
         (c) =>
-          c.name.toLowerCase().includes(q) ||
+          displayUniversityName(c).toLowerCase().includes(q) ||
           c.city.toLowerCase().includes(q) ||
           c.country.toLowerCase().includes(q) ||
           c.courses.some((crs) => crs.toLowerCase().includes(q))
@@ -168,7 +168,7 @@ export function CollegeDiscovery({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h3 className="truncate font-semibold leading-tight">
-                        {c.name}
+                        {displayUniversityName(c)}
                       </h3>
                       <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500">
                         <MapPin className="size-3" /> {formatCollegeLocation(c)}

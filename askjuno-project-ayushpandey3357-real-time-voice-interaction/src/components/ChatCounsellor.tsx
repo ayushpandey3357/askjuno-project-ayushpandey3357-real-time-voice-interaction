@@ -57,6 +57,7 @@ import {
   LEVELS,
   LEVEL_OPTIONS,
   MBA_SPECIALIZATIONS,
+  displayUniversityName,
   formatFees,
 } from '../data';
 import type {
@@ -2917,6 +2918,7 @@ export function ChatCounsellor({
                   <div className="grid gap-2.5 sm:grid-cols-2">
                     {m.results.map((c) => {
                       const rec = m.recommendations?.find((r) => r.college.id === c.id);
+                      const displayName = displayUniversityName(c);
                       const programmeLabel = `${profile.level || c.levels[0] || 'Degree'} in ${profile.course || c.type}${profile.specialization ? ` (${profile.specialization})` : ''}`;
                       return (
                         <div
@@ -2926,7 +2928,7 @@ export function ChatCounsellor({
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <h3 className="truncate font-semibold leading-tight text-neutral-800">
-                                {c.name}
+                                {displayName}
                               </h3>
                               <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500">
                                 <MapPin className="size-3" /> {c.city}, {c.country}
@@ -2937,7 +2939,7 @@ export function ChatCounsellor({
                             </div>
                             <button
                               onClick={() => toggleSave(c.id)}
-                              aria-label={saved.has(c.id) ? `Remove ${c.name} from shortlist` : `Save ${c.name} to shortlist`}
+                              aria-label={saved.has(c.id) ? `Remove ${displayName} from shortlist` : `Save ${displayName} to shortlist`}
                               className={`rounded-full p-1.5 transition ${
                                 saved.has(c.id)
                                   ? 'bg-rose-500 text-white'

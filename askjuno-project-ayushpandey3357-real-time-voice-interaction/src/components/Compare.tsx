@@ -7,6 +7,7 @@ import { api, type College } from '../lib/api';
 import { Card, EmptyState, LoadingState } from './ui';
 import type { NavKey } from './Sidebar';
 import { toggleComparedCollegeId } from '../lib/compare';
+import { displayUniversityName } from '../data';
 export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [ids, setIds] = useState<string[]>([]);
   const [colleges, setColleges] = useState<College[]>([]);
@@ -103,7 +104,7 @@ export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
               {colleges.map((c) => (
                 <th key={c.id} className="p-4 text-left">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="font-semibold text-neutral-800">{c.name}</span>
+                    <span className="font-semibold text-neutral-800">{displayUniversityName(c)}</span>
                     <button onClick={() => toggle(c.id)} className="text-neutral-400 hover:text-rose-600"><X className="size-4" /></button>
                   </div>
                   <a href={c.sourceUrl} target="_blank" rel="noreferrer" className="text-xs text-indigo-500">View site <ExternalLink className="inline size-3" /></a>
@@ -137,7 +138,7 @@ function AddBar({ onToggle, selected }: { onToggle: (id: string) => void; select
         if (cancelled) return;
         setList((r.items || []).map((u: any) => ({
           id: `portal-${u.id}`,
-          name: u.name,
+          name: displayUniversityName(u),
           city: Array.isArray(u.cities) ? u.cities[0] || '' : '',
           country: u.country || '',
           annualFees: 0,
@@ -149,7 +150,7 @@ function AddBar({ onToggle, selected }: { onToggle: (id: string) => void; select
       .catch(() => { if (!cancelled) setError('Could not load universities to compare.'); });
     return () => { cancelled = true; };
   }, []);
-  const filtered = list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));
+  const filtered = list.filter((c) => displayUniversityName(c).toLowerCase().includes(q.toLowerCase()));
   return (
     <Card>
       <h2 className="mb-3 text-sm font-semibold text-neutral-700">Add a college to compare</h2>
@@ -165,7 +166,7 @@ function AddBar({ onToggle, selected }: { onToggle: (id: string) => void; select
               className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                 sel ? 'border-indigo-500 bg-indigo-50 text-indigo-700' : 'border-neutral-200 text-neutral-600 hover:border-indigo-300'
               } ${disabled ? 'cursor-not-allowed opacity-40' : ''}`}>
-              {c.name}
+              {displayUniversityName(c)}
             </button>
           );
         })}

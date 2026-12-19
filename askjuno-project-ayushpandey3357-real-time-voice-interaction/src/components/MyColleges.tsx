@@ -8,6 +8,7 @@ import { Card, EmptyState, LoadingState, Badge } from './ui';
 import type { NavKey } from './Sidebar';
 import { addComparedCollegeId } from '../lib/compare';
 import { addSavedCollegeToList } from '../lib/savedColleges';
+import { displayUniversityName } from '../data';
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
@@ -105,9 +106,9 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
 
   const filteredSaved = saved.filter((s) => {
     if (!s.college) return true;
-    return s.college.name.toLowerCase().includes(q.toLowerCase());
+    return displayUniversityName(s.college).toLowerCase().includes(q.toLowerCase());
   });
-  const filteredRecs = recs.filter((r) => r.college.name.toLowerCase().includes(q.toLowerCase()));
+  const filteredRecs = recs.filter((r) => displayUniversityName(r.college).toLowerCase().includes(q.toLowerCase()));
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -189,7 +190,7 @@ function SavedCard({ college, onRemove, onCompare }: { college: College; onRemov
     <Card className="p-5">
       <div className="flex items-start justify-between">
         <div>
-          <h3 className="font-semibold text-neutral-800">{college.name}</h3>
+          <h3 className="font-semibold text-neutral-800">{displayUniversityName(college)}</h3>
           <p className="text-xs text-neutral-500">{college.city}, {college.country}</p>
         </div>
         <button onClick={onRemove} className="text-neutral-400 hover:text-rose-600"><X className="size-4" /></button>
@@ -215,7 +216,7 @@ function RecRow({ rec, onSave, onUnsave }: { rec: Recommendation & { saved: bool
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="font-semibold text-neutral-800">{c.name}</h3>
+            <h3 className="font-semibold text-neutral-800">{displayUniversityName(c)}</h3>
             <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>{rec.risk}</Badge>
           </div>
           <p className="text-xs text-neutral-500">{c.city}, {c.country} · {c.type}</p>

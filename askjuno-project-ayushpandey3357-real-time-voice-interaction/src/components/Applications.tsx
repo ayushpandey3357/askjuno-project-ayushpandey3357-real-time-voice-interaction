@@ -6,6 +6,7 @@ import { Plus, Trash2, ClipboardList } from 'lucide-react';
 import { api, type ApplicationStatus, type College } from '../lib/api';
 import { Card, EmptyState, LoadingState, Badge } from './ui';
 import type { NavKey } from './Sidebar';
+import { displayUniversityName } from '../data';
 
 const STATUSES = ['Interested', 'Shortlisted', 'Application Started', 'Applied', 'Under Review', 'Accepted', 'Rejected'];
 
@@ -72,7 +73,7 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
           <select value={adding} onChange={(e) => setAdding(e.target.value)}
             className="flex-1 rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400">
             <option value="">Select a college…</option>
-            {available.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.city})</option>)}
+            {available.map((c) => <option key={c.id} value={c.id}>{displayUniversityName(c)} ({c.city})</option>)}
         </select>
           <button onClick={add} disabled={!adding} className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40">
             <Plus className="size-4" /> Add
@@ -90,7 +91,7 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
             <Card key={a.id} className="p-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <div className="font-medium text-neutral-800">{a.collegeName}</div>
+                  <div className="font-medium text-neutral-800">{displayUniversityName(a.collegeName)}</div>
                   <div className="text-xs text-neutral-500">{a.location}</div>
                   {a.notes && <div className="mt-1 text-xs text-neutral-400">📝 {a.notes}</div>}
                 </div>

@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, verifyToken, isValidEmail } from './auth.js';
 import { recommend } from './catalog.js';
-import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversities, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup } from './portal.js';
+import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName } from './portal.js';
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
@@ -881,9 +881,13 @@ app.get('/api/portal/universities', guestSearchGuard((req) => Boolean(typeof req
   }
   if (req.query.limit) params.limit = Number(req.query.limit);
   if (req.query.offset) params.offset = Number(req.query.offset);
-  const data = await fetchPortalUniversities(params).catch(() => []);
-  const items = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
-  res.json({ success: true, enabled: true, items, total: data?.total });
+  const data = await fetchPortalUniversitiesPage(params).catch(() => ({ items: [], total: 0 }));
+  const rawItems = Array.isArray(data?.items) ? data.items : [];
+  const items = rawItems.map((item) => (
+    item && typeof item === 'object' ? { ...item, name: displayUniversityName(item) } : item
+  ));
+  const total = Number.isFinite(Number(data?.total)) ? Number(data.total) : rawItems.length;
+  res.json({ success: true, enabled: true, items, total });
 }));
 
 app.get('/api/portal/universities/:id', wrap(async (req, res) => {

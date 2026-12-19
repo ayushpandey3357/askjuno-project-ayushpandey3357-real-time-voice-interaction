@@ -11,7 +11,7 @@
 // admitted. Colleges missing data are not penalised; the gap is explained.
 // ============================================================================
 
-import { annualCostINR, feeInINR } from '../data';
+import { annualCostINR, displayUniversityName, feeInINR } from '../data';
 import type {
   College,
   ProgrammeLevel,
@@ -263,7 +263,7 @@ export function compareStrengths(colleges: College[]): {
     (a, b) => feeInINR(a) - feeInINR(b)
   )[0];
   if (cheapest)
-    strengths.push(`${cheapest.name} has the lowest annual fees.`);
+    strengths.push(`${displayUniversityName(cheapest)} has the lowest annual fees.`);
 
   // Best placement
   const bestPlacement = [...colleges]
@@ -271,7 +271,7 @@ export function compareStrengths(colleges: College[]): {
     .sort((a, b) => (b.placementRate ?? 0) - (a.placementRate ?? 0))[0];
   if (bestPlacement?.placementRate)
     strengths.push(
-      `${bestPlacement.name} has the highest placement rate (${bestPlacement.placementRate}%).`
+      `${displayUniversityName(bestPlacement)} has the highest placement rate (${bestPlacement.placementRate}%).`
     );
 
   // Best ranking
@@ -281,14 +281,14 @@ export function compareStrengths(colleges: College[]): {
     return ra - rb;
   })[0];
   if (ranked?.ranking)
-    strengths.push(`${ranked.name} has the strongest ranking (${ranked.ranking}).`);
+    strengths.push(`${displayUniversityName(ranked)} has the strongest ranking (${ranked.ranking}).`);
 
   // Gaps
   colleges.forEach((c) => {
-    if (!c.placementRate) weaknesses.push(`${c.name}: placement data not verified.`);
+    if (!c.placementRate) weaknesses.push(`${displayUniversityName(c)}: placement data not verified.`);
     if (!c.accreditation || c.accreditation === 'See official website')
-      weaknesses.push(`${c.name}: accreditation not verified.`);
-    if (!c.ranking) weaknesses.push(`${c.name}: no verified ranking available.`);
+      weaknesses.push(`${displayUniversityName(c)}: accreditation not verified.`);
+    if (!c.ranking) weaknesses.push(`${displayUniversityName(c)}: no verified ranking available.`);
   });
 
   return { strengths, weaknesses };

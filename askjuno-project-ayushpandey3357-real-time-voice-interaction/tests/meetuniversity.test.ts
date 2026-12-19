@@ -16,6 +16,7 @@ const {
   mapPortalCountryFilter,
   fetchPortalColleges,
   fetchPortalUniversities,
+  fetchPortalUniversitiesPage,
   fetchPortalUniversityById,
   fetchPortalCourseById,
   resolveCollegeById,
@@ -49,6 +50,47 @@ test('MeetUniversity auth success returns universities', async () => {
   assert.equal(Array.isArray(unis), true);
   assert.equal(unis.length, 1);
   assert.equal(unis[0].name, 'Uni A');
+});
+
+test('universities page preserves the provider total and items', async () => {
+  mockFetch([
+    { body: { access_token: 'tok-page-1', expires_in: 3600 } },
+    {
+      body: {
+        total: 42,
+        limit: 2,
+        offset: 0,
+        items: [
+          { id: 1, name: 'Uni A', country: 'India' },
+          { id: 2, name: 'Uni B', country: 'India' },
+        ],
+      },
+    },
+  ]);
+  const page = await fetchPortalUniversitiesPage({ country: 'India', limit: 2 });
+  assert.equal(page.total, 42);
+  assert.equal(page.items.length, 2);
+  assert.equal(page.items[0].name, 'Uni A');
+});
+
+test('universities page uses items.length when the provider omits total', async () => {
+  mockFetch([
+    { body: { access_token: 'tok-page-2', expires_in: 3600 } },
+    { body: { items: [{ id: 3, name: 'Uni C' }, { id: 4, name: 'Uni D' }] } },
+  ]);
+  const page = await fetchPortalUniversitiesPage({});
+  assert.equal(page.total, 2);
+  assert.equal(page.items.length, 2);
+});
+
+test('universities page returns an empty list and zero total for an empty response', async () => {
+  mockFetch([
+    { body: { access_token: 'tok-page-3', expires_in: 3600 } },
+    { body: { items: [] } },
+  ]);
+  const page = await fetchPortalUniversitiesPage({});
+  assert.deepEqual(page.items, []);
+  assert.equal(page.total, 0);
 });
 
 test('token is cached across calls', async () => {
@@ -260,6 +302,88 @@ test('empty API response yields empty college list', async () => {
   ]);
   const colleges = await fetchPortalColleges({ destination: 'India' });
   assert.deepEqual(colleges, []);
+});
+
+test('MBA college search keeps the real university name from courses and enrichment', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok9', expires_in: 3600 } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 11,
+            name: 'MBA',
+            level: 'PG',
+            subject: 'Management',
+            city: 'Toronto',
+            tuition: { amount: 45000, currency: 'CAD' },
+            university: { id: 42, name: 'University of Toronto', country: 'Canada' },
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [{ id: 42, name: 'University of Toronto', country: 'Canada', cities: ['Toronto'], ranking: '#18' }],
+      },
+    },
+  ]);
+  const colleges = await fetchPortalColleges({ destination: 'Abroad', location: 'Canada', level: 'MBA', course: 'Management' });
+  assert.equal(colleges.length, 1);
+  assert.equal(colleges[0].name, 'University of Toronto');
+  assert.equal(colleges[0].courseDetails[0].name, 'MBA');
+});
+
+test('course rows with only university_id are enriched from /universities', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok10', expires_in: 3600 } },
+    { body: { total: 1, items: [{ id: 12, name: 'MSc Finance', level: 'PG', subject: 'Management', university_id: 43 }] } },
+    { body: { total: 1, items: [{ id: 43, name: 'Enriched University', country: 'Canada', cities: ['Montreal'] }] } },
+  ]);
+  const colleges = await fetchPortalColleges({ destination: 'Abroad', location: 'Canada', level: "Master's", course: 'Management' });
+  assert.equal(colleges.length, 1);
+  assert.equal(colleges[0].name, 'Enriched University');
+});
+
+test('missing university name in course response shows the fallback', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok11', expires_in: 3600 } },
+    { body: { total: 1, items: [{ id: 13, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 44, country: 'Canada' } }] } },
+    { body: { total: 1, items: [{ id: 44, country: 'Canada', cities: ['Vancouver'] }] } },
+  ]);
+  const colleges = await fetchPortalColleges({ destination: 'Abroad', location: 'Canada', level: 'MBA', course: 'Management' });
+  assert.equal(colleges.length, 1);
+  assert.equal(colleges[0].name, 'University name unavailable');
+});
+
+test('college details use fallback when university detail has no name', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok12', expires_in: 3600 } },
+    { body: { id: 45, country: 'Canada', cities: ['Ottawa'] } },
+    { body: { total: 0, items: [] } },
+  ]);
+  const college = await resolveCollegeById('portal-45');
+  assert.ok(college);
+  assert.equal(college.name, 'University name unavailable');
+});
+
+test('saved college details replace fallback with the real university name', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok13', expires_in: 3600 } },
+    { body: { id: 46, name: 'Real University', country: 'India', cities: ['Pune'] } },
+    { body: { total: 1, items: [{ id: 14, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 46, country: 'India' } }] } },
+  ]);
+  const college = await resolveCollegeById('portal-46');
+  assert.ok(college);
+  assert.equal(college.id, 'portal-46');
+  assert.equal(college.name, 'Real University');
 });
 
 test('successful retry after earlier failure', async () => {

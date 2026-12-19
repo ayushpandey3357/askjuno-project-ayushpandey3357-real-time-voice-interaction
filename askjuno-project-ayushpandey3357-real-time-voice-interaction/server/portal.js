@@ -22,6 +22,35 @@ const CACHE_TTL_MS = Number(process.env.MEETUNIVERSITY_CACHE_TTL_MS) || 5 * 60 *
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 5;
 
+export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
+
+function cleanUniversityName(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function cleanUniversityId(value) {
+  if (value == null) return '';
+  return String(value).trim();
+}
+
+export function displayUniversityName(value) {
+  const name = typeof value === 'object' && value !== null
+    ? cleanUniversityName(value.name)
+    : cleanUniversityName(value);
+  return name || UNIVERSITY_NAME_UNAVAILABLE;
+}
+
+function courseUniversity(course) {
+  const raw = course?.university;
+  const fallbackId = cleanUniversityId(course?.university_id);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const id = cleanUniversityId(raw.id) || fallbackId;
+    return { ...raw, ...(id ? { id } : {}) };
+  }
+  const id = cleanUniversityId(raw) || fallbackId;
+  return id ? { id } : {};
+}
+
 export function meetUniversityEnabled() {
   return Boolean(BASE_URL && CLIENT_ID && CLIENT_SECRET);
 }
@@ -284,8 +313,8 @@ export function mapPortalCourses(items) {
   const groups = new Map();
   for (const course of items) {
     if (!course || typeof course !== 'object') continue;
-    const university = course.university && typeof course.university === 'object' ? course.university : {};
-    const key = String(university.id ?? university.name ?? '');
+    const university = courseUniversity(course);
+    const key = cleanUniversityId(university.id) || cleanUniversityName(university.name);
     if (!key) continue;
 
     let group = groups.get(key);
@@ -302,6 +331,11 @@ export function mapPortalCourses(items) {
         courses: new Map(),
       };
       groups.set(key, group);
+    } else {
+      const name = cleanUniversityName(university.name);
+      if (name && !cleanUniversityName(group.university.name)) {
+        group.university = { ...group.university, name };
+      }
     }
 
     const subject = String(course.subject || '').trim();
@@ -347,8 +381,7 @@ export function mapPortalCourses(items) {
 
   for (const [key, group] of groups) {
     const u = group.university;
-    const name = String(u.name || '').trim();
-    if (!name) continue;
+    const name = displayUniversityName(u.name);
 
     const country = String(u.country || '').trim();
     const cities = Array.isArray(u.cities) ? u.cities.map((c) => String(c || '').trim()).filter(Boolean) : [];
@@ -476,17 +509,32 @@ export async function fetchPortalColleges(profile = {}) {
   }
 
   // Enrich course rows with university cities/ranking from /universities.
-  try {
-    const byId = await fetchAllUniversities();
-    rows = rows.map((course) => {
-      const u = course?.university;
-      if (!u || u.id == null) return course;
-      const detail = byId.get(String(u.id));
-      if (!detail) return course;
-      return { ...course, university: { ...u, cities: detail.cities, ranking: detail.ranking, country: detail.country || u.country, name: detail.name || u.name } };
-    });
-  } catch {
-    // Keep going without enrichment.
+  if (rows.length > 0) {
+    try {
+      const byId = await fetchAllUniversities();
+      rows = rows.map((course) => {
+        const u = courseUniversity(course);
+        const id = u.id;
+        if (id == null || id === '') return course;
+        const detail = byId.get(String(id));
+        if (!detail) return { ...course, university: u };
+        return {
+          ...course,
+          university: {
+            ...u,
+            id,
+            cities: detail.cities ?? u.cities,
+            ranking: detail.ranking ?? u.ranking,
+            country: detail.country || u.country,
+            name: cleanUniversityName(detail.name) || cleanUniversityName(u.name),
+            state: detail.state ?? u.state,
+            url: detail.url ?? u.url,
+          },
+        };
+      });
+    } catch {
+      // Keep going without enrichment.
+    }
   }
 
   let colleges = mapPortalCourses(rows);
@@ -524,10 +572,24 @@ export async function fetchPortalColleges(profile = {}) {
 // ---------------------------------------------------------------------------
 // University helpers
 // ---------------------------------------------------------------------------
-export async function fetchPortalUniversities(params = {}) {
-  if (!meetUniversityEnabled()) return [];
+function portalTotal(data, fallback) {
+  const raw = data?.total;
+  if (raw == null || raw === '') return fallback;
+  const total = Number(raw);
+  return Number.isFinite(total) ? total : fallback;
+}
+
+export async function fetchPortalUniversitiesPage(params = {}) {
+  if (!meetUniversityEnabled()) return { items: [], total: 0 };
   const data = await authorizedGet('/universities', params);
-  return Array.isArray(data?.items) ? data.items : [];
+  const items = Array.isArray(data?.items) ? data.items : [];
+  return { items, total: portalTotal(data, items.length) };
+}
+
+// Keep the existing array return shape for tests and older callers.
+export async function fetchPortalUniversities(params = {}) {
+  const { items } = await fetchPortalUniversitiesPage(params);
+  return items;
 }
 
 export async function fetchPortalUniversityById(id) {
@@ -602,7 +664,7 @@ async function getPortalCollegeById(id) {
     const cities = Array.isArray(uni.cities) ? uni.cities.map((c) => String(c || '').trim()).filter(Boolean) : [];
     college = {
       id: `portal-${uni.id}`,
-      name: String(uni.name || '').trim(),
+      name: displayUniversityName(uni.name),
       city: cities.join(', '),
       state: '',
       country: String(uni.country || '').trim(),
@@ -638,7 +700,10 @@ async function getPortalCollegeById(id) {
       college.ranking = String(uni.ranking);
     }
     if (!college.country && uni.country) college.country = String(uni.country).trim();
-    if (!college.name && uni.name) college.name = String(uni.name).trim();
+    const uniName = cleanUniversityName(uni.name);
+    if (uniName && (!cleanUniversityName(college.name) || college.name === UNIVERSITY_NAME_UNAVAILABLE)) {
+      college.name = uniName;
+    }
   }
 
   if (college) cacheSet(key, college);

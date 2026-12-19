@@ -11,7 +11,7 @@ import {
   Trash2,
   ArrowUpRight,
 } from 'lucide-react';
-import { SERVICES, annualCostINR, formatFees } from '../data';
+import { SERVICES, annualCostINR, displayUniversityName, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Card, EmptyState } from './ui';
 import { api } from '../lib/api';
@@ -172,7 +172,7 @@ export function StudentDashboard({
                 <Card key={recordId} className="p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h4 className="truncate font-semibold">{c.name}</h4>
+                    <h4 className="truncate font-semibold">{displayUniversityName(c)}</h4>
                     <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500">
                       <MapPin className="size-3" /> {c.city}, {c.country}
                     </p>

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { buildComparison, compareStrengths } from '../lib/recommender';
 import type { College } from '../types';
+import { displayUniversityName } from '../data';
 import { Badge, Button, Card } from './ui';
 
 export function ComparisonDashboard({
@@ -54,7 +55,7 @@ export function ComparisonDashboard({
                 >
                   <X className="size-3.5" />
                 </button>
-                <h3 className="font-semibold leading-tight">{c.name}</h3>
+                <h3 className="font-semibold leading-tight">{displayUniversityName(c)}</h3>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   {c.city}, {c.country}
                 </p>
@@ -90,7 +91,7 @@ export function ComparisonDashboard({
                   key={c.id}
                   className="border-b border-neutral-100 bg-neutral-50 p-3 text-xs font-semibold text-neutral-500"
                 >
-                  {c.name.split(' ').slice(-1)[0]}
+                  {displayUniversityName(c)}
                 </div>
               ))}
               {rows.map((row) => (
