@@ -164,7 +164,15 @@ function guestSearchGuard(shouldCount) {
     const payload = authenticatedUser(req);
     if (payload) { req.user = { id: payload.sub, email: payload.email, name: payload.name }; return next(); }
     const guestId = getOrCreateGuestId(req, res);
-    const row = await ensureGuestRow(guestId);
+    let row;
+    try {
+      row = await ensureGuestRow(guestId);
+    } catch (error) {
+      // Keep search working if the guest counter table is unavailable; the
+      // limit is enforced again once the database is reachable.
+      console.warn('[guest-search] counter unavailable:', error?.message || error);
+      return next();
+    }
     const used = row.searchCount || 0;
     if (used >= GUEST_SEARCH_LIMIT) {
       return res.status(429).json({
@@ -179,14 +187,18 @@ function guestSearchGuard(shouldCount) {
       const originalJson = res.json.bind(res);
       res.json = async (body) => {
         if (res.statusCode >= 200 && res.statusCode < 400) {
-          const updated = await prisma.guestSearchUsage.update({
-            where: { id: guestId },
-            data: { searchCount: { increment: 1 } },
-          });
-          const nextCount = updated.searchCount;
-          if (body && typeof body === 'object' && !Array.isArray(body)) {
-            body.searchesUsed = nextCount;
-            body.searchLimit = GUEST_SEARCH_LIMIT;
+          try {
+            const updated = await prisma.guestSearchUsage.update({
+              where: { id: guestId },
+              data: { searchCount: { increment: 1 } },
+            });
+            const nextCount = updated.searchCount;
+            if (body && typeof body === 'object' && !Array.isArray(body)) {
+              body.searchesUsed = nextCount;
+              body.searchLimit = GUEST_SEARCH_LIMIT;
+            }
+          } catch (error) {
+            console.warn('[guest-search] counter update failed:', error?.message || error);
           }
         }
         return originalJson(body);

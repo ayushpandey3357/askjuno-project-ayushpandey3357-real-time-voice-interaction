@@ -8,6 +8,7 @@ import { api, isBackendUnavailable } from '../lib/api';
 import { Button } from './ui';
 import { validateEmail } from '../lib/validation';
 import { clearGuestAccountData, hasGuestAccountData, readGuestAccountState } from '../lib/accountState';
+import { getPendingCounselling } from '../lib/counsellingAccess';
 import type { AccountState } from '../types';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify';
@@ -180,8 +181,16 @@ function LoginForm({
     try {
       await login(cleanEmail, password);
       const localState = readGuestAccountState(role);
-      if (hasGuestAccountData(localState)) setGuestState(localState);
-      else onAuthenticated();
+      const pendingCounselling = getPendingCounselling();
+      if (pendingCounselling && hasGuestAccountData(localState)) {
+        await mergeAccountState(localState);
+        clearGuestAccountData();
+        onAuthenticated();
+      } else if (hasGuestAccountData(localState)) {
+        setGuestState(localState);
+      } else {
+        onAuthenticated();
+      }
     } catch (err) {
       setOffline(isBackendUnavailable(err));
       setError(err instanceof Error ? err.message : 'Sign in failed. Please try again.');

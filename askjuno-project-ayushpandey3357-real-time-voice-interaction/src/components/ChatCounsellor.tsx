@@ -75,7 +75,8 @@ import { Badge } from './ui';
 import { VoiceAssistant } from './VoiceAssistant';
 import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { fetchBudgetNarrative } from '../lib/costNarrative';
-import { getCompletedJourneySteps, getNextJourneyStep, JOURNEY_PROGRESS_STEPS } from '../lib/journey';
+import { getCompletedJourneySteps, getNextJourneyStep, JOURNEY_PROGRESS_STEPS, type JourneyStep } from '../lib/journey';
+import { needsCounsellingAuth } from '../lib/counsellingAccess';
 import { buildConversationPDF, conversationPdfFilename } from '../lib/conversationPdf';
 import {
   readSearchThreads,
@@ -666,6 +667,8 @@ export function ChatCounsellor({
   initialMessages,
   onReset,
   deferInitialRecommendations = false,
+  counsellingLocked = false,
+  onCounsellingAuthRequired,
 }: {
   initialPrompt?: string;
   profile: StudentProfile;
@@ -685,6 +688,12 @@ export function ChatCounsellor({
   initialMessages?: ConversationEntry[];
   onReset?: () => void;
   deferInitialRecommendations?: boolean;
+  counsellingLocked?: boolean;
+  onCounsellingAuthRequired?: (state: {
+    profile: StudentProfile;
+    conversation: ConversationEntry[];
+    nextStep: JourneyStep;
+  }) => void;
 }) {
   const [messages, setMessages] = useState<ChatMsg[]>(() => {
     const restored = initialMessages ?? (mode === 'guest' ? readGuestConversation() : []);
@@ -716,6 +725,12 @@ export function ChatCounsellor({
   const answeredQuestionRef = useRef<number | null>(null);
   const attachmentUrlsRef = useRef<string[]>([]);
   const previousRoleRef = useRef(role);
+  const messagesRef = useRef<ChatMsg[]>(messages);
+  const profileRef = useRef(profile);
+  const counsellingLockedRef = useRef(counsellingLocked);
+  const counsellingGateNotifiedRef = useRef(false);
+  profileRef.current = profile;
+  counsellingLockedRef.current = counsellingLocked;
 
   useEffect(() => () => {
     attachmentUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
@@ -766,24 +781,50 @@ export function ChatCounsellor({
       ? answerTranscriptRef.current
       : msg.text;
     if (msg.role === 'user') answerTranscriptRef.current = null;
-    setMessages((m) => [...m, { ...msg, text, id: mid++ }]);
+    const next = [...messagesRef.current, { ...msg, text, id: mid++ }];
+    messagesRef.current = next;
+    setMessages(next);
+  };
+
+  const notifyCounsellingAuth = (currentProfile: StudentProfile) => {
+    if (mode !== 'guest' || existingAccount) return;
+    if (!counsellingLockedRef.current && !needsCounsellingAuth(currentProfile, false)) return;
+    if (counsellingGateNotifiedRef.current) return;
+    counsellingGateNotifiedRef.current = true;
+    onCounsellingAuthRequired?.({
+      profile: currentProfile,
+      conversation: messagesRef.current.map(serializeMessage),
+      nextStep: getNextJourneyStep(currentProfile),
+    });
   };
 
   const junoSays = (delay: number, msg: Omit<ChatMsg, 'id'>, onShown?: () => void) => {
     setTyping(true);
     return window.setTimeout(() => {
       setTyping(false);
+      if (mode === 'guest' && !existingAccount) {
+        const currentProfile = profileRef.current;
+        if (counsellingLockedRef.current || needsCounsellingAuth(currentProfile, false)) {
+          notifyCounsellingAuth(currentProfile);
+          return;
+        }
+      }
       push(msg);
       onShown?.();
     }, delay);
   };
 
   const resetChat = () => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     onReset?.();
     attachmentUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     attachmentUrlsRef.current = [];
     setProfile({ ...START_PROFILE });
     setSelectedLocations([]);
+    messagesRef.current = [];
     setMessages([]);
     setError('');
     setNotice('');
@@ -1265,6 +1306,10 @@ export function ChatCounsellor({
   };
 
   const onFileUpload = (file: File) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     const uploadQuestion = currentQuestion;
     if (!uploadQuestion || uploadQuestion.step !== 'upload' || answeredQuestionRef.current === uploadQuestion.id) return;
     const res = validateFile(file);
@@ -1513,6 +1558,10 @@ export function ChatCounsellor({
   };
 
   const toggleMultiChip = (msg: ChatMsg, value: string) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     if (msg.step === 'location') {
       if (value === LOCATION_ROUTE_VALUES.helpChooseCountry || value === 'Other countries') {
         if (currentQuestion?.id !== msg.id || answeredQuestionRef.current === msg.id) return;
@@ -1533,6 +1582,10 @@ export function ChatCounsellor({
   };
 
   const onConfirmMulti = (msg: ChatMsg) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     if (msg.step === 'location') {
       if (selectedLocations.length === 0) {
         setError('Select at least one country or click "Help me choose".');
@@ -1634,6 +1687,10 @@ export function ChatCounsellor({
         }
         const roleIntro = getRoleIntroStep(role, startingProfile);
         const nextStep = getNextJourneyStep(startingProfile);
+        if (mode === 'guest' && !existingAccount && needsCounsellingAuth(startingProfile, false)) {
+          notifyCounsellingAuth(startingProfile);
+          return;
+        }
         const message = roleIntro
           ? {
               role: 'juno' as const,
@@ -2239,6 +2296,7 @@ export function ChatCounsellor({
   const resumeThread = (thread: SearchThread) => {
     const restored = thread.messages.map((message) => ({ ...message, id: mid++ }));
     const lastMessage = restored[restored.length - 1];
+    messagesRef.current = restored;
     setMessages(restored);
     setProfile(thread.profile);
     setSelectedLocations([]);
@@ -2256,6 +2314,10 @@ export function ChatCounsellor({
   };
 
   const editFlowStep = (stepKey: string) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     const field = FLOW_STEP_FIELDS[stepKey];
     if (!field) {
       setNotice('That step has no short answer to change. Type your update in the chat instead.');
@@ -2267,6 +2329,10 @@ export function ChatCounsellor({
   };
 
   const onChip = (msg: ChatMsg, value: string) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     if (msg.multi) {
       toggleMultiChip(msg, value);
       return;
@@ -2428,6 +2494,10 @@ export function ChatCounsellor({
   };
 
   const onInput = (msg: ChatMsg, value: string) => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return;
+    }
     if (['student-name', 'parent-name', 'parent-relationship'].includes(msg.step ?? '')) {
       return onRoleIntroForm(msg.step as RoleIntroStep, value);
     }
@@ -2468,6 +2538,10 @@ export function ChatCounsellor({
   const currentQuestion = [...messages].reverse().find((message) => message.role === 'juno') ?? null;
 
   const submitAnswer = (question: ChatMsg | null, rawAnswer: string): boolean => {
+    if (counsellingLockedRef.current) {
+      notifyCounsellingAuth(profileRef.current);
+      return false;
+    }
     const answer = rawAnswer.trim();
     if (!question || !answer || question.id !== currentQuestion?.id || answeredQuestionRef.current === question.id) return false;
     const dispatch = (handler: () => void) => {

@@ -8,7 +8,15 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { ChatCounsellor } from './ChatCounsellor';
 import { GuestExplore } from './GuestExplore';
-import type { Recommendation, StudentProfile } from '../types';
+import type { ConversationEntry, Recommendation, StudentProfile } from '../types';
+import { getNextJourneyStep, type JourneyStep } from '../lib/journey';
+import {
+  getPendingCounselling,
+  markCounsellingGateRequired,
+  needsCounsellingAuth,
+  readStoredGuestConversation,
+  savePendingCounselling,
+} from '../lib/counsellingAccess';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
 import type { AudienceRole } from '../lib/roles';
@@ -87,12 +95,19 @@ export function GuestCounsellor({
   existingAccount = false,
   role,
   onRoleChange,
+  onCounsellingAuthRequired,
 }: {
   initialPrompt: string;
   onSignupReady: (profile: StudentProfile, sessionId: string) => void;
   existingAccount?: boolean;
   role: AudienceRole;
   onRoleChange: (role: AudienceRole) => void;
+  onCounsellingAuthRequired?: (state: {
+    profile: StudentProfile;
+    role: AudienceRole;
+    conversation: ConversationEntry[];
+    nextStep: JourneyStep;
+  }) => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<StudentProfile>(emptyProfile());
@@ -104,8 +119,13 @@ export function GuestCounsellor({
   const [sessionError, setSessionError] = useState('');
   const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
   const profileRef = useRef(profile);
+  const roleRef = useRef(role);
+  const onCounsellingAuthRequiredRef = useRef(onCounsellingAuthRequired);
+  const gateNotifiedRef = useRef(false);
   const sessionIdRef = useRef<string>('');
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  roleRef.current = role;
+  onCounsellingAuthRequiredRef.current = onCounsellingAuthRequired;
 
   useEffect(() => {
     let cancelled = false;
@@ -164,6 +184,53 @@ export function GuestCounsellor({
   const handleRecommendations = (newRecs: Recommendation[]) => {
     setRecs(newRecs);
   };
+
+  const notifyCounsellingGate = (
+    gateProfile: StudentProfile,
+    conversation: ConversationEntry[],
+    nextStep: JourneyStep,
+  ) => {
+    if (existingAccount || gateNotifiedRef.current) return;
+    gateNotifiedRef.current = true;
+    try {
+      saveGuestState(
+        gateProfile,
+        saved,
+        compareIds,
+        recs.map((recommendation) => recommendation.college.id),
+        roleRef.current,
+      );
+      localStorage.setItem('askjuno_guest_conversation', JSON.stringify(conversation));
+      setSessionError('');
+    } catch {
+      setSessionError('Your browser could not save the latest changes. Check local storage availability and retry.');
+    }
+    savePendingCounselling({
+      profile: gateProfile,
+      role: roleRef.current,
+      conversation,
+      nextStep,
+    });
+    markCounsellingGateRequired();
+    onCounsellingAuthRequiredRef.current?.({
+      profile: gateProfile,
+      role: roleRef.current,
+      conversation,
+      nextStep,
+    });
+  };
+
+  useEffect(() => {
+    if (loading || existingAccount) return;
+    if (gateNotifiedRef.current) return;
+    if (!needsCounsellingAuth(profile, false)) return;
+    const pending = getPendingCounselling();
+    const conversation = pending && pending.conversation.length > 0
+      ? pending.conversation
+      : readStoredGuestConversation();
+    notifyCounsellingGate(profile, conversation, getNextJourneyStep(profile));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, existingAccount, profile]);
 
   const handleComplete = (finalProfile: StudentProfile) => {
     try {
@@ -290,6 +357,10 @@ export function GuestCounsellor({
             setShowExplore(false);
           }}
           deferInitialRecommendations={showExplore}
+          counsellingLocked={!existingAccount && needsCounsellingAuth(profile, false)}
+          onCounsellingAuthRequired={({ profile: gateProfile, conversation, nextStep }) =>
+            notifyCounsellingGate(gateProfile, conversation, nextStep)
+          }
         />
       </div>
       <div className={showExplore ? '' : 'hidden'}>

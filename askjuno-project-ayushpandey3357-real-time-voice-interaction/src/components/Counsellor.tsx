@@ -19,6 +19,7 @@ import { buildChatPreferencesUpdate, buildChatProfileUpdate } from '../lib/profi
 import type { AccountState } from '../types';
 import type { AudienceRole } from '../lib/roles';
 import type { SavedReport } from '../lib/reportHistory';
+import type { PendingCounselling } from '../lib/counsellingAccess';
 
 function emptyProfile(): StudentProfile {
   return {
@@ -89,22 +90,28 @@ function nextStepKey(profile: StudentProfile): string {
 export function Counsellor({
   onNavigate,
   role = 'student',
+  resumeCounselling,
+  onResumeCounsellingHandled,
 }: {
   onNavigate: (k: NavKey) => void;
   role?: AudienceRole;
+  resumeCounselling?: PendingCounselling;
+  onResumeCounsellingHandled?: () => void;
 }) {
   const { user, accountState, saveAccountState } = useAuth();
   const [loading, setLoading] = useState(true);
   const [accountSaveError, setAccountSaveError] = useState('');
   const [profile, setProfile] = useState<StudentProfile>(() => ({
     ...emptyProfile(),
-    ...accountState?.profile,
+    ...(resumeCounselling?.profile ?? accountState?.profile),
   }));
   const [saved, setSaved] = useState<Set<string>>(() => new Set(accountState?.savedCollegeIds ?? []));
   const [compareIds, setCompareIds] = useState<string[]>(accountState?.comparedCollegeIds ?? []);
   const [restoredState, setRestoredState] = useState<AccountState | null>(accountState);
   const [hasPrior, setHasPrior] = useState(false);
-  const [resumeMode, setResumeMode] = useState(false);
+  const [resumeMode, setResumeMode] = useState(Boolean(resumeCounselling));
+  const resumeRef = useRef(resumeCounselling);
+  resumeRef.current = resumeCounselling;
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snapshotRef = useRef<AccountState>(accountState ?? {
     version: 1,
@@ -148,22 +155,44 @@ export function Counsellor({
     Promise.all([api.journey.get(), api.account.state()]).then(([res, stateRes]) => {
       if (cancelled) return;
       const restored = stateRes.state;
-      snapshotRef.current = restored;
-      setRestoredState(restored);
+      const pendingResume = resumeRef.current;
       const loaded = toProfile(
         res.profile,
         res.preferences,
         user?.fullName || '',
         roleRef.current,
-        restored?.profile,
+        pendingResume?.profile ?? restored?.profile,
       );
       const hasProgress = !!(
         res.progress &&
         (res.progress.completedSteps || '').split(',').filter(Boolean).length > 0
       );
-      if (hasProgress || hasAnyAnswer(loaded)) {
-        setHasPrior(true);
-        setProfile(loaded);
+      if (pendingResume) {
+        const nextState: AccountState = {
+          ...snapshotRef.current,
+          ...(restored ?? {}),
+          role: pendingResume.role,
+          profile: pendingResume.profile,
+          conversation: pendingResume.conversation,
+        };
+        snapshotRef.current = nextState;
+        setRestoredState(nextState);
+        setProfile({ ...emptyProfile(), ...pendingResume.profile });
+        setHasPrior(false);
+        setResumeMode(true);
+        queueSnapshotSave({
+          role: pendingResume.role,
+          profile: pendingResume.profile,
+          conversation: pendingResume.conversation,
+        });
+        onResumeCounsellingHandled?.();
+      } else {
+        snapshotRef.current = restored;
+        setRestoredState(restored);
+        if (hasProgress || hasAnyAnswer(loaded)) {
+          setHasPrior(true);
+          setProfile(loaded);
+        }
       }
       if (restored) {
         setSaved(new Set(restored.savedCollegeIds));

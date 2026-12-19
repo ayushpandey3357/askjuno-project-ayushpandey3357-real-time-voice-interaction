@@ -10,6 +10,12 @@ import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './lib/auth';
 import { api, replayPendingSearch } from './lib/api';
 import { getPendingSearch } from './lib/pendingSearch';
+import {
+  clearCounsellingGateFlag,
+  clearPendingCounselling,
+  getPendingCounselling,
+  type PendingCounselling,
+} from './lib/counsellingAccess';
 import { MobileNav, NAV_ITEMS, Sidebar, type JourneyStep, type NavKey } from './components/Sidebar';
 import { getJourneyProgressSummary } from './lib/journeyProgress';
 import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
@@ -52,6 +58,24 @@ function withProfileDefaults(profile: Partial<StudentProfile> | null | undefined
   };
 }
 
+// The signup screen needs a profile prop even when the guest reaches auth from
+// the search-limit modal instead of the counselling gate.
+function readGuestSignupProfile(): StudentProfile {
+  try {
+    const raw = localStorage.getItem('askjuno_guest_data');
+    if (raw) {
+      const stored = JSON.parse(raw) as { profile?: Partial<StudentProfile> } | null;
+      if (stored?.profile && typeof stored.profile === 'object') {
+        return withProfileDefaults(stored.profile);
+      }
+    }
+  } catch {
+    /* fall back to the pending counselling profile or an empty profile */
+  }
+  const pending = getPendingCounselling();
+  return withProfileDefaults(pending?.profile);
+}
+
 type GuestView = 'landing' | 'guest' | 'signup' | 'auth';
 type View = GuestView | NavKey;
 
@@ -74,6 +98,8 @@ function AppShell() {
   const [signupProfile, setSignupProfile] = useState<StudentProfile | null>(null);
   const [guestSearchesUsed, setGuestSearchesUsed] = useState(0);
   const [guestSearchLimitOpen, setGuestSearchLimitOpen] = useState(false);
+  const [counsellingGate, setCounsellingGate] = useState<{ profile: StudentProfile; role: AudienceRole } | null>(null);
+  const [counsellingResume, setCounsellingResume] = useState<PendingCounselling | null>(null);
   const [pendingSearchLoading, setPendingSearchLoading] = useState(false);
   const [pendingSearchResults, setPendingSearchResults] = useState<any>(null);
   const [pendingSearchError, setPendingSearchError] = useState('');
@@ -82,6 +108,7 @@ function AppShell() {
   useEffect(() => {
     if (user) {
       setGuestSearchLimitOpen(false);
+      setCounsellingGate(null);
       return;
     }
     let cancelled = false;
@@ -110,6 +137,8 @@ function AppShell() {
     setDashboardOpen(false);
     setRoleWasSelected(false);
     setSignupProfile(null);
+    setCounsellingGate(null);
+    setCounsellingResume(null);
     setView('landing');
   };
 
@@ -240,7 +269,12 @@ function AppShell() {
                   onRoleChange={changeAudienceRole}
                   onSignupReady={() => setView('dashboard')}
                 />
-              : <Counsellor onNavigate={navigate} role={activeRole} />)}
+              : <Counsellor
+                  onNavigate={navigate}
+                  role={activeRole}
+                  resumeCounselling={counsellingResume ?? undefined}
+                  onResumeCounsellingHandled={() => setCounsellingResume(null)}
+                />)}
             {!isLocalDemo && activeView === 'profile' && <Profile />}
             {!isLocalDemo && activeView === 'colleges' && <MyColleges onNavigate={navigate} />}
             {!isLocalDemo && activeView === 'compare' && <Compare onNavigate={navigate} />}
@@ -269,6 +303,16 @@ function AppShell() {
     setView('signup');
   };
 
+  const onCounsellingAuthRequired = (state: {
+    profile: StudentProfile;
+    role: AudienceRole;
+  }) => {
+    setCounsellingGate({ profile: state.profile, role: state.role });
+    setSignupProfile(state.profile);
+    setRoleWasSelected(true);
+    setAudienceRole(state.role);
+  };
+
   const onLoggedIn = () => {
     const pending = getPendingSearch();
     if (pending) {
@@ -280,6 +324,16 @@ function AppShell() {
         if (data) setPendingSearchResults(data);
         else setPendingSearchError('Could not replay the pending search. Please try again.');
       });
+    }
+    const pendingCounselling = getPendingCounselling();
+    if (pendingCounselling) {
+      setCounsellingResume(pendingCounselling);
+      clearPendingCounselling();
+      clearCounsellingGateFlag();
+      setCounsellingGate(null);
+      setSignupProfile(null);
+      setView('counsellor');
+      return;
     }
     // The auth user is set; re-render will show the dashboard.
     setView('dashboard');
@@ -353,7 +407,36 @@ function AppShell() {
               </button>
               <button
                 type="button"
-                onClick={() => { setGuestSearchLimitOpen(false); setView('signup'); }}
+                onClick={() => { setGuestSearchLimitOpen(false); setSignupProfile(readGuestSignupProfile()); setView('signup'); }}
+                className="flex-1 rounded-xl border border-neutral-300 px-4 py-2.5 text-sm font-semibold text-neutral-800 hover:bg-neutral-50"
+              >
+                Create Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {view === 'guest' && counsellingGate && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="counselling-auth-title">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h2 id="counselling-auth-title" className="text-lg font-semibold text-neutral-900">
+              Continue your admission journey
+            </h2>
+            <p className="mt-2 text-sm text-neutral-600">
+              Create a free account or log in to continue your personalised admission journey.
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() => { setView('auth'); }}
+                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => { setSignupProfile(counsellingGate.profile); setView('signup'); }}
                 className="flex-1 rounded-xl border border-neutral-300 px-4 py-2.5 text-sm font-semibold text-neutral-800 hover:bg-neutral-50"
               >
                 Create Account
@@ -400,6 +483,7 @@ function AppShell() {
             role={activeRole}
             onRoleChange={changeAudienceRole}
             onSignupReady={onSignupReady}
+            onCounsellingAuthRequired={onCounsellingAuthRequired}
           />
         )}
 

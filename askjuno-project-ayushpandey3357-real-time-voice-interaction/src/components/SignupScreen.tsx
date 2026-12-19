@@ -14,6 +14,7 @@ import { Button } from './ui';
 import type { StudentProfile } from '../types';
 import type { AudienceRole } from '../lib/roles';
 import { clearGuestAccountData, hasGuestAccountData, readGuestAccountState } from '../lib/accountState';
+import { getPendingCounselling } from '../lib/counsellingAccess';
 
 type Mode = 'signup' | 'login';
 
@@ -94,8 +95,15 @@ export function SignupScreen({
     setLoginLoading(true);
     try {
       await login(loginEmail.trim(), loginPassword);
-      setLoginLoading(false);
       const localState = readGuestAccountState(role, profile);
+      if (getPendingCounselling() && hasGuestAccountData(localState)) {
+        await mergeAccountState(localState);
+        clearGuestAccountData();
+        setLoginLoading(false);
+        onLoggedIn();
+        return;
+      }
+      setLoginLoading(false);
       if (hasGuestAccountData(localState)) {
         setGuestState(localState);
         setShowMerge(true);
