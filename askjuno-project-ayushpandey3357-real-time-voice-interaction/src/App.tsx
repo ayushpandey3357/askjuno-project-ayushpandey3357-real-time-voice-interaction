@@ -114,13 +114,23 @@ function AppShell() {
     let cancelled = false;
     const load = () => {
       api.guest.searchStatus()
-        .then((status) => { if (!cancelled) setGuestSearchesUsed(status.searchesUsed || 0); })
+        .then((status) => {
+          if (cancelled) return;
+          setGuestSearchesUsed(status.searchesUsed || 0);
+          if (!status.authenticated && !status.unlimited && (status.searchesUsed || 0) >= 3) {
+            setGuestSearchLimitOpen(true);
+          }
+        })
         .catch(() => {});
     };
     load();
     const onUpdate = (event: Event) => {
-      const detail = (event as CustomEvent).detail as { searchesUsed?: number } | undefined;
-      if (typeof detail?.searchesUsed === 'number') setGuestSearchesUsed(detail.searchesUsed);
+      const detail = (event as CustomEvent).detail as { searchesUsed?: number; searchLimit?: number } | undefined;
+      if (typeof detail?.searchesUsed === 'number') {
+        setGuestSearchesUsed(detail.searchesUsed);
+        const limit = typeof detail.searchLimit === 'number' ? detail.searchLimit : 3;
+        if (detail.searchesUsed >= limit) setGuestSearchLimitOpen(true);
+      }
     };
     const onLimit = () => setGuestSearchLimitOpen(true);
     window.addEventListener('askjuno:guest-search-updated', onUpdate);
@@ -387,7 +397,8 @@ function AppShell() {
       {guestSearchLimitOpen && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-semibold text-neutral-900">You've used your 3 free searches. Please log in or create an account to continue.</h2>
+            <h2 className="text-lg font-semibold text-neutral-900">You've used all 3 free searches</h2>
+            <p className="mt-2 text-sm text-neutral-600">Create an account or log in to continue exploring universities.</p>
             {(() => {
               const pending = getPendingSearch();
               if (!pending) return null;

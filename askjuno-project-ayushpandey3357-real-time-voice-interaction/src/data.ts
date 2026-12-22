@@ -93,6 +93,14 @@ export const COURSES: CourseCategory[] = [
 
 export const INDIA_REGIONS = ['North', 'South', 'East', 'West', 'Central'];
 
+// Normalise small spelling variants returned by MeetUniversity to one canonical
+// country name. Keep this rule minimal and do not add a country catalogue.
+export function normalizeCountryName(name: string): string {
+  const trimmed = String(name || '').trim();
+  if (/^netherland$/i.test(trimmed)) return 'Netherlands';
+  return trimmed;
+}
+
 // Maps MeetUniversity portal country names (returned by /lookups/countries) to
 // the short labels used in the Ask Juno chat. Unknown names are kept as-is.
 export const PORTAL_COUNTRY_NAME_TO_ASK: Record<string, string> = {
@@ -122,7 +130,7 @@ export const PORTAL_COUNTRY_NAME_TO_ASK: Record<string, string> = {
 };
 
 export function askCountryNameFromPortal(name: string): string {
-  const trimmed = String(name || '').trim();
+  const trimmed = normalizeCountryName(name);
   return PORTAL_COUNTRY_NAME_TO_ASK[trimmed] || trimmed;
 }
 

@@ -49,6 +49,7 @@ import {
 } from '../lib/report';
 import {
   askCountryNameFromPortal,
+  normalizeCountryName,
   ACCOMMODATION_OPTIONS,
   abroadCostFloorINR,
   budgetLabelFor,
@@ -528,7 +529,7 @@ function openingMessage(
               `This is a preliminary profile-fit evaluation, not a formal psychometric test or an admission prediction.\n\n` +
               `Question 1 of 4 (Academic Background): ${prompt.question}` +
               (stage === 'postgraduate'
-                ? ` Use ${possessive} bachelor's degree details for ${profile.level}.`
+                ? ` Use ${possessive} previous Bachelor's degree details for the ${profile.level} programme; this does not change the selected target programme.`
                 : stage === 'doctoral'
                   ? ` Use ${possessive} master's degree details for ${profile.level}.`
                   : ''),
@@ -776,11 +777,26 @@ export function ChatCounsellor({
       try {
         const res = await api.portal.lookup('countries');
         const items = readPortalItemsResponse<any>(res);
-        const countries = items
-          .map((item) => (item && typeof item === 'object' ? (item.name ?? item.country ?? item.label ?? item.value) : item))
-          .map((value) => askCountryNameFromPortal(String(value ?? '').trim()))
-          .filter(Boolean);
-        const unique = Array.from(new Set(countries));
+        const excludedCountryNames = new Set([
+          'deadline passed',
+          'search and selection (non-tie-up)',
+        ]);
+        const countries = [];
+        const seen = new Set();
+        for (const item of items) {
+          const rawName = String(
+            item && typeof item === 'object'
+              ? (item.name ?? item.country ?? item.label ?? item.value)
+              : item,
+          ).trim();
+          if (!rawName || excludedCountryNames.has(rawName.toLowerCase())) continue;
+          const country = askCountryNameFromPortal(normalizeCountryName(rawName));
+          const key = country.trim().toLowerCase();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          countries.push(country);
+        }
+        const unique = countries;
         if (!cancelled) {
           setSupportedAbroadCountries(unique);
           SUPPORTED_ABROAD_COUNTRIES = unique;

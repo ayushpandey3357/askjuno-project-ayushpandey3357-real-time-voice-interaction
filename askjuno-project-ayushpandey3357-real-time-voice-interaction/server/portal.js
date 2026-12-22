@@ -184,6 +184,13 @@ export function mapPortalCountryFilter(destination, location, supportedCountries
   return supportedInternational.join(',');
 }
 
+function normalizeCountryName(value) {
+  const trimmed = String(value || '').trim();
+  // Minimal spelling normalization for MeetUniversity's country list.
+  if (/^netherland$/i.test(trimmed)) return 'Netherlands';
+  return trimmed;
+}
+
 let supportedCountriesCache = null;
 let supportedCountriesPromise = null;
 
@@ -197,12 +204,25 @@ export async function fetchSupportedPortalCountries() {
     try {
       const data = await fetchLookup('countries');
       if (!data || !Array.isArray(data.items)) return [];
-      const countries = data.items
-        .map((item) => (item && typeof item === 'object'
-          ? (item.name ?? item.country ?? item.label ?? item.value)
-          : item))
-        .map((value) => String(value ?? '').trim())
-        .filter(Boolean);
+      const excludedCountryNames = new Set([
+        'deadline passed',
+        'search and selection (non-tie-up)',
+      ]);
+      const countries = [];
+      const seen = new Set();
+      for (const item of data.items) {
+        const value = normalizeCountryName(
+          (item && typeof item === 'object')
+            ? (item.name ?? item.country ?? item.label ?? item.value)
+            : item,
+        );
+        if (!value) continue;
+        if (excludedCountryNames.has(value.toLowerCase())) continue;
+        const key = value.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        countries.push(value);
+      }
       supportedCountriesCache = {
         expiresAt: Date.now() + CACHE_TTL_MS,
         countries,

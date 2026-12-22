@@ -13,7 +13,7 @@ import { ACCOMMODATION_OPTIONS } from '../data';
 import { academicStage, examPlaceholder, qualificationPlaceholder } from '../lib/academicLevel';
 import type { ProgrammeLevel, CourseCategory } from '../types';
 
-const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", "Master's", 'PG Diploma', 'PhD'];
+const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", 'MBA', "Master's", 'PG Diploma', 'PhD'];
 const COURSES: CourseCategory[] = ['Engineering', 'Computer Science', 'Management', 'Medical', 'Arts', 'Commerce', 'Science', 'Law', 'Other'];
 
 export function Profile() {
@@ -257,7 +257,7 @@ export function Profile() {
           <Field label="Nationality">
             <input value={nationality} onChange={(e) => setNationality(e.target.value)} placeholder="e.g. India" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
-          <Field label="Programme level">
+          <Field label="Target programme level">
             <select value={programme} onChange={(e) => setProgramme(e.target.value)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400">
               <option value="">Select…</option>
               {PROGRAMMES.map((p) => <option key={p} value={p}>{p}</option>)}

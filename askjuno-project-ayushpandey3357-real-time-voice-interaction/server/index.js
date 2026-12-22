@@ -186,7 +186,11 @@ function guestSearchGuard(shouldCount) {
     if (shouldCount(req)) {
       const originalJson = res.json.bind(res);
       res.json = async (body) => {
-        if (res.statusCode >= 200 && res.statusCode < 400) {
+        const isSuccessfulSearchResponse =
+          !body || typeof body !== 'object' || Array.isArray(body)
+            ? true
+            : body.success !== false && body.available !== false && body.enabled !== false;
+        if (res.statusCode >= 200 && res.statusCode < 400 && isSuccessfulSearchResponse) {
           try {
             const updated = await prisma.guestSearchUsage.update({
               where: { id: guestId },
