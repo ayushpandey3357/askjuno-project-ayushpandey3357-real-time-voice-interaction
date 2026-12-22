@@ -302,7 +302,7 @@ function httpError(status, message) {
   return error;
 }
 
-async function portalRequest(pathname, { method = 'GET', body, token, params } = {}) {
+async function portalRequest(pathname, { method = 'GET', body, token, params, retry = true } = {}, attempt = 0) {
   const url = new URL(BASE_URL + pathname);
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
@@ -321,11 +321,21 @@ async function portalRequest(pathname, { method = 'GET', body, token, params } =
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (error) {
+    if (retry && attempt < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return portalRequest(pathname, { method, body, token, params, retry }, attempt + 1);
+    }
     throw httpError(503, `MeetUniversity unreachable: ${error.message}`);
   }
 
   const data = await res.json().catch(() => null);
   if (!res.ok) {
+    // Retry transient upstream failures once. Auth/permission/not-found
+    // responses are handled by their specific callers and are not retried.
+    if (retry && attempt < 1 && (res.status >= 500 || res.status === 429 || res.status === 408)) {
+      await new Promise((resolve) => setTimeout(resolve, res.status === 429 ? 750 : 300));
+      return portalRequest(pathname, { method, body, token, params, retry }, attempt + 1);
+    }
     const detail = typeof data?.error === 'string' ? data.error : (typeof data?.message === 'string' ? data.message : `returned ${res.status}`);
     throw httpError(res.status, `MeetUniversity ${pathname} ${detail}`);
   }
@@ -403,14 +413,15 @@ async function getAccessToken(forceRefresh = false) {
   }
 }
 
-async function authorizedGet(pathname, params) {
+async function authorizedGet(pathname, params, options = {}) {
   if (!meetUniversityEnabled()) throw httpError(503, 'MeetUniversity not configured');
+  const retry = options.retry !== false;
   const token = await getAccessToken();
   try {
-    return await portalRequest(pathname, { token, params });
+    return await portalRequest(pathname, { token, params, retry });
   } catch (error) {
     if (error.status !== 401) throw error;
-    return portalRequest(pathname, { token: await getAccessToken(true), params });
+    return portalRequest(pathname, { token: await getAccessToken(true), params, retry });
   }
 }
 
@@ -596,23 +607,34 @@ function cacheSet(key, value) {
 }
 
 let universitiesCache = null; // { expiresAt, byId }
+let universitiesPromise = null;
 async function fetchAllUniversities() {
   if (universitiesCache && Date.now() < universitiesCache.expiresAt) {
     return universitiesCache.byId;
   }
-  const byId = new Map();
-  let offset = 0;
-  for (let page = 0; page < 12; page += 1) {
-    const data = await authorizedGet('/universities', { limit: PAGE_LIMIT, offset });
-    const items = Array.isArray(data?.items) ? data.items : [];
-    for (const u of items) byId.set(String(u.id), u);
-    if (items.length < PAGE_LIMIT) break;
-    offset += PAGE_LIMIT;
-    const total = Number(data?.total);
-    if (Number.isFinite(total) && byId.size >= total) break;
+  if (universitiesPromise) return universitiesPromise;
+
+  universitiesPromise = (async () => {
+    const byId = new Map();
+    let offset = 0;
+    for (let page = 0; page < 12; page += 1) {
+      const data = await authorizedGet('/universities', { limit: PAGE_LIMIT, offset });
+      const items = Array.isArray(data?.items) ? data.items : [];
+      for (const u of items) byId.set(String(u.id), u);
+      if (items.length < PAGE_LIMIT) break;
+      offset += PAGE_LIMIT;
+      const total = Number(data?.total);
+      if (Number.isFinite(total) && byId.size >= total) break;
+    }
+    universitiesCache = { expiresAt: Date.now() + CACHE_TTL_MS, byId };
+    return byId;
+  })();
+
+  try {
+    return await universitiesPromise;
+  } finally {
+    universitiesPromise = null;
   }
-  universitiesCache = { expiresAt: Date.now() + CACHE_TTL_MS, byId };
-  return byId;
 }
 
 async function fetchCoursesRaw(params) {
@@ -780,7 +802,7 @@ export async function fetchLookup(type, { throwOnError = false } = {}) {
   const clean = String(type).trim().toLowerCase();
   if (!ALLOWED_LOOKUPS.has(clean)) return null;
   try {
-    return await authorizedGet(`/lookups/${clean}`);
+    return await authorizedGet(`/lookups/${clean}`, {}, { retry: false });
   } catch (error) {
     if (throwOnError) throw error;
     return null;
@@ -885,6 +907,7 @@ export function resetPortalStateForTests() {
   tokenCache = null;
   tokenPromise = null;
   universitiesCache = null;
+  universitiesPromise = null;
   supportedCountriesCache = null;
   supportedCountriesPromise = null;
   cache.clear();

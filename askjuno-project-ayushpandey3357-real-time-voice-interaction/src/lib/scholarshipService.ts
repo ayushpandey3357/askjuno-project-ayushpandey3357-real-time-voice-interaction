@@ -6,6 +6,7 @@
 // and in-flight promise keep screens from making duplicate requests.
 // ============================================================================
 import { api, ApiError, type ScholarshipListResponse, type ScholarshipRecord } from './api.ts';
+import { isPlaceholderUrl } from './funding.ts';
 import type { Scholarship, StudentProfile } from '../types.ts';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -72,6 +73,32 @@ export function filterScholarshipsForDestination(
   return scholarships.filter((s) =>
     destination === 'Abroad' ? s.forAbroad : !s.forAbroad || destination === 'Both',
   );
+}
+
+export function isScholarshipPlaceholder(scholarship: Scholarship): boolean {
+  return isPlaceholderUrl(scholarship.link)
+    || /destination university scholarship/i.test(scholarship.name);
+}
+
+export function filterScholarshipsForLevel(
+  scholarships: Scholarship[],
+  level: string,
+): Scholarship[] {
+  const normalizedLevel = String(level || '').toLowerCase();
+  const postgraduate = /master|postgraduate|mba|m\.?tech|mca|msc|ma|phd/i.test(normalizedLevel);
+  const undergraduate = /bachelor|undergraduate|b\.?tech|bba|bca|diploma/i.test(normalizedLevel);
+  return scholarships.filter((scholarship) => {
+    const eligibility = String(scholarship.eligibility || '').toLowerCase();
+    if (postgraduate && /(bachelor|undergraduate|12th|secondary|high school)/i.test(eligibility)
+        && !/(postgraduate|master|graduate|mba)/i.test(eligibility)) {
+      return false;
+    }
+    if (undergraduate && /(postgraduate|master|phd|doctoral)/i.test(eligibility)
+        && !/(bachelor|undergraduate)/i.test(eligibility)) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function degradedFromCache(): ScholarshipListResult | null {

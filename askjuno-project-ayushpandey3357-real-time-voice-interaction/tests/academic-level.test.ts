@@ -171,7 +171,7 @@ test('MBA asks for Bachelor\'s degree details and never asks Class 12 or diploma
 
 test('a pursuing postgraduate applicant can give expected graduation details and a CGPA', () => {
   let profile = readyProfile('MCA');
-  assert.equal(academicPrompt(profile, 'qualification').question, "What is your current or completed Bachelor's degree?");
+  assert.equal(academicPrompt(profile, 'qualification').question, "Most postgraduate programmes require a previous Bachelor's degree. Please share your previous qualification so I can assess your admission eligibility.");
 
   profile = answer(profile, 'qualification', 'BBA');
   profile = answer(profile, 'institution', 'Mumbai University');
@@ -204,7 +204,7 @@ test('other postgraduate programme names use the same adaptive Bachelor\'s degre
     // "Other" level with a named programme still resolves to the right stage.
     let profile = readyProfile('Other');
     const primary = academicPrompt(profile, 'qualification', 'student', { programme });
-    assert.equal(primary.question, "What is your current or completed Bachelor's degree?", programme);
+    assert.equal(primary.question, "Most postgraduate programmes require a previous Bachelor's degree. Please share your previous qualification so I can assess your admission eligibility.", programme);
     assert.ok(primary.chips.some((chip) => chip.value === 'B.Tech' || chip.value === 'BBA'), programme);
     assert.equal(primary.chips.some((chip) => /class 12|diploma/i.test(chip.value)), false, programme);
     const result = answerAcademicQuestion(profile, 'qualification', 'B.Com', { programme });

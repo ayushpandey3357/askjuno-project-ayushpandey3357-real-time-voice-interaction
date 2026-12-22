@@ -93,6 +93,8 @@ import {
 import { api } from '../lib/api';
 import {
   filterScholarshipsForDestination,
+  filterScholarshipsForLevel,
+  isScholarshipPlaceholder,
   loadScholarshipList,
   SCHOLARSHIPS_EMPTY_MESSAGE,
 } from '../lib/scholarshipService';
@@ -760,6 +762,7 @@ export function ChatCounsellor({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const profileEvaluationNoticeShownRef = useRef(false);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [supportedAbroadCountries, setSupportedAbroadCountries] = useState<string[]>([]);
   const [, setCountryLookupTick] = useState(0);
@@ -1678,7 +1681,10 @@ export function ChatCounsellor({
         });
         return;
       }
-      setNotice('Free Profile Evaluation unlocked and saved to your My AskJuno Dashboard.');
+      if (!profileEvaluationNoticeShownRef.current) {
+        profileEvaluationNoticeShownRef.current = true;
+        setNotice('Free Profile Evaluation unlocked and saved to your My AskJuno Dashboard.');
+      }
     }
 
     askAccommodationOrDiscover(nextProfile);
@@ -1830,7 +1836,10 @@ export function ChatCounsellor({
   };
 
   // 9. University Discovery
+  const recommendationsInFlightRef = useRef(false);
   const runRecommendations = (prof: StudentProfile, introPrefix?: string) => {
+    if (recommendationsInFlightRef.current) return;
+    recommendationsInFlightRef.current = true;
     setLoading(true);
     getColleges({
       destination: prof.destination,
@@ -1842,6 +1851,7 @@ export function ChatCounsellor({
     })
       .then((colleges) => {
         setLoading(false);
+        recommendationsInFlightRef.current = false;
         const recs = recommend(colleges, prof);
         onRecommendationsReady?.(recs);
         // When comparing India with abroad, show both sides instead of letting
@@ -1876,12 +1886,18 @@ export function ChatCounsellor({
       })
       .catch((error: unknown) => {
         setLoading(false);
+        recommendationsInFlightRef.current = false;
         if (error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 429) return;
+        const failureText = error instanceof CollegeProviderError
+          ? PORTAL_UNAVAILABLE_MESSAGE
+          : 'I had trouble loading university results just now. Please try again.';
+        const lastMessage = messages[messages.length - 1];
+        if (lastMessage?.role === 'juno' && lastMessage.text === failureText && lastMessage.showActions === 'retry') {
+          return;
+        }
         junoSays(700, {
           role: 'juno',
-          text: error instanceof CollegeProviderError
-            ? PORTAL_UNAVAILABLE_MESSAGE
-            : 'I had trouble loading university results just now. Please try again.',
+          text: failureText,
           step: 'colleges',
           showActions: 'retry',
         });
@@ -2040,7 +2056,12 @@ export function ChatCounsellor({
   }> => {
     const res = await loadScholarshipList();
     return {
-      rows: filterScholarshipsForDestination(res.scholarships, profile.destination),
+      rows: filterScholarshipsForLevel(
+        filterScholarshipsForDestination(res.scholarships, profile.destination).filter(
+          (scholarship) => !isScholarshipPlaceholder(scholarship),
+        ),
+        profile.level,
+      ),
       error: res.error,
       notice: res.notice,
     };
@@ -3038,7 +3059,16 @@ export function ChatCounsellor({
 
               {m.chips && (
                 <div className="flex flex-col gap-2">
-                  <div className="flex flex-wrap gap-2">
+                  <div
+                    className={
+                      m.step === 'specialization' &&
+                      (m.chips?.length ?? 0) === 2 &&
+                      m.chips?.some((chip) => chip.label === 'Not Sure Yet') &&
+                      m.chips?.some((chip) => chip.label === 'Keep it open')
+                        ? 'flex flex-col gap-2'
+                        : 'flex flex-wrap gap-2'
+                    }
+                  >
                     {m.chips.map((c) => {
                       const active =
                         m.multi &&

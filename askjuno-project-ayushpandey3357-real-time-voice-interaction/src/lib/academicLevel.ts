@@ -452,7 +452,7 @@ export function academicPrompt(
         stage === 'postgraduate' && (profile.level === 'MBA' || options.programme === 'MBA')
           ? "Most MBA programmes require a completed Bachelor's degree. To understand your eligibility, please tell me about your previous qualification."
           : stage === 'postgraduate'
-            ? `What is ${your} current or completed Bachelor's degree?`
+            ? "Most postgraduate programmes require a previous Bachelor's degree. Please share your previous qualification so I can assess your admission eligibility."
             : stage === 'doctoral'
               ? `What is ${your} current or completed Master's degree?`
               : `What is ${your} current or highest qualification?`;
