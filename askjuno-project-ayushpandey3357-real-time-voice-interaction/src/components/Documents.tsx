@@ -9,43 +9,54 @@ import { Card, EmptyState, LoadingState, Button } from './ui';
 export function Documents() {
   const [docs, setDocs] = useState<AcademicDocument[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [report, setReport] = useState<{ csv?: string; filename?: string; message?: string } | null>(null);
+  const [reportError, setReportError] = useState('');
   const [genLoading, setGenLoading] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
       const res = await api.documents.list();
       setDocs(res.documents);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your documents. Please try again.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const onUpload = async (file: File) => {
+    setError('');
     try {
       const res = await api.documents.upload(file);
       if (res.success) setDocs((d) => [res.document, ...d]);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not upload the document. Please try again.');
     }
   };
 
   const remove = async (id: string) => {
-    await api.documents.remove(id);
-    setDocs((d) => d.filter((x) => x.id !== id));
+    setError('');
+    try {
+      await api.documents.remove(id);
+      setDocs((d) => d.filter((x) => x.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove the document. Please try again.');
+    }
   };
 
   const generate = async () => {
     setGenLoading(true);
+    setReportError('');
     try {
       const res = await api.reports.generate();
       setReport({ csv: res.csv, filename: res.filename, message: `Generated via ${res.provider}.` });
     } catch (err) {
-      setReport({ message: err instanceof Error ? err.message : 'Generation failed.' });
+      setReportError(err instanceof Error ? err.message : 'Generation failed. Please try again.');
     } finally {
       setGenLoading(false);
     }
@@ -71,6 +82,13 @@ export function Documents() {
         <p className="text-sm text-neutral-500">Upload academic scorecards and generate admission reports.</p>
       </div>
 
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+        </div>
+      )}
+
       {/* Reports */}
       <Card>
         <h2 className="mb-2 text-sm font-semibold text-neutral-700">Admission report</h2>
@@ -78,6 +96,14 @@ export function Documents() {
         <Button onClick={generate} disabled={genLoading}>
           {genLoading ? 'Generating…' : <><Download className="size-4" /> Generate CSV report</>}
         </Button>
+        {reportError && (
+          <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+            <span className="flex-1">{reportError}</span>
+            <button type="button" onClick={() => void generate()} disabled={genLoading} className="shrink-0 font-semibold underline disabled:opacity-50">
+              Retry
+            </button>
+          </div>
+        )}
         {report && (
           <div className="mt-3 flex items-center gap-3 rounded-lg bg-emerald-50 p-3 text-sm">
             <FileText className="size-4 text-emerald-600" />
@@ -102,8 +128,10 @@ export function Documents() {
           </label>
         </div>
         {docs.length === 0 ? (
-          <EmptyState icon={<FileText className="size-8" />} title="No documents uploaded"
-            description="Upload your scorecards as PDF, PNG or JPEG to keep them securely stored." />
+          error ? null : (
+            <EmptyState icon={<FileText className="size-8" />} title="No documents uploaded"
+              description="Upload your scorecards as PDF, PNG or JPEG to keep them securely stored." />
+          )
         ) : (
           <div className="space-y-2">
             {docs.map((d) => (

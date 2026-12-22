@@ -2,10 +2,10 @@ const PROFILE_FIELDS = new Set([
   'destination', 'destinationRoute', 'location', 'budgetSkipped',
   'specialization', 'specializationSkipped', 'academicQualification',
   'qualificationSkipped', 'careerInterest', 'careerInterestSkipped',
-  'parentName', 'parentRelationship', 'level', 'course', 'budget',
+  'parentName', 'parentRelationship', 'level', 'programmeName', 'course', 'budget',
   'budgetCurrency', 'totalBudget', 'hostelBudget', 'needsScholarship',
   'marks', 'marksUploaded', 'scorecardSkipped', 'extractedMarks',
-  'marksVerified', 'accommodation', 'examName', 'passingYear',
+  'marksVerified', 'accommodation', 'accommodationSkipped', 'examName', 'passingYear',
   'entranceScore', 'studentName', 'studentEmail', 'phone', 'services',
   'servicesCompleted', 'profileFitAnswers',
   'unlockedBenefits', 'interestEvaluationCompleted', 'profileEvaluationRequested',
@@ -53,7 +53,7 @@ function cleanProfile(value) {
           .map(([name, answer]) => [name, cleanString(answer, 500)]),
       );
     } else if (key === 'academicDetails' && isRecord(field)) {
-      const allowed = ['qualification', 'graduationYear', 'universityBoard', 'percentageOrCgpa', 'backlogs', 'englishTestScore', 'gmatGreScore', 'workExperience'];
+      const allowed = ['qualification', 'degreeName', 'graduationStatus', 'graduationYear', 'universityBoard', 'percentageOrCgpa', 'specialization', 'class10Board', 'class10PassingYear', 'class10Percentage', 'bachelorDegreeName', 'bachelorInstitution', 'bachelorGraduationYear', 'bachelorPercentage', 'backlogs', 'englishTestScore', 'gmatGreScore', 'workExperience'];
       profile.academicDetails = Object.fromEntries(
         Object.entries(field)
           .filter(([name, val]) => allowed.includes(name) && typeof val === 'string')

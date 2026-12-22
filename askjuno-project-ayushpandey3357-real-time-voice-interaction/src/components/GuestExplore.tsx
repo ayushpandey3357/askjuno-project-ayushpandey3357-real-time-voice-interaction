@@ -15,12 +15,19 @@ import {
   ChevronDown,
   X,
   ExternalLink,
+  AlertTriangle,
 } from 'lucide-react';
 import { Card, Badge, EmptyState, LoadingState } from './ui';
 import { LOANS, displayUniversityName, formatFees } from '../data';
 import { isPlaceholderUrl } from '../lib/funding';
-import { fetchScholarships, filterScholarshipsForDestination } from '../lib/scholarshipService';
-import type { College, Recommendation, Scholarship, StudentProfile } from '../types';
+import {
+  filterScholarshipsForDestination,
+  INITIAL_SCHOLARSHIP_VIEW_STATE,
+  performScholarshipLoad,
+  SCHOLARSHIPS_EMPTY_MESSAGE,
+  type ScholarshipViewState,
+} from '../lib/scholarshipService';
+import type { College, Recommendation, StudentProfile } from '../types';
 import type { AudienceRole } from '../lib/roles';
 
 export function GuestExplore({
@@ -53,34 +60,18 @@ export function GuestExplore({
     .map((id) => recommendations.find((r) => r.college.id === id)?.college)
     .filter(Boolean) as College[];
 
-  const [scholarships, setScholarships] = useState<Scholarship[]>([]);
-  const [scholarshipsLoading, setScholarshipsLoading] = useState(true);
-  const [scholarshipsError, setScholarshipsError] = useState('');
-  const loadScholarships = useCallback(async (force = false) => {
-    setScholarshipsLoading(true);
-    setScholarshipsError('');
-    try {
-      setScholarships(await fetchScholarships({ force }));
-    } catch (error) {
-      setScholarshipsError(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Could not load scholarships from the Scholarship Engine. Try again.',
-      );
-      setScholarships([]);
-    } finally {
-      setScholarshipsLoading(false);
-    }
-  }, []);
+  const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(
+    INITIAL_SCHOLARSHIP_VIEW_STATE,
+  );
+  const loadScholarships = useCallback(
+    (force = false) => performScholarshipLoad(force, setScholarshipView),
+    [],
+  );
 
   useEffect(() => {
     void loadScholarships();
   }, [loadScholarships]);
 
-  const relevantScholarships: Scholarship[] = filterScholarshipsForDestination(
-    scholarships,
-    profile.destination,
-  ).filter((s) => !isPlaceholderUrl(s.link));
   const loans = LOANS.filter((loan) => !isPlaceholderUrl(loan.link));
 
   return (
@@ -235,55 +226,13 @@ export function GuestExplore({
       )}
 
       {/* Scholarships */}
-      <Card>
-        <div className="mb-3 flex items-center gap-2">
-          <GraduationCap className="size-5 text-indigo-500" />
-          <h2 className="text-sm font-semibold text-neutral-700">Scholarships</h2>
-        </div>
-        {scholarshipsLoading ? (
-          <LoadingState label="Loading scholarships from the Scholarship Engine…" />
-        ) : scholarshipsError ? (
-          <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center">
-            <span className="flex-1">{scholarshipsError}</span>
-            <button
-              type="button"
-              onClick={() => void loadScholarships(true)}
-              className="self-start font-semibold underline sm:self-auto"
-            >
-              Retry
-            </button>
-          </div>
-        ) : relevantScholarships.length === 0 ? (
-          <EmptyState
-            icon={<GraduationCap className="size-8" />}
-            title="No scholarships available"
-            description="The Scholarship Engine returned no scholarships for your selected destination right now."
-          />
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {relevantScholarships.map((s) => (
-              <div key={s.id} className="rounded-xl border border-neutral-200 p-4">
-                <div className="flex items-start justify-between">
-                  <h3 className="font-medium text-neutral-800">{s.name}</h3>
-                  {s.verified ? (
-                    <Badge tone="emerald">Verified</Badge>
-                  ) : (
-                    <Badge tone="amber">Unverified</Badge>
-                  )}
-                </div>
-                <p className="mt-1 text-sm font-semibold text-indigo-600">{s.amount}</p>
-                <p className="mt-1 text-xs leading-relaxed text-neutral-500">{s.eligibility}</p>
-                <div className="mt-2 flex items-center justify-between">
-                  <span className="text-xs text-neutral-400">Due: {s.deadline}</span>
-                  {s.link && (
-                    <a href={s.link} target="_blank" rel="noreferrer" className="text-xs font-medium text-indigo-600 hover:underline">Apply</a>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+      <GuestScholarshipsCard
+        view={scholarshipView}
+        destination={profile.destination}
+        existingAccount={existingAccount}
+        onStartSignup={onStartSignup}
+        onRetry={() => void loadScholarships(true)}
+      />
 
       {loans.length > 0 && (
         <Card>
@@ -328,6 +277,100 @@ export function GuestExplore({
         </button>
       </div>}
     </div>
+  );
+}
+
+export function GuestScholarshipsCard({
+  view,
+  destination,
+  existingAccount,
+  onStartSignup,
+  onRetry,
+}: {
+  view: ScholarshipViewState;
+  destination: StudentProfile['destination'];
+  existingAccount: boolean;
+  onStartSignup: () => void;
+  onRetry: () => void;
+}) {
+  const { loading, result } = view;
+  const relevantScholarships = filterScholarshipsForDestination(result.scholarships, destination)
+    .filter((s) => !isPlaceholderUrl(s.link));
+
+  return (
+    <Card>
+      <div className="mb-3 flex items-center gap-2">
+        <GraduationCap className="size-5 text-indigo-500" />
+        <h2 className="text-sm font-semibold text-neutral-700">Scholarships</h2>
+      </div>
+      {!existingAccount && (
+        <div className="mb-4 flex flex-col gap-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-900 sm:flex-row sm:items-center sm:justify-between">
+          <span>Create a free account to see profile-based scholarship matches and track applications.</span>
+          <button
+            type="button"
+            onClick={onStartSignup}
+            className="shrink-0 rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            Create account to track scholarships
+          </button>
+        </div>
+      )}
+      {loading ? (
+        <LoadingState label="Loading scholarships from the Scholarship Engine…" />
+      ) : result.error ? (
+        <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center">
+          <span className="flex-1">{result.error}</span>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="self-start font-semibold underline sm:self-auto"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          {result.notice && (
+            <div role="status" className="mb-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>{result.notice}</span>
+            </div>
+          )}
+          {relevantScholarships.length === 0 ? (
+            result.status === 'degraded' ? null : (
+              <EmptyState
+                icon={<GraduationCap className="size-8" />}
+                title={SCHOLARSHIPS_EMPTY_MESSAGE}
+                description="Try another destination or check again later."
+              />
+            )
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {relevantScholarships.map((s) => (
+                <div key={s.id} className="rounded-xl border border-neutral-200 p-4">
+                  <div className="flex items-start justify-between">
+                    <h3 className="font-medium text-neutral-800">{s.name}</h3>
+                    {s.verified ? (
+                      <Badge tone="emerald">Verified</Badge>
+                    ) : (
+                      <Badge tone="amber">Unverified</Badge>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-indigo-600">{s.amount}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-neutral-500">{s.eligibility}</p>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="text-xs text-neutral-400">Due: {s.deadline}</span>
+                    {s.link && (
+                      <a href={s.link} target="_blank" rel="noreferrer" className="text-xs font-medium text-indigo-600 hover:underline">Apply</a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Card>
   );
 }
 

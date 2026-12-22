@@ -1,4 +1,11 @@
-import { LOANS, SERVICES, displayUniversityName, formatFees } from '../data.ts';
+import { INDIA_REGIONS, LOANS, SERVICES, displayUniversityName, formatFees } from '../data.ts';
+import {
+  academicRoute,
+  academicScoreLabel,
+  academicStage,
+  isPostgraduateLevel,
+  parseAcademicScore,
+} from './academicLevel.ts';
 import {
   ABROAD_COST_FALLBACK,
   DESTINATION_COSTS,
@@ -15,6 +22,74 @@ import type {
   Scholarship,
   StudentProfile,
 } from '../types';
+
+const INDIA_REGION_BY_LOWER = new Map(
+  INDIA_REGIONS.map((region) => [region.toLowerCase(), region] as const),
+);
+
+type ParsedLocationEntry =
+  | { kind: 'region'; value: string; label: string }
+  | { kind: 'other'; value: string; label: string };
+
+function splitLocationEntries(location?: string): string[] {
+  return (location ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function parseLocationEntry(entry: string): ParsedLocationEntry {
+  const trimmed = entry.trim();
+  const withoutIndiaPrefix = trimmed.replace(/^india\s*(?:·|-|–)\s*/i, '');
+  const region = INDIA_REGION_BY_LOWER.get(withoutIndiaPrefix.toLowerCase());
+  if (region) {
+    return { kind: 'region', value: region, label: `India · ${region}` };
+  }
+  return { kind: 'other', value: trimmed, label: trimmed };
+}
+
+/**
+ * Display-only formatter for the chat location answer. Stored values keep the
+ * existing comma-separated format; this adds the "India ·" context to Indian
+ * regions so "West" is never shown as an international country.
+ */
+export function formatLocationDisplay(location?: string): string {
+  const entries = splitLocationEntries(location).map(parseLocationEntry);
+  if (entries.length === 0) return '';
+  const abroad = entries.filter((entry) => entry.kind === 'other').map((entry) => entry.label);
+  const regions = Array.from(
+    new Set(entries.filter((entry) => entry.kind === 'region').map((entry) => entry.value)),
+  );
+  const parts: string[] = [];
+  if (abroad.length > 0) parts.push(abroad.join(', '));
+  if (regions.length > 0) parts.push(`India · ${regions.join(', ')}`);
+  return parts.join(' + ');
+}
+
+/** True when the selection has at least one entry that is not an Indian region. */
+export function hasAbroadSelection(location?: string): boolean {
+  return splitLocationEntries(location).some((entry) => parseLocationEntry(entry).kind === 'other');
+}
+
+/** True when the selection includes at least one Indian region. */
+export function hasIndiaRegionSelection(location?: string): boolean {
+  return splitLocationEntries(location).some((entry) => parseLocationEntry(entry).kind === 'region');
+}
+
+/** First non-region (international) entry in the selection, if any. */
+export function primaryAbroadLocation(location?: string): string {
+  const entry = splitLocationEntries(location)
+    .map(parseLocationEntry)
+    .find((item) => item.kind === 'other');
+  return entry?.value ?? '';
+}
+
+/** Keep the stored location format unchanged, e.g. "USA, India · West" -> "USA, West". */
+export function normalizeLocationStorage(location: string): string {
+  return splitLocationEntries(location)
+    .map((entry) => parseLocationEntry(entry).value)
+    .join(', ');
+}
 
 export const EMPTY_PROFILE_FIT_ANSWERS: ProfileFitAnswers = {
   qualification: '',
@@ -249,9 +324,12 @@ export function resolveProfileFitAnswers(profile: StudentProfile): ProfileFitAns
   const answer = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const qualification = answer(saved.qualification) ||
     (profile.academicQualification ?? '').trim() ||
+    (profile.academicDetails?.degreeName ?? '').trim() ||
+    (profile.academicDetails?.qualification ?? '').trim() ||
     (profile.qualificationSkipped ? 'Prefer not to share' : '');
   const academicScore = answer(saved.academicScore) ||
     (profile.marks !== '' ? `${profile.marks}%` : '') ||
+    (profile.academicDetails?.percentageOrCgpa ?? '').trim() ||
     (profile.scorecardSkipped ? 'Prefer not to share' : '') ||
     (profile.marksUploaded ? 'Scorecard shared; details not read in this demo' : '');
   return {
@@ -298,11 +376,14 @@ export function evaluateProfileFit(answers: ProfileFitAnswers): ProfileFitResult
 }
 
 export function getCountryInsight(country: string): string {
-  const firstCountry = country.split(',')[0]?.trim().toLowerCase() ?? '';
+  const abroadEntries = splitLocationEntries(country)
+    .map(parseLocationEntry)
+    .filter((entry) => entry.kind === 'other');
+  const firstCountry = abroadEntries[0]?.value.toLowerCase() ?? '';
   const note = COUNTRY_NOTES[firstCountry] ??
     'For this destination, compare programme availability, language, total cost, and current official entry requirements. Ask Juno has no live country, admissions, or visa-policy data.';
   const sampleRange = sampleTuitionRange((college) =>
-    country.split(',').some((item) => college.country.toLowerCase() === item.trim().toLowerCase())
+    abroadEntries.some((entry) => college.country.toLowerCase() === entry.value.toLowerCase())
   );
   return sampleRange
     ? `${note} The small sample catalogue lists ${sampleRange}; it is illustrative and not a representative or current country cost range.`
@@ -368,28 +449,30 @@ export function buildCountryInsightPayload(countryRaw: string): {
   text: string;
   richCard: ConversationRichCard;
 } {
-  const selected = countryRaw
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  const primary = selected[0] || 'Abroad';
-  const key = primary.toLowerCase();
-  const highlight = COUNTRY_HIGHLIGHTS[key];
-  const primarySummary = highlight
-    ? `${highlight.summary}\n${highlight.bullets.map((b) => `• ${b}`).join('\n')}`
-    : getCountryInsight(countryRaw);
+  const entries = splitLocationEntries(countryRaw).map(parseLocationEntry);
+  const abroadEntries = entries.filter((entry) => entry.kind === 'other');
+  const primaryEntry = abroadEntries[0] ?? entries[0];
+  const primary = primaryEntry?.label || 'Abroad';
+  const highlights = abroadEntries
+    .map((entry) => COUNTRY_HIGHLIGHTS[entry.value.toLowerCase()])
+    .filter((item): item is { summary: string; bullets: string[] } => Boolean(item));
+  const primarySummary = highlights.length > 0
+    ? highlights
+        .map((highlight) => `${highlight.summary}\n${highlight.bullets.map((b) => `• ${b}`).join('\n')}`)
+        .join('\n\n')
+    : getCountryInsight(abroadEntries.map((entry) => entry.value).join(', ') || countryRaw);
 
-  const label = selected.length > 1 ? selected.join(', ') : primary;
+  const label = formatLocationDisplay(countryRaw);
 
   return {
     text:
       `${primarySummary}\n\n` +
-      `Did you know? Other countries may also be worth considering depending on your priorities. Would you like to continue with ${label}, compare ${primary} with other countries, or get a personalised country recommendation?`,
+      `Here is a quick comparison with other destinations. Other countries may also be worth considering depending on your priorities, and I will use ${label} as we shape your options.`,
     richCard: {
       kind: 'country-comparison',
       title: `Did you know? Comparing key study destinations`,
-      subtitle: selected.length > 1 ? `Selected: ${label}` : `${primary} highlights & peer destinations`,
-      ...(highlight ? { bullets: highlight.bullets } : {}),
+      subtitle: entries.length > 1 ? `Selected: ${label}` : `${primary} highlights & peer destinations`,
+      ...(highlights.length > 0 ? { bullets: Array.from(new Set(highlights.flatMap((item) => item.bullets))) } : {}),
       table: COUNTRY_COMPARISON_TABLE,
       note: 'These are broad comparisons, not guarantees of admission, employment or visa outcomes.',
     },
@@ -401,7 +484,7 @@ export function getProgrammeLevelInsight(
   destination: StudentProfile['destination'],
   location: string,
 ): string {
-  const isAbroad = destination === 'Abroad' || (destination === 'Both' && !['North', 'South', 'East', 'West', 'Central'].includes(location));
+  const isAbroad = destination === 'Abroad' || (destination === 'Both' && hasAbroadSelection(location));
   if (level === 'MBA') {
     return isAbroad
       ? 'Planning an MBA abroad? Typical duration is 1–2 years (1 year in UK/Ireland, 2 years in USA/Canada/Australia). Many universities consider academic performance, 2–5 years of work experience, English proficiency (IELTS/TOEFL) and sometimes GMAT/GRE scores. Indicative tuition often spans ₹18–65+ lakh per year depending on country and school; requirements vary by institution.'
@@ -506,7 +589,7 @@ export function buildBudgetBreakdownCard(
   narrative?: string,
 ): ConversationRichCard {
   const isIndiaOnly = profile.destination === 'India';
-  const primaryCountry = profile.location.split(',')[0]?.trim() || (isIndiaOnly ? 'India' : 'Abroad');
+  const primaryCountry = primaryAbroadLocation(profile.location) || (isIndiaOnly ? 'India' : 'Abroad');
   const budgetAmount = Number(profile.budget) || 0;
   const budgetLabel = profile.budgetSkipped
     ? 'Not shared yet'
@@ -576,7 +659,11 @@ export function buildProfileFitReportCard(profile: StudentProfile): Conversation
         ? `India (${profile.location})`
         : 'India (top national & regional universities)'
       : profile.destination === 'Both'
-        ? `India + ${profile.location && profile.location !== 'Open to suggestions' ? profile.location : 'Global destinations (UK, Germany, Australia, Canada)'}`
+        ? profile.location && profile.location !== 'Open to suggestions'
+          ? hasIndiaRegionSelection(profile.location)
+            ? formatLocationDisplay(profile.location)
+            : `India + ${formatLocationDisplay(profile.location)}`
+          : 'India + Global destinations (UK, Germany, Australia, Canada)'
         : profile.location && profile.location !== 'Open to suggestions'
           ? profile.location
           : answers.priorities.toLowerCase().includes('afford')
@@ -800,7 +887,22 @@ export function buildEligibilityAssessmentCard(
   recommendations: Recommendation[],
 ): ConversationRichCard {
   const details = profile.academicDetails ?? {};
-  const marksNum = Number(profile.marks) || parseFloat(details.percentageOrCgpa || '') || 0;
+  const stage = academicStage(profile.level);
+  const primaryQualification = (profile.academicQualification || details.qualification || '').trim();
+  const route = academicRoute(stage, primaryQualification);
+  const qualificationName =
+    route === 'class12'
+      ? 'Class 12'
+      : route === 'diploma'
+        ? 'Diploma'
+        : route === 'bachelor'
+          ? "Bachelor's degree"
+          : route === 'master'
+            ? "Master's degree"
+            : 'Qualification';
+  const scoreRaw = details.percentageOrCgpa || (profile.marks !== '' ? `${profile.marks}%` : '');
+  const parsedScore = parseAcademicScore(scoreRaw);
+  const marksNum = Number(profile.marks) || parsedScore.percent || 0;
   const englishDone = Boolean(
     details.englishTestScore?.trim() ||
     /completed/i.test(profile.profileFitAnswers?.englishProficiency || ''),
@@ -812,10 +914,23 @@ export function buildEligibilityAssessmentCard(
   const missing: string[] = [];
   const improvements: string[] = [];
 
-  if (details.qualification || profile.academicQualification) {
-    met.push(`Qualification recorded (${details.qualification || profile.academicQualification})`);
+  if (primaryQualification) {
+    const recorded =
+      details.degreeName && details.degreeName !== primaryQualification
+        ? `${qualificationName} — ${details.degreeName}`
+        : primaryQualification;
+    met.push(`Qualification recorded (${recorded})`);
+    const detailsRecorded = [
+      details.universityBoard,
+      details.graduationStatus,
+      details.graduationYear,
+      details.specialization,
+    ].filter((value): value is string => Boolean(value));
+    if (detailsRecorded.length) {
+      met.push(`${qualificationName} details recorded (${detailsRecorded.join(', ')})`);
+    }
   } else {
-    missing.push('Highest qualification & graduation year');
+    missing.push(`${qualificationName === 'Qualification' ? 'Qualification' : qualificationName} details (degree, institution, year, percentage/CGPA)`);
   }
 
   if (marksNum > 0) {
@@ -828,8 +943,10 @@ export function buildEligibilityAssessmentCard(
     } else {
       toVerify.push(`Your score (${marksNum}%) is below sample cutoffs for top-ranked listings — verify holistic criteria or broader target options`);
     }
+  } else if (scoreRaw) {
+    met.push(`${academicScoreLabel(profile)} score recorded (${scoreRaw})`);
   } else {
-    missing.push('Exact academic percentage / CGPA');
+    missing.push(`Exact ${academicScoreLabel(profile)} percentage / CGPA`);
   }
 
   if (profile.destination !== 'India') {
@@ -841,7 +958,7 @@ export function buildEligibilityAssessmentCard(
     }
   }
 
-  if (profile.level === 'MBA' || profile.level === "Master's") {
+  if (isPostgraduateLevel(profile.level)) {
     if (hasTestScore) {
       met.push(`Entrance / aptitude test score provided (${details.gmatGreScore || profile.entranceScore})`);
     } else {
@@ -901,6 +1018,7 @@ export function buildFundingOverviewCard(
   topic: 'scholarships' | 'loans' | 'accommodation' | 'all',
   profile: StudentProfile,
   scholarships: Scholarship[] = [],
+  options: { hideEmptyScholarship?: boolean; emptyScholarshipMessage?: string } = {},
 ): ConversationRichCard {
   const isAbroad = profile.destination === 'Abroad';
   const relevantScholarships = scholarships.filter((s) =>
@@ -916,10 +1034,11 @@ export function buildFundingOverviewCard(
         note: `${s.eligibility || 'See official page'}${s.link ? ` · Apply: ${s.link}` : ''}`,
       });
     }
-    if (relevantScholarships.length === 0) {
+    if (relevantScholarships.length === 0 && !options.hideEmptyScholarship) {
       items.push({
         label: 'Scholarships',
-        value: 'No scholarship records are available for your selected destination right now.',
+        value: options.emptyScholarshipMessage
+          || 'No scholarship records are available for your selected destination right now.',
         note: 'Try again later or open the Scholarships section.',
       });
     }
@@ -936,7 +1055,7 @@ export function buildFundingOverviewCard(
   }
 
   if (topic === 'accommodation' || topic === 'all') {
-    const dest = profile.location || profile.destination || 'your selected destination';
+    const dest = formatLocationDisplay(profile.location) || profile.destination || 'your selected destination';
     items.push({
       label: `Accommodation · ${dest}`,
       value: isAbroad
@@ -1089,7 +1208,7 @@ export function getContextualInsight(step: string, profile: StudentProfile): str
         if (profile.destinationRoute === 'compare-regions') return 'We’ll keep location open and can compare sample options across regions once course and budget preferences are clearer.';
         return 'Keeping the location open avoids ruling out options too early. The sample recommendations are not live-verified.';
       }
-      if (profile.destination === 'Abroad' || (profile.destination === 'Both' && !['North', 'South', 'East', 'West', 'Central'].includes(profile.location))) {
+      if (profile.destination === 'Abroad' || (profile.destination === 'Both' && hasAbroadSelection(profile.location))) {
         return getCountryInsight(profile.location);
       }
       const sampleRange = sampleTuitionRange((college) =>
@@ -1106,12 +1225,32 @@ export function getContextualInsight(step: string, profile: StudentProfile): str
       return profile.specialization
         ? `A focus such as ${profile.specialization} can help distinguish similar courses. Compare modules, practical work, and prerequisites rather than relying on the specialization title alone.`
         : 'Keeping specialization open is fine; course modules and projects can reveal which focus areas are available.';
-    case 'qualification':
+    case 'qualification': {
+      const stage = academicStage(profile.level);
+      const primary = profile.academicQualification || profile.academicDetails?.qualification || '';
+      const route = academicRoute(stage, primary);
+      const degree = profile.academicDetails?.degreeName;
+      const detail = degree ? `${degree} (${profile.level || 'selected programme'})` : (primary || 'your qualification');
+      if (stage === 'postgraduate') {
+        return `Your Bachelor's degree (${detail}) is the entry qualification for ${profile.level || 'postgraduate study'}. Subject and minimum-score rules vary, so check each institution’s official criteria.`;
+      }
+      if (stage === 'doctoral') {
+        return `Your Master's degree (${detail}) is the usual entry qualification for a PhD. Research-area and degree rules vary, so check each institution’s official criteria.`;
+      }
+      if (route === 'diploma') {
+        return `Your Diploma route (${detail}) can set entry requirements for undergraduate study. Check each institution’s official criteria for the exact programme and entry route.`;
+      }
+      if (stage === 'undergraduate') {
+        return `Your Class 12 details (${detail}) set the entry requirements for undergraduate study. Subject and minimum-score rules vary, so check each institution’s official criteria.`;
+      }
       return 'Your latest qualification helps identify possible entry routes and prerequisites. Equivalency and subject requirements vary, so each institution’s official criteria must be checked.';
-    case 'scorecard':
-      return profile.marks !== ''
-        ? `The score you shared (${profile.marks}%) can help organize comparisons against published entry criteria, but sample cutoffs may be outdated or illustrative and are never an admission prediction.`
+    }
+    case 'scorecard': {
+      const scoreRaw = profile.academicDetails?.percentageOrCgpa || (profile.marks !== '' ? `${profile.marks}%` : '');
+      return scoreRaw
+        ? `The ${academicScoreLabel(profile)} score you shared (${scoreRaw}) can help organize comparisons against published entry criteria, but sample cutoffs may be outdated or illustrative and are never an admission prediction.`
         : 'You can explore without sharing marks. If you later add a score, use verified institution criteria; this demo does not read uploaded files or predict admission.';
+    }
     case 'budget':
       return profile.budget !== ''
         ? `Your ₹${Number(profile.budget).toLocaleString('en-IN')} budget is a planning benchmark, not a fee quote. Total cost may also include housing, travel, insurance, and visa costs; sample fees and funding are illustrative and unverified.`
@@ -1125,7 +1264,7 @@ export function getContextualInsight(step: string, profile: StudentProfile): str
     case 'profile-fit-english': {
       const result = evaluateProfileFit(resolveProfileFitAnswers(profile));
       return result
-        ? `Preliminary profile clarity: all 5 questions answered; ${result.specific}/5 areas have a specific detail (${result.label}). Rule: one point per specific answer; “not sure,” “not yet tested,” or “prefer not to share” earns no detail point. This is not a psychometric test, an assessment of ability, or an admission/visa prediction.`
+        ? `Preliminary profile clarity: all profile-fit areas answered; ${result.specific}/5 areas have a specific detail (${result.label}). Rule: one point per specific answer; “not sure,” “not yet tested,” or “prefer not to share” earns no detail point. This is not a psychometric test, an assessment of ability, or an admission/visa prediction.`
         : 'We’ll use only the details you choose to share; this is a planning aid, not a test of ability.';
     }
     case 'accommodation':

@@ -16,16 +16,22 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [recsError, setRecsError] = useState('');
   const [q, setQ] = useState('');
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setRecsError('');
     try {
       const [s, r] = await Promise.all([api.colleges.saved(), api.colleges.recommendations()]);
       setSaved(s.saved);
-      setRecs(r.recommendations);
+      if (r.status && r.status !== 'ok') {
+        setRecsError(r.message || 'No live college records are available right now. Please try again later.');
+      } else {
+        setRecs(r.recommendations);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load your colleges. Check your connection and try again.');
     } finally {
@@ -169,17 +175,27 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
           </div>
         )
       ) : (
-        filteredRecs.length === 0 ? (
-          <EmptyState icon={<Search className="size-8" />} title="No recommendations yet"
-            description="Complete your admission profile to get personalised college recommendations."
-            action={<button onClick={() => onNavigate('counsellor')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Start journey</button>} />
-        ) : (
-          <div className="space-y-3">
-            {filteredRecs.map((r) => (
-              <RecRow key={r.college.id} rec={r} onSave={() => save(r.college.id)} onUnsave={() => unsave(r.college.id)} />
-            ))}
-          </div>
-        )
+        <>
+          {recsError && (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <span>{recsError}</span>
+              <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+            </div>
+          )}
+          {filteredRecs.length === 0 ? (
+            recsError ? null : (
+              <EmptyState icon={<Search className="size-8" />} title="No recommendations yet"
+                description="Complete your admission profile to get personalised college recommendations."
+                action={<button onClick={() => onNavigate('counsellor')} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Start journey</button>} />
+            )
+          ) : (
+            <div className="space-y-3">
+              {filteredRecs.map((r) => (
+                <RecRow key={r.college.id} rec={r} onSave={() => save(r.college.id)} onUnsave={() => unsave(r.college.id)} />
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

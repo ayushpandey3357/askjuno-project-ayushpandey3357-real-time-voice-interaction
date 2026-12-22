@@ -17,9 +17,13 @@ process.env.MEETUNIVERSITY_CLIENT_SECRET = 'test';
 process.env.MEETUNIVERSITY_TIMEOUT_MS = '15000';
 process.env.MEETUNIVERSITY_CACHE_TTL_MS = '300000';
 const __originalFetch = globalThis.fetch;
+let portalRequestFailure = '';
 globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (!u.includes('example.test')) return __originalFetch(url, opts);
+  if (portalRequestFailure && u.includes(portalRequestFailure)) {
+    throw new Error('connect ECONNREFUSED');
+  }
   if (u.includes('/auth/token')) {
     return new Response(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }), { status: 200 });
   }
@@ -404,10 +408,15 @@ prisma.__seedScholarship({
   amount: 'Full tuition', deadline: 'May 15', forAbroad: true,
 });
 
+const defaultLiveFeed = {
+  rows: [], providerConfigured: false, providerAvailable: false, providerError: null,
+};
+let mockLiveFeed = defaultLiveFeed;
+
 mock.module('./db.js', { namedExports: { prisma } });
 mock.module('./scholarships.js', {
   namedExports: {
-    fetchLiveScholarships: async () => [],
+    fetchLiveScholarships: async () => mockLiveFeed,
     SCHOLARSHIPS_CACHE_TTL_MS: 1,
     FIND_SCHOLARSHIP_TTL_MS: 1,
     findScholarshipEnabled: () => false,
@@ -671,6 +680,20 @@ test('retrying another users saved college is rejected', async () => {
   const aliceSaved = await api('/api/colleges/save', { method: 'POST', token: alice.token, body: { collegeId: 'portal-1' } });
   const retry = await api(`/api/colleges/saved/${aliceSaved.json.saved.id}/retry`, { method: 'POST', token: bob.token });
   assert.equal(retry.status, 404);
+});
+
+test('saved college retry returns a coded 503 and keeps the saved record when details are unavailable', async () => {
+  const { token, user } = await registerUser();
+  const saved = {
+    id: nextId('saved'), user_id: user.id, collegeId: 'portal-missing',
+    collegeName: 'Unknown', location: '', savedAt: now(),
+  };
+  db.savedColleges.push(saved);
+  const retry = await api(`/api/colleges/saved/${saved.id}/retry`, { method: 'POST', token });
+  assert.equal(retry.status, 503);
+  assert.equal(retry.json.success, false);
+  assert.equal(retry.json.code, 'university_details_unavailable');
+  assert.equal(retry.json.saved.id, saved.id);
 });
 
 // ---------------------------------------------------------------------------
@@ -1169,4 +1192,203 @@ test('portal universities endpoint returns zero total for an empty response', as
   assert.equal(r.status, 200);
   assert.equal(r.json.total, 0);
   assert.deepEqual(r.json.items, []);
+});
+
+test('portal universities endpoint marks a provider failure as unavailable, not empty', async () => {
+  const { token } = await registerUser();
+  portalRequestFailure = '/universities';
+  try {
+    const r = await api('/api/portal/universities?q=live', { token });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.success, true);
+    assert.equal(r.json.available, false);
+    assert.deepEqual(r.json.items, []);
+    assert.equal(r.json.total, 0);
+  } finally {
+    portalRequestFailure = '';
+  }
+});
+
+test('portal lookup endpoint marks a provider failure as unavailable, not empty', async () => {
+  const { token } = await registerUser();
+  portalRequestFailure = '/lookups/countries';
+  try {
+    const r = await api('/api/portal/lookups/countries', { token });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.success, true);
+    assert.equal(r.json.available, false);
+    assert.deepEqual(r.json.items, []);
+  } finally {
+    portalRequestFailure = '';
+  }
+});
+
+test('guest search status stays available when the guest counter table is missing', async () => {
+  const originalFind = prisma.guestSearchUsage.findUnique;
+  const originalCreate = prisma.guestSearchUsage.create;
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  const missingTable = async () => {
+    throw new Error('The table `public.GuestSearchUsage` does not exist in the current database.');
+  };
+  prisma.guestSearchUsage.findUnique = missingTable;
+  prisma.guestSearchUsage.create = missingTable;
+  try {
+    const jar = { cookies: {} };
+    const first = await api('/api/guest/search-status', { cookieJar: jar });
+    assert.equal(first.status, 200);
+    assert.equal(first.json.success, true);
+    assert.equal(first.json.authenticated, false);
+    assert.equal(first.json.searchesUsed, 0);
+    assert.equal(first.json.searchLimit, 3);
+    assert.equal(first.json.requiresAuth, false);
+    assert.ok(jar.cookies.askjuno_guest);
+
+    const cookie = jar.cookies.askjuno_guest;
+    const second = await api('/api/guest/search-status', { cookieJar: jar });
+    assert.equal(second.status, 200);
+    assert.equal(second.json.success, true);
+    assert.equal(second.json.searchesUsed, 0);
+    assert.equal(second.json.requiresAuth, false);
+    assert.equal(jar.cookies.askjuno_guest, cookie);
+  } finally {
+    prisma.guestSearchUsage.findUnique = originalFind;
+    prisma.guestSearchUsage.create = originalCreate;
+    console.warn = originalWarn;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Scholarship list availability (empty vs failure)
+// ---------------------------------------------------------------------------
+const waitForScholarshipSync = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('scholarships list returns available catalogue data with provider status', async () => {
+  mockLiveFeed = { rows: [], providerConfigured: true, providerAvailable: true, providerError: null };
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    assert.equal(res.json.available, true);
+    assert.equal(res.json.providerConfigured, true);
+    assert.equal(res.json.providerAvailable, true);
+    assert.equal(res.json.degraded, false);
+    assert.ok(res.json.scholarships.some((item) => item.id === 'sch-test-gate'));
+  } finally {
+    mockLiveFeed = defaultLiveFeed;
+  }
+});
+
+test('scholarships list returns a legitimate empty result when the catalogue has no rows', async () => {
+  const originalFindMany = prisma.scholarship.findMany;
+  mockLiveFeed = { rows: [], providerConfigured: true, providerAvailable: true, providerError: null };
+  prisma.scholarship.findMany = async () => [];
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    assert.equal(res.json.available, true);
+    assert.equal(res.json.providerAvailable, true);
+    assert.equal(res.json.degraded, false);
+    assert.deepEqual(res.json.scholarships, []);
+  } finally {
+    prisma.scholarship.findMany = originalFindMany;
+    mockLiveFeed = defaultLiveFeed;
+  }
+});
+
+test('scholarships list returns 503 when the database query fails', async () => {
+  const originalFindMany = prisma.scholarship.findMany;
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => { logs.push(args.map(String).join(' ')); };
+  mockLiveFeed = { rows: [], providerConfigured: true, providerAvailable: true, providerError: null };
+  prisma.scholarship.findMany = async () => {
+    const error = new Error('The column externalRecordId does not exist in the current database.');
+    error.name = 'PrismaClientKnownRequestError';
+    error.code = 'P2022';
+    error.meta = { modelName: 'Scholarship', column: 'externalRecordId' };
+    throw error;
+  };
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 503);
+    assert.equal(res.json.success, false);
+    assert.equal(res.json.available, false);
+    assert.equal(res.json.code, 'scholarships_unavailable');
+    assert.deepEqual(res.json.scholarships, []);
+    assert.ok(logs.some((line) => line.includes('P2022') && line.includes('externalRecordId')));
+  } finally {
+    prisma.scholarship.findMany = originalFindMany;
+    console.error = originalError;
+    mockLiveFeed = defaultLiveFeed;
+  }
+});
+
+test('scholarships list marks provider failure as degraded but keeps database rows', async () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  mockLiveFeed = {
+    rows: [], providerConfigured: true, providerAvailable: false, providerError: 'feed request failed',
+  };
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    assert.equal(res.json.available, true);
+    assert.equal(res.json.providerAvailable, false);
+    assert.equal(res.json.degraded, true);
+    assert.ok(res.json.scholarships.length > 0);
+  } finally {
+    console.warn = originalWarn;
+    mockLiveFeed = defaultLiveFeed;
+  }
+});
+
+test('scholarships list returns 503 when the provider fails and the catalogue is empty', async () => {
+  const originalFindMany = prisma.scholarship.findMany;
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  mockLiveFeed = {
+    rows: [], providerConfigured: true, providerAvailable: false, providerError: 'feed request failed',
+  };
+  prisma.scholarship.findMany = async () => [];
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 503);
+    assert.equal(res.json.success, false);
+    assert.equal(res.json.available, false);
+    assert.equal(res.json.code, 'scholarships_provider_unavailable');
+    assert.equal(res.json.providerConfigured, true);
+    assert.equal(res.json.providerAvailable, false);
+    assert.deepEqual(res.json.scholarships, []);
+  } finally {
+    prisma.scholarship.findMany = originalFindMany;
+    console.warn = originalWarn;
+    mockLiveFeed = defaultLiveFeed;
+  }
+});
+
+test('scholarships list treats an unconfigured provider with no rows as a valid empty result', async () => {
+  const originalFindMany = prisma.scholarship.findMany;
+  mockLiveFeed = { rows: [], providerConfigured: false, providerAvailable: false, providerError: null };
+  prisma.scholarship.findMany = async () => [];
+  try {
+    await waitForScholarshipSync();
+    const res = await api('/api/scholarships');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    assert.equal(res.json.available, true);
+    assert.equal(res.json.providerConfigured, false);
+    assert.equal(res.json.degraded, false);
+    assert.deepEqual(res.json.scholarships, []);
+  } finally {
+    prisma.scholarship.findMany = originalFindMany;
+    mockLiveFeed = defaultLiveFeed;
+  }
 });

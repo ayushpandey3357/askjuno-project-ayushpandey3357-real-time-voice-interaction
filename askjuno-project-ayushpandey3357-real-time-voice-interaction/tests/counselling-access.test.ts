@@ -11,6 +11,7 @@ import {
   savePendingCounselling,
 } from '../src/lib/counsellingAccess.ts';
 import { EMPTY_PROFILE_FIT_ANSWERS } from '../src/lib/valueFirst.ts';
+import { getNextJourneyStep } from '../src/lib/journey.ts';
 import type { StudentProfile } from '../src/types.ts';
 
 function profile(overrides: Partial<StudentProfile> = {}): StudentProfile {
@@ -74,12 +75,51 @@ test('counts completed counselling steps from profile answers, not messages or s
   );
 });
 
-test('a guest needs authentication after the third counselling step, but an account holder does not', () => {
-  const twoSteps = profile({ destination: 'India', location: 'Delhi' });
-  const threeSteps = profile({ destination: 'India', location: 'Delhi', level: 'MBA' });
-  assert.equal(needsCounsellingAuth(twoSteps, false), false);
-  assert.equal(needsCounsellingAuth(threeSteps, false), true);
-  assert.equal(needsCounsellingAuth(threeSteps, true), false);
+test('a guest can finish the counselling journey without an account; only an explicit gate flag blocks', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  });
+
+  try {
+    const threeSteps = profile({ destination: 'India', location: 'Delhi', level: 'MBA' });
+    const fullJourney = profile({
+      destination: 'India',
+      location: 'Delhi',
+      level: "Bachelor's",
+      course: 'Computer Science',
+      specializationSkipped: true,
+      budgetSkipped: true,
+      academicQualification: 'Class 12',
+      marks: 82,
+      profileFitAnswers: {
+        qualification: 'Class 12',
+        academicScore: '82%',
+        workExperience: 'No experience / Fresher',
+        priorities: 'Affordable education',
+        englishProficiency: 'IELTS / TOEFL completed',
+      },
+      accommodationSkipped: true,
+    });
+    assert.equal(getNextJourneyStep(fullJourney), 'colleges');
+    assert.equal(needsCounsellingAuth(threeSteps, false), false);
+    assert.equal(needsCounsellingAuth(fullJourney, false), false);
+
+    markCounsellingGateRequired();
+    assert.equal(needsCounsellingAuth(fullJourney, false), true);
+    assert.equal(needsCounsellingAuth(fullJourney, true), false);
+    clearCounsellingGateFlag();
+    assert.equal(needsCounsellingAuth(fullJourney, false), false);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
 });
 
 test('pending counselling progress is saved and restored for continuation at the next step', () => {

@@ -22,7 +22,7 @@ function usableBase(value: string): string {
   return raw;
 }
 
-const origin = usableBase(String(import.meta.env.VITE_API_BASE_URL ?? ''))
+const origin = usableBase(String(import.meta.env?.VITE_API_BASE_URL ?? ''))
   .replace(/\/+$/, '')
   .replace(/\/api$/, '');
 

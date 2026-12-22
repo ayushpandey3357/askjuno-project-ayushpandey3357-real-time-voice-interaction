@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   EMPTY_MATCH_PROFILE,
   getDeadlineState,
+  getMissingProfileFields,
   matchScholarship,
   matchScholarships,
   normalizeApiEligibility,
@@ -230,4 +231,36 @@ test('filters use only real API fields and sorting keeps missing values last', (
   const byVerified = filterAndSortScholarships(matched, { ...DEFAULT_SCHOLARSHIP_FILTERS, sort: 'verified' });
   assert.equal(byVerified.at(-1)?.scholarship.recordId, 'c');
   assert.notEqual(byVerified[0].match.apiEligibility, 'not_eligible');
+});
+
+test('MBA is treated as a postgraduate programme for scholarship matching', () => {
+  const match = matchScholarship(
+    scholarship({ studyLevels: ['Masters'] }),
+    { ...completeProfile, programmeLevel: 'MBA' },
+    NOW,
+  );
+  assert.ok(match.reasons.some((reason) => reason.includes('Study level fits')));
+});
+
+test('M.Tech is treated as a postgraduate programme for scholarship matching', () => {
+  const match = matchScholarship(
+    scholarship({ studyLevels: ['Masters'] }),
+    { ...completeProfile, programmeLevel: 'M.Tech' },
+    NOW,
+  );
+  assert.ok(match.reasons.some((reason) => reason.includes('Study level fits')));
+});
+
+test('B.Tech is treated as an undergraduate programme for scholarship matching', () => {
+  const match = matchScholarship(
+    scholarship({ studyLevels: ['Bachelor'] }),
+    { ...completeProfile, programmeLevel: 'B.Tech' },
+    NOW,
+  );
+  assert.ok(match.reasons.some((reason) => reason.includes('Study level fits')));
+});
+
+test('an ambiguous programme level is reported as missing profile data', () => {
+  const fields = getMissingProfileFields({ ...completeProfile, programmeLevel: 'Unknown programme' });
+  assert.ok(fields.includes('programme level'));
 });

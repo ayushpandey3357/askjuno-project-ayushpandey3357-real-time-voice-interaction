@@ -1,4 +1,5 @@
 import type { StudentProfile } from '../types';
+import { isAcademicQualificationComplete } from './academicLevel.ts';
 
 // Ordered steps shown in the My Admission Journey dashboard view.
 export const JOURNEY_PROGRESS_STEPS: { key: string; label: string }[] = [
@@ -20,6 +21,7 @@ export type JourneyStep =
   | 'destination-guide'
   | 'location'
   | 'programme'
+  | 'programme-name'
   | 'course'
   | 'specialization'
   | 'services'
@@ -30,7 +32,6 @@ export type JourneyStep =
   | 'profile-fit-priorities'
   | 'profile-fit-english'
   | 'accommodation'
-  | 'career-interest'
   | 'colleges';
 
 export function getCompletedJourneySteps(profile: StudentProfile): JourneyStep[] {
@@ -43,13 +44,12 @@ export function getCompletedJourneySteps(profile: StudentProfile): JourneyStep[]
   if (profile.specialization || profile.specializationSkipped) steps.push('specialization');
   if (profile.budget || profile.budgetSkipped) steps.push('budget');
   if (profile.services.length > 0 || profile.servicesCompleted) steps.push('services');
-  if (profile.academicQualification || profile.qualificationSkipped) steps.push('qualification');
-  if (profile.marks || profile.marksUploaded || profile.examName || profile.scorecardSkipped) steps.push('scorecard');
+  if (isAcademicQualificationComplete(profile)) steps.push('qualification');
+  if (profile.marks || profile.marksUploaded || profile.examName || profile.scorecardSkipped || profile.academicDetails?.percentageOrCgpa) steps.push('scorecard');
   if (profile.profileFitAnswers?.workExperience) steps.push('profile-fit-work');
   if (profile.profileFitAnswers?.priorities) steps.push('profile-fit-priorities');
   if (profile.profileFitAnswers?.englishProficiency) steps.push('profile-fit-english');
-  if (profile.accommodation) steps.push('accommodation');
-  if (profile.careerInterest || profile.careerInterestSkipped) steps.push('career-interest');
+  if (profile.accommodation || profile.accommodationSkipped) steps.push('accommodation');
   return steps;
 }
 
@@ -58,16 +58,16 @@ export function getNextJourneyStep(profile: StudentProfile): JourneyStep {
   if (profile.destination === 'Not Sure' && !profile.destinationRoute) return 'destination-guide';
   if (!profile.location) return 'location';
   if (!profile.level) return 'programme';
+  if (profile.level === 'Other' && !profile.programmeName) return 'programme-name';
   if (!profile.course) return 'course';
   if (!profile.specialization && !profile.specializationSkipped) return 'specialization';
   if (!profile.budget && !profile.budgetSkipped) return 'budget';
-  if (!profile.servicesCompleted && profile.services.length === 0) return 'services';
-  if (!profile.academicQualification && !profile.qualificationSkipped) return 'qualification';
-  if (!(profile.marks || profile.marksUploaded || profile.examName || profile.scorecardSkipped)) return 'scorecard';
+  // Free checklists and career interest are optional extras, not required steps.
+  if (!isAcademicQualificationComplete(profile)) return 'qualification';
+  if (!(profile.marks || profile.marksUploaded || profile.examName || profile.scorecardSkipped || profile.academicDetails?.percentageOrCgpa)) return 'scorecard';
   if (!profile.profileFitAnswers?.workExperience) return 'profile-fit-work';
   if (!profile.profileFitAnswers?.priorities) return 'profile-fit-priorities';
   if (!profile.profileFitAnswers?.englishProficiency) return 'profile-fit-english';
-  if (!profile.accommodation) return 'accommodation';
-  if (!profile.careerInterest && !profile.careerInterestSkipped) return 'career-interest';
+  if (!profile.accommodation && !profile.accommodationSkipped) return 'accommodation';
   return 'colleges';
 }

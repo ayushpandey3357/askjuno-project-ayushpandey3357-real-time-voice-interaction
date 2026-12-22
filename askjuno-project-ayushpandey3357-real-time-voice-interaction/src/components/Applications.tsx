@@ -24,35 +24,52 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
   const [apps, setApps] = useState<ApplicationStatus[]>([]);
   const [list, setList] = useState<College[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [adding, setAdding] = useState<string>('');
 
   const load = useCallback(async () => {
+    setError('');
     try {
       const [a, s] = await Promise.all([api.applications.list(), api.colleges.saved()]);
       setApps(a.applications);
       setList(s.saved.map((row) => row.college).filter(Boolean) as College[]);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your applications. Please try again.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const add = async () => {
     if (!adding) return;
-    await api.applications.create({ collegeId: adding, status: 'Interested' });
-    setAdding('');
-    load();
+    setError('');
+    try {
+      await api.applications.create({ collegeId: adding, status: 'Interested' });
+      setAdding('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add the application. Please try again.');
+    }
   };
   const update = async (id: string, status: string) => {
-    await api.applications.update(id, { status });
-    load();
+    setError('');
+    try {
+      await api.applications.update(id, { status });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the application status. Please try again.');
+    }
   };
   const remove = async (id: string) => {
-    await api.applications.remove(id);
-    load();
+    setError('');
+    try {
+      await api.applications.remove(id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove the application. Please try again.');
+    }
   };
 
   if (loading) return <LoadingState label="Loading applications…" />;
@@ -65,6 +82,13 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
         <h1 className="text-xl font-semibold text-neutral-800">Application Tracker</h1>
         <p className="text-sm text-neutral-500">Track the status of every college you apply to.</p>
       </div>
+
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+        </div>
+      )}
 
       {/* Add */}
       <Card>
@@ -83,8 +107,10 @@ export function Applications({ onNavigate }: { onNavigate: (k: NavKey) => void }
 
       {/* List */}
       {apps.length === 0 ? (
-        <EmptyState icon={<ClipboardList className="size-8" />} title="No applications yet"
-          description="Add a college above to start tracking your application." />
+        error ? null : (
+          <EmptyState icon={<ClipboardList className="size-8" />} title="No applications yet"
+            description="Add a college above to start tracking your application." />
+        )
       ) : (
         <div className="space-y-3">
           {apps.map((a) => (

@@ -841,7 +841,16 @@ app.get('/api/guest/search-status', wrap(async (req, res) => {
     return res.json({ success: true, authenticated: true, unlimited: true, searchesUsed: 0, searchLimit: GUEST_SEARCH_LIMIT });
   }
   const guestId = getOrCreateGuestId(req, res);
-  const row = await ensureGuestRow(guestId);
+  let row;
+  try {
+    row = await ensureGuestRow(guestId);
+  } catch (error) {
+    // Keep the guest journey usable if the counter table is unavailable. The
+    // search guard already fails open in the same situation, so status must
+    // not turn a missing table into an HTTP 500.
+    console.warn('[guest-search] status counter unavailable:', error?.message || error);
+    return res.json({ success: true, authenticated: false, searchesUsed: 0, searchLimit: GUEST_SEARCH_LIMIT, requiresAuth: false });
+  }
   const used = row.searchCount || 0;
   res.json({ success: true, authenticated: false, searchesUsed: used, searchLimit: GUEST_SEARCH_LIMIT, requiresAuth: used >= GUEST_SEARCH_LIMIT });
 }));
@@ -881,7 +890,13 @@ app.get('/api/portal/universities', guestSearchGuard((req) => Boolean(typeof req
   }
   if (req.query.limit) params.limit = Number(req.query.limit);
   if (req.query.offset) params.offset = Number(req.query.offset);
-  const data = await fetchPortalUniversitiesPage(params).catch(() => ({ items: [], total: 0 }));
+  let data;
+  try {
+    data = await fetchPortalUniversitiesPage(params);
+  } catch (error) {
+    console.warn('[portal] universities unavailable:', error.message);
+    return res.json({ success: true, enabled: true, available: false, items: [], total: 0 });
+  }
   const rawItems = Array.isArray(data?.items) ? data.items : [];
   const items = rawItems.map((item) => (
     item && typeof item === 'object' ? { ...item, name: displayUniversityName(item) } : item
@@ -891,14 +906,14 @@ app.get('/api/portal/universities', guestSearchGuard((req) => Boolean(typeof req
 }));
 
 app.get('/api/portal/universities/:id', wrap(async (req, res) => {
-  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.' });
+  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.', code: 'portal_not_configured' });
   const data = await fetchPortalUniversityById(req.params.id).catch(() => null);
   if (!data) return res.status(404).json({ success: false, error: 'University not found.' });
   res.json({ success: true, university: data });
 }));
 
 app.get('/api/portal/courses/:id', wrap(async (req, res) => {
-  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.' });
+  if (!portalEnabled()) return res.status(503).json({ success: false, error: 'MeetUniversity not configured.', code: 'portal_not_configured' });
   const data = await fetchPortalCourseById(req.params.id).catch(() => null);
   if (!data) return res.status(404).json({ success: false, error: 'Course not found.' });
   res.json({ success: true, course: data });
@@ -906,9 +921,14 @@ app.get('/api/portal/courses/:id', wrap(async (req, res) => {
 
 app.get('/api/portal/lookups/:type', wrap(async (req, res) => {
   if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
-  const data = await fetchLookup(req.params.type).catch(() => null);
-  if (!data) return res.json({ success: true, enabled: true, items: [] });
-  res.json({ success: true, enabled: true, ...data });
+  try {
+    const data = await fetchLookup(req.params.type, { throwOnError: true });
+    if (!data) return res.json({ success: true, enabled: true, items: [] });
+    return res.json({ success: true, enabled: true, ...data });
+  } catch (error) {
+    console.warn('[portal] lookup unavailable:', error.message);
+    return res.json({ success: true, enabled: true, available: false, items: [] });
+  }
 }));
 
 // Optional AI wording for the budget read. Every figure comes from the client's
@@ -1001,7 +1021,12 @@ app.post('/api/colleges/saved/:id/retry', requireAuth, wrap(async (req, res) => 
   if (!saved) return res.status(404).json({ success: false, error: 'Saved college not found.' });
   const college = await resolveCollegeById(saved.collegeId);
   if (!college) {
-    return res.status(503).json({ success: false, error: 'University details currently unavailable.', saved });
+    return res.status(503).json({
+      success: false,
+      error: 'University details currently unavailable.',
+      code: 'university_details_unavailable',
+      saved,
+    });
   }
   await prisma.savedCollege.update({
     where: { id: saved.id },
@@ -1024,72 +1049,130 @@ app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
 // (daily for FindScholarship.org, 6 hours for the Scholarship Engine).
 // Rows are added and updated in bulk: the database is remote and one row per
 // query would make the first request after a restart very slow.
-let liveScholarshipsSyncedAt = 0;
+let liveScholarshipsNextSyncAt = 0;
+let liveScholarshipsFeed = { providerConfigured: false, providerAvailable: false, providerError: null };
 const SCHOLARSHIPS_SYNC_TTL_MS = findScholarshipEnabled() ? FIND_SCHOLARSHIP_TTL_MS : SCHOLARSHIPS_CACHE_TTL_MS;
+const SCHOLARSHIPS_PROVIDER_RETRY_MS = 60_000;
 
 async function syncLiveScholarships() {
-  if (Date.now() - liveScholarshipsSyncedAt < SCHOLARSHIPS_SYNC_TTL_MS) return;
-  liveScholarshipsSyncedAt = Date.now();
+  if (Date.now() < liveScholarshipsNextSyncAt) return liveScholarshipsFeed;
 
-  try {
-    const rows = await fetchLiveScholarships();
-    if (rows.length === 0) return;
-
-    const existing = await prisma.scholarship.findMany({
-      where: { name: { in: rows.map((row) => row.name) } },
-    });
-    const byName = new Map(existing.map((row) => [row.name, row]));
-
-    const toCreate = rows.filter((row) => !byName.has(row.name));
-    if (toCreate.length > 0) {
-      await prisma.scholarship.createMany({ data: toCreate, skipDuplicates: true });
-    }
-
-    // Update changed rows from the same source only; never overwrite a curated
-    // or hand-checked row with feed data.
-    const changed = rows.filter((row) => {
-      const current = byName.get(row.name);
-      if (!current || current.source !== row.source) return false;
-      return current.amount !== row.amount
-        || current.eligibility !== row.eligibility
-        || current.deadline !== row.deadline
-        || current.applicationUrl !== row.applicationUrl
-        || current.forAbroad !== row.forAbroad
-        || current.verified !== row.verified;
-    });
-    if (changed.length > 0) {
-      const source = changed[0].source;
-      await prisma.$executeRaw`
-        UPDATE "Scholarship" AS s
-        SET "amount" = v.amount,
-            "eligibility" = v.eligibility,
-            "deadline" = v.deadline,
-            "applicationUrl" = v."applicationUrl",
-            "forAbroad" = v."forAbroad",
-            "verified" = v.verified
-        FROM (VALUES ${Prisma.join(changed.map((row) => Prisma.sql`(${row.name}::text, ${row.amount}::text, ${row.eligibility}::text, ${row.deadline}::text, ${row.applicationUrl}::text, ${row.forAbroad}::boolean, ${row.verified}::boolean)`))})
-          AS v(name, amount, eligibility, deadline, "applicationUrl", "forAbroad", verified)
-        WHERE s.name = v.name AND s.source = ${source}
-      `;
-    }
-  } catch (error) {
-    console.warn(`[scholarships] live sync failed: ${error.message}`);
+  const feed = await fetchLiveScholarships();
+  const rows = Array.isArray(feed?.rows) ? feed.rows : [];
+  liveScholarshipsFeed = {
+    providerConfigured: Boolean(feed?.providerConfigured),
+    providerAvailable: Boolean(feed?.providerAvailable),
+    providerError: feed?.providerError || null,
+  };
+  const degraded = liveScholarshipsFeed.providerConfigured && !liveScholarshipsFeed.providerAvailable;
+  if (degraded) {
+    console.warn('[scholarships] live provider unavailable:', liveScholarshipsFeed.providerError || 'unknown error');
   }
+  // Retry a failed provider soon, but keep the normal cache window for a
+  // successful or unconfigured provider.
+  liveScholarshipsNextSyncAt = Date.now() + (degraded
+    ? Math.min(SCHOLARSHIPS_SYNC_TTL_MS, SCHOLARSHIPS_PROVIDER_RETRY_MS)
+    : SCHOLARSHIPS_SYNC_TTL_MS);
+
+  if (rows.length === 0) return liveScholarshipsFeed;
+
+  const existing = await prisma.scholarship.findMany({
+    where: { name: { in: rows.map((row) => row.name) } },
+  });
+  const byName = new Map(existing.map((row) => [row.name, row]));
+
+  const toCreate = rows.filter((row) => !byName.has(row.name));
+  if (toCreate.length > 0) {
+    await prisma.scholarship.createMany({ data: toCreate, skipDuplicates: true });
+  }
+
+  // Update changed rows from the same source only; never overwrite a curated
+  // or hand-checked row with feed data.
+  const changed = rows.filter((row) => {
+    const current = byName.get(row.name);
+    if (!current || current.source !== row.source) return false;
+    return current.amount !== row.amount
+      || current.eligibility !== row.eligibility
+      || current.deadline !== row.deadline
+      || current.applicationUrl !== row.applicationUrl
+      || current.forAbroad !== row.forAbroad
+      || current.verified !== row.verified;
+  });
+  if (changed.length > 0) {
+    const source = changed[0].source;
+    await prisma.$executeRaw`
+      UPDATE "Scholarship" AS s
+      SET "amount" = v.amount,
+          "eligibility" = v.eligibility,
+          "deadline" = v.deadline,
+          "applicationUrl" = v."applicationUrl",
+          "forAbroad" = v."forAbroad",
+          "verified" = v.verified
+      FROM (VALUES ${Prisma.join(changed.map((row) => Prisma.sql`(${row.name}::text, ${row.amount}::text, ${row.eligibility}::text, ${row.deadline}::text, ${row.applicationUrl}::text, ${row.forAbroad}::boolean, ${row.verified}::boolean)`))})
+        AS v(name, amount, eligibility, deadline, "applicationUrl", "forAbroad", verified)
+      WHERE s.name = v.name AND s.source = ${source}
+    `;
+  }
+  return liveScholarshipsFeed;
 }
 
 app.get('/api/scholarships', guestSearchGuard((req) => Boolean(typeof req.query.q === 'string' && req.query.q.trim())), wrap(async (req, res) => {
   const { destination, q } = req.query;
-  await syncLiveScholarships();
   const where = {};
   if (destination === 'Abroad') where.forAbroad = true;
   else if (destination === 'India') where.forAbroad = false;
-  const scholarships = await prisma.scholarship.findMany({ where });
+
+  let feed;
+  let scholarships;
+  try {
+    feed = await syncLiveScholarships();
+    scholarships = await prisma.scholarship.findMany({ where });
+  } catch (error) {
+    liveScholarshipsNextSyncAt = 0;
+    console.error(
+      '[scholarships] catalogue unavailable:',
+      error?.code || error?.name || 'error',
+      error?.meta ? JSON.stringify(error.meta) : '',
+      error?.message || error,
+    );
+    return res.status(503).json({
+      success: false,
+      error: 'Scholarships are temporarily unavailable. Please try again later.',
+      code: 'scholarships_unavailable',
+      available: false,
+      scholarships: [],
+    });
+  }
+
   let result = scholarships;
   if (q) {
     const ql = String(q).toLowerCase();
     result = result.filter((s) => s.name.toLowerCase().includes(ql) || s.eligibility.toLowerCase().includes(ql));
   }
-  res.json({ success: true, scholarships: result });
+
+  const providerConfigured = feed.providerConfigured;
+  const providerAvailable = feed.providerAvailable;
+  const degraded = providerConfigured && !providerAvailable;
+  if (scholarships.length === 0 && degraded) {
+    return res.status(503).json({
+      success: false,
+      error: 'Scholarships are temporarily unavailable. Please try again later.',
+      code: 'scholarships_provider_unavailable',
+      available: false,
+      providerConfigured,
+      providerAvailable,
+      scholarships: [],
+    });
+  }
+
+  res.json({
+    success: true,
+    available: true,
+    providerConfigured,
+    providerAvailable,
+    degraded,
+    scholarships: result,
+  });
 }));
 
 app.get('/api/scholarships/tracked', requireAuth, wrap(async (req, res) => {
@@ -1273,7 +1356,11 @@ const requireScholarshipAdmin = wrap(async (req, res, next) => {
     return res.status(403).json({ success: false, error: 'Scholarship admin access is required.' });
   }
   if (!scholarshipEngineEnabled()) {
-    return res.status(503).json({ success: false, error: 'Scholarship Engine is not configured on the Ask Juno server.' });
+    return res.status(503).json({
+      success: false,
+      error: 'Scholarship Engine is not configured on the Ask Juno server.',
+      code: 'engine_not_configured',
+    });
   }
   const engineAdmin = await verifyEngineAdmin();
   if (!engineAdmin) {

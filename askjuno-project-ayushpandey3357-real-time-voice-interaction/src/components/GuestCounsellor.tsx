@@ -22,6 +22,7 @@ import { recommend } from '../lib/recommender';
 import type { AudienceRole } from '../lib/roles';
 import { ROLE_STORAGE_KEY } from '../lib/roles';
 import { EMPTY_PROFILE_FIT_ANSWERS } from '../lib/valueFirst';
+import { academicScorePercent } from '../lib/academicLevel';
 
 const SESSION_KEY = 'askjuno_guest_session';
 const SESSION_DATA_KEY = 'askjuno_guest_data';
@@ -89,6 +90,23 @@ function saveGuestState(profile: StudentProfile, saved: Set<string>, compare: st
   localStorage.setItem(ROLE_STORAGE_KEY, role);
 }
 
+async function restoreStoredRecommendations(stored: StoredGuestState): Promise<Recommendation[]> {
+  if (stored.recommendationIds.length === 0) return [];
+  const colleges = await getColleges({
+    destination: stored.profile.destination || 'Both',
+    location: stored.profile.location,
+    level: stored.profile.level,
+    course: stored.profile.course,
+    budget: Number(stored.profile.budget) || 0,
+    marks: academicScorePercent(stored.profile) ?? undefined,
+  });
+  const ranked = recommend(colleges, stored.profile);
+  const byId = new Map(ranked.map((recommendation) => [recommendation.college.id, recommendation]));
+  return stored.recommendationIds
+    .map((id) => byId.get(id))
+    .filter((recommendation): recommendation is Recommendation => recommendation !== undefined);
+}
+
 export function GuestCounsellor({
   initialPrompt,
   onSignupReady,
@@ -123,9 +141,15 @@ export function GuestCounsellor({
   const onCounsellingAuthRequiredRef = useRef(onCounsellingAuthRequired);
   const gateNotifiedRef = useRef(false);
   const sessionIdRef = useRef<string>('');
+  const storedStateRef = useRef<StoredGuestState | null>(null);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   roleRef.current = role;
   onCounsellingAuthRequiredRef.current = onCounsellingAuthRequired;
+
+  const recommendationIdsForSave = () =>
+    recs.length > 0
+      ? recs.map((recommendation) => recommendation.college.id)
+      : storedStateRef.current?.recommendationIds ?? [];
 
   useEffect(() => {
     let cancelled = false;
@@ -134,24 +158,13 @@ export function GuestCounsellor({
         sessionIdRef.current = createLocalSessionId();
         const stored = readGuestState();
         if (stored) {
+          storedStateRef.current = stored;
           profileRef.current = stored.profile;
           setProfile(stored.profile);
           setSaved(new Set(stored.savedCollegeIds));
           setCompareIds(stored.comparedCollegeIds);
           if (stored.recommendationIds.length) {
-            const colleges = await getColleges({
-              destination: stored.profile.destination || 'Both',
-              location: stored.profile.location,
-              level: stored.profile.level,
-              course: stored.profile.course,
-              budget: Number(stored.profile.budget) || 0,
-              marks: stored.profile.marks !== '' ? Number(stored.profile.marks) : undefined,
-            });
-            const ranked = recommend(colleges, stored.profile);
-            const byId = new Map(ranked.map((recommendation) => [recommendation.college.id, recommendation]));
-            const restored = stored.recommendationIds
-              .map((id) => byId.get(id))
-              .filter((recommendation): recommendation is Recommendation => recommendation !== undefined);
+            const restored = await restoreStoredRecommendations(stored);
             if (!cancelled) setRecs(restored);
           }
         }
@@ -172,7 +185,7 @@ export function GuestCounsellor({
     if (persistTimer.current) clearTimeout(persistTimer.current);
     persistTimer.current = setTimeout(() => {
       try {
-        saveGuestState(profile, saved, compareIds, recs.map((recommendation) => recommendation.college.id), role);
+        saveGuestState(profile, saved, compareIds, recommendationIdsForSave(), role);
         setSessionError('');
       } catch {
         setSessionError('Your browser could not save the latest changes. Check local storage availability and retry.');
@@ -197,7 +210,7 @@ export function GuestCounsellor({
         gateProfile,
         saved,
         compareIds,
-        recs.map((recommendation) => recommendation.college.id),
+        recommendationIdsForSave(),
         roleRef.current,
       );
       localStorage.setItem('askjuno_guest_conversation', JSON.stringify(conversation));
@@ -234,7 +247,7 @@ export function GuestCounsellor({
 
   const handleComplete = (finalProfile: StudentProfile) => {
     try {
-      saveGuestState(finalProfile, saved, compareIds, recs.map((recommendation) => recommendation.college.id), role);
+      saveGuestState(finalProfile, saved, compareIds, recommendationIdsForSave(), role);
       setSessionError('');
     } catch {
       setSessionError('Your browser could not save the latest changes. Check local storage availability and retry.');
@@ -243,13 +256,22 @@ export function GuestCounsellor({
     onSignupReady(finalProfile, sessionIdRef.current);
   };
 
-  const retry = () => {
+  const retry = async () => {
     try {
       sessionIdRef.current = sessionIdRef.current || createLocalSessionId();
-      saveGuestState(profileRef.current, saved, compareIds, recs.map((recommendation) => recommendation.college.id), role);
+      const stored = storedStateRef.current;
+      saveGuestState(profileRef.current, saved, compareIds, recommendationIdsForSave(), role);
       setSessionError('');
-    } catch {
-      setSessionError('Your browser could not save the latest changes. Check local storage availability and retry.');
+      if (stored && stored.recommendationIds.length > 0 && recs.length === 0) {
+        const restored = await restoreStoredRecommendations(stored);
+        setRecs(restored);
+      }
+    } catch (error) {
+      setSessionError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Your browser could not save the latest changes. Check local storage availability and retry.',
+      );
     }
   };
 
@@ -288,7 +310,7 @@ export function GuestCounsellor({
         <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span>{sessionError}</span>
           <button
-            onClick={retry}
+            onClick={() => void retry()}
             className="shrink-0 font-medium underline"
           >
             Retry

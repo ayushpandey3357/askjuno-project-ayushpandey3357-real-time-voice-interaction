@@ -14,8 +14,9 @@ import {
 import { SERVICES, annualCostINR, displayUniversityName, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Card, EmptyState } from './ui';
+import { formatLocationDisplay } from '../lib/valueFirst';
 import { api } from '../lib/api';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export function StudentDashboard({
   profile,
@@ -28,30 +29,25 @@ export function StudentDashboard({
   setSaved: (s: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   onOpenDetails: (c: College) => void;
 }) {
-  const [savedRecords, setSavedRecords] = useState<{ id: string; college: College | null }[]>([]);
+    const [savedRecords, setSavedRecords] = useState<{ id: string; college: College | null }[]>([]);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [savedError, setSavedError] = useState('');
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    let cancelled = false;
+  const loadSaved = useCallback(async () => {
     setLoadingSaved(true);
     setSavedError('');
-    api.colleges
-      .saved()
-      .then((res) => {
-        if (cancelled) return;
-        setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
-        setLoadingSaved(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSavedError('Could not load saved universities.');
-        setLoadingSaved(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const res = await api.colleges.saved();
+      setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
+    } catch (err) {
+      setSavedError(err instanceof Error ? err.message : 'Could not load saved universities.');
+    } finally {
+      setLoadingSaved(false);
+    }
   }, []);
+  useEffect(() => {
+    void loadSaved();
+  }, [loadSaved]);
     const retry = async (id: string) => {
     if (retryingIds.has(id)) return;
     setRetryingIds((prev) => new Set(prev).add(id));
@@ -112,7 +108,7 @@ export function StudentDashboard({
         </h3>
         <div className="grid gap-2 sm:grid-cols-2">
           <ProfileRow label="Destination" value={profile.destination || '—'} />
-          <ProfileRow label="Location" value={profile.location || '—'} />
+          <ProfileRow label="Location" value={formatLocationDisplay(profile.location) || profile.location || '—'} />
           <ProfileRow label="Programme" value={profile.level || '—'} />
           <ProfileRow label="Course" value={profile.course || '—'} />
           <ProfileRow
@@ -120,11 +116,19 @@ export function StudentDashboard({
             value={profile.budget ? `₹${Number(profile.budget).toLocaleString('en-IN')}` : '—'}
           />
           <ProfileRow
-            label="Marks"
-            value={profile.marks ? `${profile.marks}%` : profile.marksUploaded ? 'Uploaded' : '—'}
+            label="Qualification"
+            value={profile.academicQualification || profile.academicDetails?.degreeName || '—'}
+          />
+          <ProfileRow
+            label="Academic score"
+            value={
+              profile.marks
+                ? `${profile.marks}%`
+                : profile.academicDetails?.percentageOrCgpa || (profile.marksUploaded ? 'Uploaded' : '—')
+            }
           />
           <ProfileRow label="Examination" value={profile.examName || '—'} />
-          <ProfileRow label="Passing year" value={profile.passingYear || '—'} />
+          <ProfileRow label="Passing / expected year" value={profile.passingYear || '—'} />
           {profile.entranceScore !== '' && profile.entranceScore != null && (
             <ProfileRow label="Entrance score" value={`${profile.entranceScore}%`} />
           )}
@@ -155,16 +159,24 @@ export function StudentDashboard({
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
           <Heart className="size-4 text-rose-500" /> Saved colleges ({saved.size})
         </h3>
-        {loadingSaved ? (
+        {savedError && (
+          <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <span>{savedError}</span>
+            <button type="button" onClick={() => void loadSaved()} disabled={loadingSaved} className="shrink-0 font-semibold underline disabled:opacity-50">
+              Retry
+            </button>
+          </div>
+        )}
+        {loadingSaved && savedRecords.length === 0 ? (
           <p className="text-sm text-neutral-500">Loading saved universities…</p>
-        ) : savedError ? (
-          <p className="text-sm text-rose-600">{savedError}</p>
         ) : savedRecords.length === 0 ? (
-          <EmptyState
-            icon={<Heart className="size-10" />}
-            title="No saved colleges yet"
-            description="Shortlist colleges from recommendations or discovery and they'll appear here."
-          />
+          savedError ? null : (
+            <EmptyState
+              icon={<Heart className="size-10" />}
+              title="No saved colleges yet"
+              description="Shortlist colleges from recommendations or discovery and they'll appear here."
+            />
+          )
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {savedRecords.map(({ id: recordId, college: c }) =>

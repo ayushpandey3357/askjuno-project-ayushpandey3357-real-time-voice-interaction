@@ -1,13 +1,14 @@
 // ============================================================================
 // ASK JUNO — guest counselling step access
 // ============================================================================
-// Guests can complete three counselling steps before an account is required.
-// This is separate from the three-free-search limit.
+// Guests can complete the counselling journey without an account. Ask for an
+// account only when the student chooses an account-required action (save plan,
+// unlock profile evaluation, track scholarships, or another account-only
+// feature). This is separate from the three-free-search limit.
 import type { ConversationEntry, StudentProfile } from '../types';
 import type { AudienceRole } from './roles';
 import { getCompletedJourneySteps, JOURNEY_PROGRESS_STEPS, type JourneyStep } from './journey.ts';
 
-export const COUNSELLING_AUTH_STEP_LIMIT = 3;
 export const PENDING_COUNSELLING_KEY = 'askjuno_pending_counselling';
 export const COUNSELLING_GATE_KEY = 'askjuno_counselling_gate_required';
 
@@ -22,10 +23,6 @@ export interface PendingCounselling {
 export function getCompletedCounsellingStepCount(profile: StudentProfile): number {
   const completed = new Set<string>(getCompletedJourneySteps(profile));
   return JOURNEY_PROGRESS_STEPS.filter((step) => completed.has(step.key)).length;
-}
-
-export function isCounsellingStepLimitReached(profile: StudentProfile): boolean {
-  return getCompletedCounsellingStepCount(profile) >= COUNSELLING_AUTH_STEP_LIMIT;
 }
 
 export function hasCounsellingGateFlag(): boolean {
@@ -52,9 +49,11 @@ export function clearCounsellingGateFlag(): void {
   }
 }
 
-export function needsCounsellingAuth(profile: StudentProfile, authenticated: boolean): boolean {
+export function needsCounsellingAuth(_profile: StudentProfile, authenticated: boolean): boolean {
   if (authenticated) return false;
-  return hasCounsellingGateFlag() || isCounsellingStepLimitReached(profile);
+  // A saved gate flag is only used when a previous account-required action
+  // left a pending signup. Normal counselling steps never force auth.
+  return hasCounsellingGateFlag();
 }
 
 export function savePendingCounselling(

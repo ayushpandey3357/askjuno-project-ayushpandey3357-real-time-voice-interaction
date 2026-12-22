@@ -44,7 +44,7 @@ test('resumes at the first unanswered journey step and skips a completed scoreca
   assert.deepEqual(getCompletedJourneySteps(profile), [
     'destination', 'location', 'programme', 'course', 'specialization', 'budget', 'services', 'qualification',
     'scorecard', 'profile-fit-work', 'profile-fit-priorities',
-    'profile-fit-english', 'accommodation', 'career-interest',
+    'profile-fit-english', 'accommodation',
   ]);
   assert.equal(getNextJourneyStep({ ...profile, accommodation: '', services: [], servicesCompleted: true }), 'accommodation');
 });
@@ -53,6 +53,12 @@ test('does not ask for a scorecard again after the student skips it', () => {
   const skippedProfile = { ...profile, marksUploaded: false, scorecardSkipped: true };
   assert.equal(getNextJourneyStep(skippedProfile), 'colleges');
   assert.ok(getCompletedJourneySteps(skippedProfile).includes('scorecard'));
+});
+
+test('Other programme level asks for a programme name before course selection', () => {
+  const other = { ...profile, level: 'Other' as const, programmeName: '', course: '', budget: '', budgetSkipped: true };
+  assert.equal(getNextJourneyStep(other), 'programme-name');
+  assert.equal(getNextJourneyStep({ ...other, programmeName: 'MCA' }), 'course');
 });
 
 test('optional academic, financial, and career answers do not block parent intake', () => {

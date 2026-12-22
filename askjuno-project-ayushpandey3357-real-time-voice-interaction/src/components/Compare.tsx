@@ -8,6 +8,7 @@ import { Card, EmptyState, LoadingState } from './ui';
 import type { NavKey } from './Sidebar';
 import { toggleComparedCollegeId } from '../lib/compare';
 import { displayUniversityName } from '../data';
+import { CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE, readPortalItemsResponse } from '../lib/portalResponse';
 export function Compare({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [ids, setIds] = useState<string[]>([]);
   const [colleges, setColleges] = useState<College[]>([]);
@@ -131,30 +132,46 @@ function AddBar({ onToggle, selected }: { onToggle: (id: string) => void; select
   const [list, setList] = useState<College[]>([]);
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => {
-    let cancelled = false;
-    api.portal.universities()
-      .then((r) => {
-        if (cancelled) return;
-        setList((r.items || []).map((u: any) => ({
-          id: `portal-${u.id}`,
-          name: displayUniversityName(u),
-          city: Array.isArray(u.cities) ? u.cities[0] || '' : '',
-          country: u.country || '',
-          annualFees: 0,
-          currency: 'USD',
-          levels: [],
-          courses: [],
-        } as unknown as College)));
-      })
-      .catch(() => { if (!cancelled) setError('Could not load universities to compare.'); });
-    return () => { cancelled = true; };
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const r = await api.portal.universities();
+      const items = readPortalItemsResponse<any>(r);
+      setList(items.map((u: any) => ({
+        id: `portal-${u.id}`,
+        name: displayUniversityName(u),
+        city: Array.isArray(u.cities) ? u.cities[0] || '' : '',
+        country: u.country || '',
+        annualFees: 0,
+        currency: 'USD',
+        levels: [],
+        courses: [],
+      } as unknown as College)));
+    } catch (err) {
+      setError(err instanceof CollegeProviderError
+        ? PORTAL_UNAVAILABLE_MESSAGE
+        : 'Could not load universities to compare.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
   const filtered = list.filter((c) => displayUniversityName(c).toLowerCase().includes(q.toLowerCase()));
   return (
     <Card>
       <h2 className="mb-3 text-sm font-semibold text-neutral-700">Add a college to compare</h2>
-      {error && <p role="alert" className="mb-3 text-sm text-amber-700">{error}</p>}
+      {error && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <span className="flex-1">{error}</span>
+          <button type="button" onClick={() => void load()} disabled={loading} className="shrink-0 font-semibold underline disabled:opacity-50">
+            Retry
+          </button>
+        </div>
+      )}
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search colleges…"
         className="mb-3 w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
       <div className="flex flex-wrap gap-2">

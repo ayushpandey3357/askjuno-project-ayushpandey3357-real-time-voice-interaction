@@ -16,7 +16,7 @@ import type {
 } from '../types';
 import { displayUniversityName, feeInINR } from '../data.ts';
 import type { AudienceRole } from './roles.ts';
-import { evaluateProfileFit, resolveProfileFitAnswers } from './valueFirst.ts';
+import { evaluateProfileFit, formatLocationDisplay, resolveProfileFitAnswers } from './valueFirst.ts';
 
 /**
  * Escape a single CSV field per RFC 4180: wrap in quotes if it contains a
@@ -70,22 +70,22 @@ export function buildReportCSV(
   lines.push(row([section, role === 'parent' ? "Student's name" : 'Full name', profile.studentName || '']));
   lines.push(row([section, 'Email address', profile.studentEmail || '']));
   lines.push(row([section, 'Study destination', profile.destination || '']));
-  lines.push(row([section, 'Preferred country', profile.destination === 'India' ? 'India' : profile.location && profile.destination === 'Abroad' ? profile.location : profile.destination || '']));
-  lines.push(row([section, 'Preferred state / city', profile.location || '']));
+  lines.push(row([section, 'Preferred country', profile.destination === 'India' ? 'India' : profile.destination === 'Both' ? formatLocationDisplay(profile.location) || profile.destination || '' : profile.location && profile.destination === 'Abroad' ? profile.location : profile.destination || '']));
+  lines.push(row([section, 'Preferred state / city', formatLocationDisplay(profile.location) || profile.location || '']));
   lines.push(row([section, 'Programme level', profile.level || '']));
   lines.push(row([section, 'Preferred course', profile.course || '']));
   lines.push(row([section, 'Specialization', profile.specialization || '']));
-  lines.push(row([section, 'Latest qualification', profile.academicQualification || '']));
+  lines.push(row([section, 'Latest qualification', profile.academicQualification || profile.academicDetails?.degreeName || '']));
   lines.push(row([section, 'Career interest', profile.careerInterest || '']));
   lines.push(row([section, 'Examination name', profile.examName || '']));
   lines.push(
     row([
       section,
       'Academic marks / percentage / CGPA',
-      profile.marks !== '' ? `${profile.marks}%` : '',
+      profile.marks !== '' ? `${profile.marks}%` : profile.academicDetails?.percentageOrCgpa || '',
     ])
   );
-  lines.push(row([section, 'Passing year', profile.passingYear || '']));
+  lines.push(row([section, 'Passing year', profile.passingYear || profile.academicDetails?.graduationYear || '']));
   if (profile.entranceScore !== '' && profile.entranceScore != null) {
     lines.push(
       row([section, 'Entrance examination score', `${profile.entranceScore}%`])
@@ -282,9 +282,9 @@ export function buildReportPDF(
     `Programme: ${profile.level || 'Not provided'}`,
     `Course: ${profile.course || 'Not provided'}`,
     `Specialization: ${profile.specialization || 'Not provided'}`,
-    `Latest qualification: ${profile.academicQualification || 'Not provided'}`,
+    `Latest qualification: ${profile.academicQualification || profile.academicDetails?.degreeName || 'Not provided'}`,
     `Career interest: ${profile.careerInterest || 'Not provided'}`,
-    `Academic marks: ${profile.marks !== '' ? `${profile.marks}%` : 'Not provided'}`,
+    `Academic marks: ${profile.marks !== '' ? `${profile.marks}%` : profile.academicDetails?.percentageOrCgpa || 'Not provided'}`,
     `Annual budget (tuition + living): ${profile.budgetSkipped ? 'Not shared' : formatINR(profile.budget) || 'Not provided'}`,
     ...(fitResult ? [
       `Profile clarity snapshot: ${fitResult.specific}/5 specific details - ${fitResult.label}`,

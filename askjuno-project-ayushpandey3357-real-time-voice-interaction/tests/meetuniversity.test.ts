@@ -23,6 +23,7 @@ const {
   searchPortal,
   suggestPortal,
   fetchLookup,
+  fetchSupportedPortalCountries,
 } = portal;
 
 function mockFetch(responses: { status?: number; body: any }[]) {
@@ -147,6 +148,7 @@ test('401 triggers token refresh and retry', async () => {
 test('empty results return empty array', async () => {
   mockFetch([
     { body: { access_token: 'tok3', expires_in: 3600 } },
+    { body: { items: [{ name: 'India' }] } },
     { body: { total: 0, items: [] } },
     { body: { total: 0, items: [] } },
   ]);
@@ -230,7 +232,7 @@ test('mapPortalCourses normalizes real course shape', () => {
 });
 
 test('mapPortalCountryFilter excludes India for Abroad', () => {
-  const result = mapPortalCountryFilter('Abroad', '');
+  const result = mapPortalCountryFilter('Abroad', '', ['Singapore']);
   assert.equal(result.includes('India'), false);
   assert.equal(result.includes('Singapore'), true);
 });
@@ -262,6 +264,7 @@ test('rate limiting (429) rejects college fetch', async () => {
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok', expires_in: 3600 } },
+    { body: { items: [] } },
     { status: 429, body: { error: 'rate_limited' } },
   ]);
   await assert.rejects(() => fetchPortalColleges({ destination: 'India' }));
@@ -271,6 +274,7 @@ test('server error (500) rejects college fetch', async () => {
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok', expires_in: 3600 } },
+    { body: { items: [] } },
     { status: 500, body: { error: 'server_error' } },
   ]);
   await assert.rejects(() => fetchPortalColleges({ destination: 'India' }));
@@ -298,16 +302,276 @@ test('empty API response yields empty college list', async () => {
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok', expires_in: 3600 } },
+    { body: { items: [] } },
     { body: { total: 0, items: [] } },
   ]);
   const colleges = await fetchPortalColleges({ destination: 'India' });
   assert.deepEqual(colleges, []);
 });
 
+test('India + West discovery returns portal Indian universities', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-in-west', expires_in: 3600 } },
+    { body: { items: [{ name: 'India' }] } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 31,
+            name: 'B.Tech Computer Science',
+            level: 'UG',
+            subject: 'Computer Science',
+            university: {
+              id: 111,
+              name: 'Mumbai Institute of Technology',
+              country: 'India',
+              state: 'Maharashtra',
+              cities: ['Mumbai'],
+            },
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 111,
+            name: 'Mumbai Institute of Technology',
+            country: 'India',
+            state: 'Maharashtra',
+            cities: ['Mumbai'],
+          },
+        ],
+      },
+    },
+  ]);
+  const colleges = await fetchPortalColleges({
+    destination: 'India',
+    location: 'West',
+    level: "Bachelor's",
+    course: 'Computer Science',
+  });
+  assert.equal(colleges.length, 1);
+  assert.equal(colleges[0].name, 'Mumbai Institute of Technology');
+  assert.equal(colleges[0].region, '');
+});
+
+test('Both + USA + West discovery returns US and Indian universities with real names', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-both-west', expires_in: 3600 } },
+    { body: { items: [{ name: 'United States' }] } },
+    {
+      body: {
+        total: 2,
+        items: [
+          {
+            id: 32,
+            name: 'B.S. Computer Science',
+            level: 'UG',
+            subject: 'Computer Science',
+            university: {
+              id: 112,
+              name: 'Boston Technical University',
+              country: 'United States',
+              cities: ['Boston'],
+            },
+          },
+          {
+            id: 33,
+            name: 'B.Tech Computer Science',
+            level: 'UG',
+            subject: 'Computer Science',
+            university: {
+              id: 113,
+              name: 'Mumbai Institute of Technology',
+              country: 'India',
+              state: 'Maharashtra',
+              cities: ['Mumbai'],
+            },
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 2,
+        items: [
+          { id: 112, name: 'Boston Technical University', country: 'United States', cities: ['Boston'] },
+          {
+            id: 113,
+            name: 'Mumbai Institute of Technology',
+            country: 'India',
+            state: 'Maharashtra',
+            cities: ['Mumbai'],
+          },
+        ],
+      },
+    },
+  ]);
+  const colleges = await fetchPortalColleges({
+    destination: 'Both',
+    location: 'USA, West',
+    level: "Bachelor's",
+    course: 'Computer Science',
+  });
+  assert.deepEqual(
+    colleges.map((college) => college.name).sort(),
+    ['Boston Technical University', 'Mumbai Institute of Technology'],
+  );
+});
+
+test('short USA location keeps portal United States universities', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-us', expires_in: 3600 } },
+    { body: { items: [{ name: 'United States' }] } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 21,
+            name: 'MS Computer Science',
+            level: 'PG',
+            subject: 'Computer Science',
+            university: { id: 101, name: 'Test US University', country: 'United States', cities: ['Boston'] },
+          },
+        ],
+      },
+    },
+    { body: { total: 1, items: [{ id: 101, name: 'Test US University', country: 'United States', cities: ['Boston'] }] } },
+  ]);
+  const colleges = await fetchPortalColleges({
+    destination: 'Abroad',
+    location: 'USA',
+    level: "Master's",
+    course: 'Computer Science',
+  });
+  assert.equal(colleges.length, 1);
+  assert.equal(colleges[0].name, 'Test US University');
+});
+
+test('PhD and PG Diploma searches keep matching portal courses', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-level-1', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 22,
+            name: 'PhD in Management',
+            level: 'PG',
+            subject: 'Management',
+            university: { id: 102, name: 'Doctoral University', country: 'Canada', cities: ['Toronto'] },
+          },
+        ],
+      },
+    },
+    { body: { total: 1, items: [{ id: 102, name: 'Doctoral University', country: 'Canada', cities: ['Toronto'] }] } },
+  ]);
+  const phdColleges = await fetchPortalColleges({
+    destination: 'Abroad',
+    location: 'Canada',
+    level: 'PhD',
+    course: 'Management',
+  });
+  assert.equal(phdColleges.length, 1);
+  assert.equal(phdColleges[0].name, 'Doctoral University');
+  assert.equal(phdColleges[0].levels.includes('PhD'), true);
+
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-level-2', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 23,
+            name: 'PG Diploma in Management',
+            level: 'PG',
+            subject: 'Management',
+            university: { id: 103, name: 'Diploma University', country: 'Canada', cities: ['Vancouver'] },
+          },
+        ],
+      },
+    },
+    { body: { total: 1, items: [{ id: 103, name: 'Diploma University', country: 'Canada', cities: ['Vancouver'] }] } },
+  ]);
+  const pgDiplomaColleges = await fetchPortalColleges({
+    destination: 'Abroad',
+    location: 'Canada',
+    level: 'PG Diploma',
+    course: 'Management',
+  });
+  assert.equal(pgDiplomaColleges.length, 1);
+  assert.equal(pgDiplomaColleges[0].name, 'Diploma University');
+  assert.equal(pgDiplomaColleges[0].levels.includes('PG Diploma'), true);
+});
+
+test('Diploma search keeps matching portal UG diploma courses', async () => {
+  resetPortalStateForTests();
+  mockFetch([
+    { body: { access_token: 'tok-level-3', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 24,
+            name: 'Diploma in Business Administration',
+            level: 'UG',
+            subject: 'Business',
+            university: {
+              id: 104,
+              name: 'College of Applied Studies',
+              country: 'Canada',
+              cities: ['Toronto'],
+            },
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 104,
+            name: 'College of Applied Studies',
+            country: 'Canada',
+            cities: ['Toronto'],
+          },
+        ],
+      },
+    },
+  ]);
+  const diplomaColleges = await fetchPortalColleges({
+    destination: 'Abroad',
+    location: 'Canada',
+    level: 'Diploma',
+    course: 'Management',
+  });
+  assert.equal(diplomaColleges.length, 1);
+  assert.equal(diplomaColleges[0].name, 'College of Applied Studies');
+  assert.equal(diplomaColleges[0].levels.includes('Diploma'), true);
+});
+
 test('MBA college search keeps the real university name from courses and enrichment', async () => {
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok9', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
     {
       body: {
         total: 1,
@@ -341,6 +605,7 @@ test('course rows with only university_id are enriched from /universities', asyn
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok10', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
     { body: { total: 1, items: [{ id: 12, name: 'MSc Finance', level: 'PG', subject: 'Management', university_id: 43 }] } },
     { body: { total: 1, items: [{ id: 43, name: 'Enriched University', country: 'Canada', cities: ['Montreal'] }] } },
   ]);
@@ -353,6 +618,7 @@ test('missing university name in course response shows the fallback', async () =
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok11', expires_in: 3600 } },
+    { body: { items: [{ name: 'Canada' }] } },
     { body: { total: 1, items: [{ id: 13, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 44, country: 'Canada' } }] } },
     { body: { total: 1, items: [{ id: 44, country: 'Canada', cities: ['Vancouver'] }] } },
   ]);
@@ -396,9 +662,62 @@ test('successful retry after earlier failure', async () => {
   resetPortalStateForTests();
   mockFetch([
     { body: { access_token: 'tok', expires_in: 3600 } },
+    { body: { items: [{ name: 'India' }] } },
     { body: { total: 1, items: [{ id: 1, name: 'MSc Test', level: 'PG', subject: 'Management', university: { id: 1, name: 'Uni A', country: 'India', cities: ['Delhi'] }, tuition: { amount: 1000, currency: 'USD' } }] } },
     { body: { total: 0, items: [] } },
   ]);
   const colleges = await fetchPortalColleges({ destination: 'India' });
   assert.equal(colleges.length, 1);
+});
+
+test('fetchSupportedPortalCountries caches successful lookup responses', async () => {
+  resetPortalStateForTests();
+  const calls = mockFetch([
+    { body: { access_token: 'tok-cache', expires_in: 3600 } },
+    { body: { items: [{ name: 'United States' }, 'Singapore'] } },
+  ]);
+  const first = await fetchSupportedPortalCountries();
+  const second = await fetchSupportedPortalCountries();
+  assert.deepEqual(first, ['United States', 'Singapore']);
+  assert.deepEqual(second, ['United States', 'Singapore']);
+  assert.equal(calls(), 2);
+});
+
+test('fetchSupportedPortalCountries caches empty successful lookup responses', async () => {
+  resetPortalStateForTests();
+  const calls = mockFetch([
+    { body: { access_token: 'tok-empty', expires_in: 3600 } },
+    { body: { items: [] } },
+  ]);
+  const first = await fetchSupportedPortalCountries();
+  const second = await fetchSupportedPortalCountries();
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, []);
+  assert.equal(calls(), 2);
+});
+
+test('fetchSupportedPortalCountries does not cache malformed lookup responses', async () => {
+  resetPortalStateForTests();
+  const calls = mockFetch([
+    { body: { access_token: 'tok-bad', expires_in: 3600 } },
+    { body: { foo: 'bar' } },
+  ]);
+  const first = await fetchSupportedPortalCountries();
+  const second = await fetchSupportedPortalCountries();
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, []);
+  assert.equal(calls(), 3);
+});
+
+test('fetchSupportedPortalCountries does not cache failed lookup responses', async () => {
+  resetPortalStateForTests();
+  const calls = mockFetch([
+    { body: { access_token: 'tok-fail', expires_in: 3600 } },
+    { status: 500, body: { error: 'boom' } },
+  ]);
+  const first = await fetchSupportedPortalCountries();
+  const second = await fetchSupportedPortalCountries();
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, []);
+  assert.equal(calls(), 3);
 });

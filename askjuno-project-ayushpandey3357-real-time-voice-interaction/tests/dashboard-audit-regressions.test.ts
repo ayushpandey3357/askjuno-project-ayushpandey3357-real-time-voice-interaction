@@ -84,6 +84,10 @@ test('chat preference payload never sends city/state and sets country only for A
   const both = buildChatPreferencesUpdate(makeProfile({ destination: 'Both', location: 'USA, India' }));
   assert.equal(both.preferredCountry, 'USA, India');
 
+  const bothRegion = makeProfile({ destination: 'Both', location: 'USA, West' });
+  assert.equal(buildChatPreferencesUpdate(bothRegion).preferredCountry, 'USA, West');
+  assert.equal(bothRegion.location, 'USA, West');
+
   const india = buildChatPreferencesUpdate(makeProfile({ destination: 'India', location: 'Delhi' }));
   assert.equal(Object.hasOwn(india, 'preferredCountry'), false);
   assert.equal(Object.hasOwn(india, 'preferredCity'), false);

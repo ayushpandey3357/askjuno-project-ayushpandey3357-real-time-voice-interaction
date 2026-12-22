@@ -14,7 +14,16 @@ import type {
   StudentProfile,
 } from '../types';
 import { validateEmail, validateName } from '../lib/validation';
-import { qualificationPlaceholder, universityPlaceholder } from '../lib/academicLevel';
+import { formatLocationDisplay } from '../lib/valueFirst';
+import {
+  academicPrompt,
+  academicRoute,
+  academicStage,
+  defaultAcademicRoute,
+  getAcademicFieldPlan,
+  validateAcademicAnswer,
+  type AcademicField,
+} from '../lib/academicLevel';
 
 export function RichCardView({ card }: { card: ConversationRichCard }) {
   const icon =
@@ -113,6 +122,32 @@ export function RichCardView({ card }: { card: ConversationRichCard }) {
   );
 }
 
+function academicFormKey(field: AcademicField): keyof AcademicDetails {
+  switch (field) {
+    case 'qualification': return 'qualification';
+    case 'degreeName': return 'degreeName';
+    case 'institution': return 'universityBoard';
+    case 'graduationStatus': return 'graduationStatus';
+    case 'graduationYear': return 'graduationYear';
+    case 'percentageOrCgpa': return 'percentageOrCgpa';
+    case 'specialization': return 'specialization';
+    case 'class10Board': return 'class10Board';
+    case 'class10PassingYear': return 'class10PassingYear';
+    case 'class10Percentage': return 'class10Percentage';
+    case 'bachelorDegreeName': return 'bachelorDegreeName';
+    case 'bachelorInstitution': return 'bachelorInstitution';
+    case 'bachelorGraduationYear': return 'bachelorGraduationYear';
+    case 'bachelorPercentage': return 'bachelorPercentage';
+  }
+}
+
+function formFieldsForRoute(stage: ReturnType<typeof academicStage>, route: ReturnType<typeof academicRoute>): AcademicField[] {
+  const base = getAcademicFieldPlan(stage, route, { includeClass10: true, includeBachelorDetails: false });
+  return (stage === 'undergraduate' || stage === 'unknown') && (route === 'bachelor' || route === 'master') && !base.includes('degreeName')
+    ? (['degreeName', ...base] as AcademicField[])
+    : base;
+}
+
 export function AcademicProfileForm({
   profile,
   onSubmit,
@@ -123,17 +158,29 @@ export function AcademicProfileForm({
   onCancel: () => void;
 }) {
   const saved = profile.academicDetails ?? {};
+  const stage = academicStage(profile.level);
+  const initialQualification =
+    stage === 'postgraduate' || stage === 'doctoral'
+      ? saved.degreeName || profile.academicQualification || saved.qualification || profile.profileFitAnswers?.qualification || ''
+      : profile.academicQualification || saved.qualification || saved.degreeName || profile.profileFitAnswers?.qualification || '';
   const [form, setForm] = useState<AcademicDetails>({
-    qualification:
-      saved.qualification ||
-      profile.academicQualification ||
-      profile.profileFitAnswers?.qualification ||
-      '',
+    ...saved,
+    qualification: initialQualification,
+    degreeName: saved.degreeName || '',
+    graduationStatus: saved.graduationStatus || '',
     graduationYear: saved.graduationYear || profile.passingYear || '',
     universityBoard: saved.universityBoard || '',
     percentageOrCgpa:
       saved.percentageOrCgpa ||
       (profile.marks !== '' ? `${profile.marks}%` : profile.profileFitAnswers?.academicScore || ''),
+    specialization: saved.specialization || '',
+    class10Board: saved.class10Board || '',
+    class10PassingYear: saved.class10PassingYear || '',
+    class10Percentage: saved.class10Percentage || '',
+    bachelorDegreeName: saved.bachelorDegreeName || '',
+    bachelorInstitution: saved.bachelorInstitution || '',
+    bachelorGraduationYear: saved.bachelorGraduationYear || '',
+    bachelorPercentage: saved.bachelorPercentage || '',
     backlogs: saved.backlogs || '0',
     englishTestScore:
       saved.englishTestScore ||
@@ -147,16 +194,68 @@ export function AcademicProfileForm({
       profile.profileFitAnswers?.workExperience ||
       '',
   });
+  const [formError, setFormError] = useState('');
 
   const update = (key: keyof AcademicDetails, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
+  const primaryValue = (form.qualification || '').trim();
+  const route = primaryValue ? academicRoute(stage, primaryValue) : defaultAcademicRoute(stage);
+  const fields = formFieldsForRoute(stage, route);
+  const previewProfile: StudentProfile = {
+    ...profile,
+    academicQualification: primaryValue || profile.academicQualification || '',
+    academicDetails: { ...(profile.academicDetails ?? {}), ...form },
+  };
+  const primaryPrompt = academicPrompt(previewProfile, 'qualification', 'student', { includeClass10: true });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const emptyPrimaryProfile: StudentProfile = {
+      ...previewProfile,
+      academicQualification: '',
+      academicDetails: { ...(profile.academicDetails ?? {}), ...form, qualification: '' },
+    };
+    const primaryCheck = validateAcademicAnswer(emptyPrimaryProfile, 'qualification', form.qualification || '', { includeClass10: true });
+    if (!primaryCheck.valid || primaryCheck.value === undefined) {
+      setFormError(primaryCheck.error || 'Enter your qualification.');
+      return;
+    }
+    const normalizedPrimary = primaryCheck.value;
+    const nextDetails: AcademicDetails = { ...(profile.academicDetails ?? {}), ...form };
+    if (stage === 'postgraduate') {
+      nextDetails.qualification = "Bachelor's Degree";
+      nextDetails.degreeName = normalizedPrimary;
+    } else if (stage === 'doctoral') {
+      nextDetails.qualification = "Master's Degree";
+      nextDetails.degreeName = normalizedPrimary;
+    } else if (/bachelor/i.test(normalizedPrimary)) {
+      nextDetails.qualification = "Bachelor's Degree";
+    } else {
+      nextDetails.qualification = normalizedPrimary;
+    }
+    const routeAfterPrimary = academicRoute(stage, normalizedPrimary);
+    const previewAfterPrimary: StudentProfile = {
+      ...profile,
+      academicQualification: normalizedPrimary,
+      academicDetails: nextDetails,
+    };
+    for (const field of formFieldsForRoute(stage, routeAfterPrimary)) {
+      const key = academicFormKey(field);
+      const result = validateAcademicAnswer(previewAfterPrimary, field, String(form[key] ?? ''), { includeClass10: true });
+      if (!result.valid || result.value === undefined) {
+        setFormError(result.error || 'Enter a valid academic detail.');
+        return;
+      }
+      nextDetails[key] = result.value;
+    }
+    setFormError('');
+    onSubmit(nextDetails);
+  };
+
   return (
     <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit(form);
-      }}
+      onSubmit={handleSubmit}
       className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-xs"
     >
       <div className="mb-3 flex items-center gap-2">
@@ -165,39 +264,48 @@ export function AcademicProfileForm({
           Academic Profile for Eligibility Check
         </h4>
       </div>
+      {formError && (
+        <p role="alert" className="mb-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700">
+          {formError}
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <FormField label="Current qualification">
+        <FormField label={primaryPrompt.label}>
           <input
             value={form.qualification ?? ''}
             onChange={(e) => update('qualification', e.target.value)}
-            placeholder={qualificationPlaceholder(profile.level)}
+            placeholder={primaryPrompt.input?.placeholder}
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </FormField>
-        <FormField label="Graduation year">
-          <input
-            value={form.graduationYear ?? ''}
-            onChange={(e) => update('graduationYear', e.target.value)}
-            placeholder="e.g. 2025"
-            className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
-          />
-        </FormField>
-        <FormField label="University / Board">
-          <input
-            value={form.universityBoard ?? ''}
-            onChange={(e) => update('universityBoard', e.target.value)}
-            placeholder={universityPlaceholder(profile.level)}
-            className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
-          />
-        </FormField>
-        <FormField label="Academic percentage / CGPA">
-          <input
-            value={form.percentageOrCgpa ?? ''}
-            onChange={(e) => update('percentageOrCgpa', e.target.value)}
-            placeholder="e.g. 78% or 8.2 CGPA"
-            className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
-          />
-        </FormField>
+        {fields.map((field) => {
+          const prompt = academicPrompt(previewProfile, field, 'student', { includeClass10: true });
+          const key = academicFormKey(field);
+          const value = String(form[key] ?? '');
+          const label = `${prompt.label}${prompt.optional ? ' (optional)' : ''}`;
+          return (
+            <FormField key={field} label={label}>
+              {field === 'graduationStatus' ? (
+                <select
+                  value={value}
+                  onChange={(e) => update(key, e.target.value)}
+                  className="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
+                >
+                  <option value="">Select…</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Pursuing">Pursuing</option>
+                </select>
+              ) : (
+                <input
+                  value={value}
+                  onChange={(e) => update(key, e.target.value)}
+                  placeholder={prompt.input?.placeholder}
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
+                />
+              )}
+            </FormField>
+          );
+        })}
         <FormField label="Backlogs (if applicable)">
           <input
             value={form.backlogs ?? ''}
@@ -262,7 +370,7 @@ export function ConsultationBookingForm({
   onCancel: () => void;
 }) {
   const defaultDest = [
-    profile.location || profile.destination || '',
+    formatLocationDisplay(profile.location) || profile.location || profile.destination || '',
     profile.level || '',
     profile.course || '',
   ]

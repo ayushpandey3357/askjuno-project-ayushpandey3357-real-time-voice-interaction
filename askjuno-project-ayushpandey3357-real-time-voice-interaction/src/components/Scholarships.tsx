@@ -11,9 +11,15 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { LOANS } from '../data';
-import { fetchScholarships, filterScholarshipsForDestination } from '../lib/scholarshipService';
+import {
+  filterScholarshipsForDestination,
+  INITIAL_SCHOLARSHIP_VIEW_STATE,
+  performScholarshipLoad,
+  SCHOLARSHIPS_EMPTY_MESSAGE,
+  type ScholarshipViewState,
+} from '../lib/scholarshipService';
 import { isPlaceholderUrl } from '../lib/funding';
-import type { Destination, Scholarship } from '../types';
+import type { Destination } from '../types';
 import { Badge, Card, EmptyState, LoadingState } from './ui';
 
 export function Scholarships({
@@ -21,32 +27,36 @@ export function Scholarships({
 }: {
   destination: Destination | '';
 }) {
-  const [scholarships, setScholarships] = useState<Scholarship[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  const loadScholarships = useCallback(async (force = false) => {
-    setLoading(true);
-    setError('');
-    try {
-      setScholarships(await fetchScholarships({ force }));
-    } catch (err) {
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not load scholarships from the Scholarship Engine. Try again.',
-      );
-      setScholarships([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [view, setView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
+  const loadScholarships = useCallback(
+    (force = false) => performScholarshipLoad(force, setView),
+    [],
+  );
 
   useEffect(() => {
     void loadScholarships();
   }, [loadScholarships]);
 
-  const visibleScholarships = filterScholarshipsForDestination(scholarships, destination)
+  return (
+    <ScholarshipsView
+      view={view}
+      destination={destination}
+      onRetry={() => void loadScholarships(true)}
+    />
+  );
+}
+
+export function ScholarshipsView({
+  view,
+  destination,
+  onRetry,
+}: {
+  view: ScholarshipViewState;
+  destination: Destination | '';
+  onRetry: () => void;
+}) {
+  const { loading, result } = view;
+  const visibleScholarships = filterScholarshipsForDestination(result.scholarships, destination)
     .filter((s) => !isPlaceholderUrl(s.link));
 
   return (
@@ -58,25 +68,35 @@ export function Scholarships({
         </h2>
         {loading ? (
           <LoadingState label="Loading scholarships from the Scholarship Engine…" />
-        ) : error ? (
+        ) : result.error ? (
           <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center">
-            <span className="flex-1">{error}</span>
+            <span className="flex-1">{result.error}</span>
             <button
               type="button"
-              onClick={() => void loadScholarships(true)}
+              onClick={onRetry}
               className="self-start font-semibold underline sm:self-auto"
             >
               Retry
             </button>
           </div>
-        ) : visibleScholarships.length === 0 ? (
-          <EmptyState
-            icon={<Sparkles className="size-8" />}
-            title="No scholarships available"
-            description="The Scholarship Engine returned no scholarships for this destination right now."
-          />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <>
+            {result.notice && (
+              <div role="status" className="mb-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span>{result.notice}</span>
+              </div>
+            )}
+            {visibleScholarships.length === 0 ? (
+              result.status === 'degraded' ? null : (
+                <EmptyState
+                  icon={<Sparkles className="size-8" />}
+                  title={SCHOLARSHIPS_EMPTY_MESSAGE}
+                  description="Try another destination or check again later."
+                />
+              )
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
             {visibleScholarships.map((s) => (
               <Card key={s.id} className="p-4">
                 <div className="flex items-start justify-between gap-2">
@@ -111,7 +131,9 @@ export function Scholarships({
                 </div>
               </Card>
             ))}
-          </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 

@@ -53,6 +53,7 @@ export const LEVELS: ProgrammeLevel[] = [
   "Bachelor's",
   "Master's",
   'MBA',
+  'PG Diploma',
   'Diploma',
   'PhD',
   'Other',
@@ -62,6 +63,7 @@ export const LEVEL_OPTIONS: { label: string; value: ProgrammeLevel }[] = [
   { label: "Undergraduate / Bachelor's", value: "Bachelor's" },
   { label: "Postgraduate / Master's", value: "Master's" },
   { label: 'MBA', value: 'MBA' },
+  { label: 'PG Diploma', value: 'PG Diploma' },
   { label: 'Diploma / Certificate', value: 'Diploma' },
   { label: 'PhD / Doctoral', value: 'PhD' },
   { label: 'Other', value: 'Other' },
@@ -91,16 +93,88 @@ export const COURSES: CourseCategory[] = [
 
 export const INDIA_REGIONS = ['North', 'South', 'East', 'West', 'Central'];
 
-export const ABROAD_COUNTRIES = [
-  'USA',
-  'UK',
-  'Canada',
-  'Australia',
-  'Germany',
-  'Ireland',
-  'New Zealand',
-  'Other',
-];
+// Maps MeetUniversity portal country names (returned by /lookups/countries) to
+// the short labels used in the Ask Juno chat. Unknown names are kept as-is.
+export const PORTAL_COUNTRY_NAME_TO_ASK: Record<string, string> = {
+  'United States': 'USA',
+  'United Kingdom': 'UK',
+  Canada: 'Canada',
+  Australia: 'Australia',
+  Germany: 'Germany',
+  Ireland: 'Ireland',
+  'New Zealand': 'New Zealand',
+  Singapore: 'Singapore',
+  Switzerland: 'Switzerland',
+  France: 'France',
+  'United Arab Emirates': 'UAE',
+  Malaysia: 'Malaysia',
+  Spain: 'Spain',
+  Italy: 'Italy',
+  Netherlands: 'Netherlands',
+  Finland: 'Finland',
+  Malta: 'Malta',
+  Turkey: 'Turkey',
+  Sweden: 'Sweden',
+  Poland: 'Poland',
+  Greece: 'Greece',
+  Lithuania: 'Lithuania',
+  Hungary: 'Hungary',
+};
+
+export function askCountryNameFromPortal(name: string): string {
+  const trimmed = String(name || '').trim();
+  return PORTAL_COUNTRY_NAME_TO_ASK[trimmed] || trimmed;
+}
+
+// Match short chat labels (USA, UK, UAE) against the full portal country names.
+const COUNTRY_MATCH_ALIASES: Record<string, string> = {
+  'united states': 'united states',
+  usa: 'united states',
+  'united kingdom': 'united kingdom',
+  uk: 'united kingdom',
+  'united arab emirates': 'united arab emirates',
+  uae: 'united arab emirates',
+};
+
+export function countryMatchKey(value?: string): string {
+  const normalized = String(value || '').trim().toLowerCase();
+  return COUNTRY_MATCH_ALIASES[normalized] ?? normalized;
+}
+
+export function isIndiaRegionName(value?: string): boolean {
+  const normalized = String(value || '')
+    .trim()
+    .replace(/^india\s*(?:·|-|–)\s*/i, '')
+    .toLowerCase();
+  return INDIA_REGIONS.some((region) => region.toLowerCase() === normalized);
+}
+
+// Shared by discovery filtering and recommendation scoring so both use the
+// same location rules. An Indian region choice (for example "West") cannot
+// exclude a provider record whose region field is missing.
+export function collegeMatchesLocation(
+  college: Pick<College, 'city' | 'state' | 'country' | 'region'>,
+  locationToken: string,
+): boolean {
+  const token = String(locationToken || '').trim();
+  if (!token) return false;
+  const lower = token.toLowerCase();
+  const collegeCountryKey = countryMatchKey(college.country);
+  if (
+    college.city.toLowerCase().includes(lower) ||
+    college.state.toLowerCase().includes(lower) ||
+    college.country.toLowerCase().includes(lower) ||
+    collegeCountryKey === countryMatchKey(token) ||
+    college.region.toLowerCase().includes(lower)
+  ) {
+    return true;
+  }
+  return (
+    collegeCountryKey === 'india' &&
+    isIndiaRegionName(token) &&
+    !String(college.region || '').trim()
+  );
+}
 
 // Budget bands and destination cost ranges live in one table
 // (src/lib/destinationCost.ts) so the chips, the cost snapshot and the budget
@@ -136,7 +210,7 @@ export const FREE_BENEFITS: FreeBenefitItem[] = [
   {
     id: 'profile-evaluation',
     label: 'Free profile evaluation',
-    description: '5-question preliminary country-fit & strength report',
+    description: 'Preliminary country-fit and profile-strength report',
     vertical: 'AskJuno',
   },
   {
@@ -231,17 +305,54 @@ export function formatFees(c: College): string {
 
 export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
 
+type UniversityNameLike =
+  | string
+  | null
+  | undefined
+  | {
+      name?: string | null;
+      universityName?: string | null;
+      university_name?: string | null;
+      institutionName?: string | null;
+      institution_name?: string | null;
+      collegeName?: string | null;
+      college_name?: string | null;
+    };
+
+const UNIVERSITY_NAME_KEYS = [
+  'name',
+  'universityName',
+  'university_name',
+  'institutionName',
+  'institution_name',
+  'collegeName',
+  'college_name',
+] as const;
+
 /** Actual provider name, or the required fallback when the API omits it. */
-export function displayUniversityName(
-  value: { name?: string | null } | string | null | undefined
-): string {
-  const name =
-    typeof value === 'string'
-      ? value.trim()
-      : typeof value?.name === 'string'
-        ? value.name.trim()
-        : '';
-  return name || UNIVERSITY_NAME_UNAVAILABLE;
+export function displayUniversityName(value: UniversityNameLike): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || UNIVERSITY_NAME_UNAVAILABLE;
+  }
+  if (value && typeof value === 'object') {
+    for (const key of UNIVERSITY_NAME_KEYS) {
+      const candidate = value[key];
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+    }
+  }
+  return UNIVERSITY_NAME_UNAVAILABLE;
+}
+
+/** Cards can use the recommendation's college list when saved results are absent. */
+export function recommendationColleges(message: {
+  results?: College[] | null;
+  recommendations?: { college?: College | null }[] | null;
+}): College[] {
+  if (Array.isArray(message.results) && message.results.length > 0) return message.results;
+  return (message.recommendations ?? [])
+    .map((item) => item?.college)
+    .filter((college): college is College => Boolean(college));
 }
 
 /** "City, State, Country" with blank parts skipped (API rows often lack a city). */

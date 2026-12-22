@@ -109,9 +109,9 @@ const BROAD_UNCLEAR_NATIONALITY_TERMS = [
 ];
 
 const LEVEL_GROUPS: { family: string; terms: string[] }[] = [
-  { family: 'phd', terms: ['phd', 'doctorate', 'doctoral', 'doctor of philosophy'] },
-  { family: 'master', terms: ['master', 'masters', 'mba', 'postgraduate', 'post graduate', 'pg diploma'] },
-  { family: 'bachelor', terms: ['bachelor', 'bachelors', 'undergraduate', 'undergrad'] },
+  { family: 'phd', terms: ['phd', 'doctorate', 'doctoral', 'doctor of philosophy', 'ph.d'] },
+  { family: 'master', terms: ['master', 'masters', 'mba', 'm.tech', 'mtech', 'mca', 'postgraduate', 'post graduate', 'pg diploma', 'postgrad'] },
+  { family: 'bachelor', terms: ['bachelor', 'bachelors', 'b.tech', 'btech', 'bba', 'undergraduate', 'undergrad'] },
   { family: 'diploma', terms: ['diploma', 'advanced diploma'] },
 ];
 
@@ -277,7 +277,7 @@ function countryFit(item: EngineScholarship, profile: ScholarshipMatchProfile): 
 export function getMissingProfileFields(profile: ScholarshipMatchProfile): string[] {
   const missing: string[] = [];
   if (!norm(profile.nationality)) missing.push('nationality');
-  if (!norm(profile.programmeLevel)) missing.push('programme level');
+  if (!norm(profile.programmeLevel) || !levelFamily(profile.programmeLevel ?? '')) missing.push('programme level');
   if (!norm(profile.preferredCourse)) missing.push('course or field');
   if (!norm(profile.highestQualification)) missing.push('highest qualification');
   return missing;

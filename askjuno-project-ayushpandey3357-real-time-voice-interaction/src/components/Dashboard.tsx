@@ -36,7 +36,7 @@ import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import { REPORT_HISTORY_KEY, readSavedReports, type SavedReport } from '../lib/reportHistory';
 import { downloadCSV, downloadPDF } from '../lib/report';
 import { FREE_BENEFITS, displayUniversityName, formatFees } from '../data';
-import { evaluateProfileFit, resolveProfileFitAnswers } from '../lib/valueFirst';
+import { evaluateProfileFit, formatLocationDisplay, resolveProfileFitAnswers } from '../lib/valueFirst';
 
 const DASHBOARD_BENEFITS = [
   { id: 'sop', label: 'Free SOP Assistance' },
@@ -86,11 +86,13 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [parentRelationship, setParentRelationship] = useState('');
   const [sharedProfile, setSharedProfile] = useState<StudentProfile | null>(null);
   const [reports, setReports] = useState<SavedReport[]>([]);
+  const [recsNotice, setRecsNotice] = useState('');
 
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setRecsNotice('');
     try {
       setReports(isLocalDemo
         ? readSavedReports(localStorage.getItem(REPORT_HISTORY_KEY)).reverse()
@@ -177,7 +179,11 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
       ]);
       setProgress(journey.progress);
       setPrefs(journey.preferences);
-      setRecs(recRes.recommendations);
+      if (recRes.status && recRes.status !== 'ok') {
+        setRecsNotice(recRes.message || 'No live college records are available right now. Please try again later.');
+      } else {
+        setRecs(recRes.recommendations);
+      }
       setSavedRecords(savedRes.saved.map((item) => ({ id: item.id, college: item.college })));
 
       setSavedCount(savedRes.saved.length);
@@ -281,6 +287,12 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
       {error && (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
+        </div>
+      )}
+      {recsNotice && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span>{recsNotice}</span>
           <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
         </div>
       )}
@@ -430,7 +442,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
                 )}
                 {isParent && parentRelationship && <PrefRow label="Relationship" value={parentRelationship} />}
                 <PrefRow label="Destination" value={prefs.destination || 'Not set'} />
-                <PrefRow label="Country / region" value={prefs.preferredCountry || prefs.preferredState || prefs.preferredCity || 'Not set'} />
+                <PrefRow label="Country / region" value={formatLocationDisplay(prefs.preferredCountry || prefs.preferredState || prefs.preferredCity || '') || prefs.preferredCountry || prefs.preferredState || prefs.preferredCity || 'Not set'} />
                 <PrefRow label="Programme" value={prefs.programmeLevel || 'Not set'} />
                 <PrefRow
                   label="Course"

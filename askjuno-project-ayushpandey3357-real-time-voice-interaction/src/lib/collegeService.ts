@@ -7,7 +7,8 @@
 //   - normalises different providers into one consistent College shape,
 //   - caches results (sessionStorage) to avoid duplicate requests,
 //   - handles API failures, rate limits and empty responses,
-//   - does NOT fall back to the offline mock catalogue: API failures return empty results,
+//   - does NOT fall back to the offline mock catalogue: API failures throw a
+//     provider error so callers can show an unavailable message and a retry option,
 //   - tracks data source + last-updated timestamps,
 //   - NEVER exposes API keys (they live only in env / server-side).
 //
@@ -24,9 +25,12 @@
 // provider is integrated. See README "External dependencies".
 // ============================================================================
 
-import { annualCostINR } from '../data';
-import { api, ApiError } from './api';
+import { annualCostINR, collegeMatchesLocation, countryMatchKey } from '../data.ts';
+import { api } from './api.ts';
+import { CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE, fetchPortalCollegeItems } from './portalResponse.ts';
 import type { College, Destination, ProgrammeLevel } from '../types';
+
+export { CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE };
 
 // Union of valid course categories (used to validate live-API course strings).
 
@@ -46,21 +50,14 @@ import type { College, Destination, ProgrammeLevel } from '../types';
 // MuCommissionSearchPortal (via the Ask Juno server proxy)
 // ---------------------------------------------------------------------------
 async function fetchFromPortal(query: CollegeQuery): Promise<College[]> {
-  try {
-    const data = await api.portal.colleges({
+  return fetchPortalCollegeItems<College>(() =>
+    api.portal.colleges({
       destination: query.destination,
       location: query.location,
       level: query.level,
       course: query.course,
-    });
-    return Array.isArray(data?.items) ? (data.items as College[]) : [];
-  } catch (error) {
-    // A guest who has used all free searches is blocked by the backend; surface
-    // that to callers so the login/signup modal can open instead of showing an
-    // empty result.
-    if (error instanceof ApiError && error.status === 429) throw error;
-    return [];
-  }
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -76,19 +73,13 @@ export interface CollegeQuery {
 }
 
 /**
- * Fetch colleges. Uses live APIs when enabled and reachable, otherwise
- * falls back to the verified offline catalogue. Results are cached.
+ * Fetch colleges from MeetUniversity. A successful response with no matches
+ * returns []. Provider failures throw CollegeProviderError so callers can show
+ * an unavailable state and a retry option. Guest limit (429) errors pass through.
  */
 export async function getColleges(query?: CollegeQuery): Promise<College[]> {
-  // Prefer the configured partner catalogue. If it has no matching college
-  // for this student (or is unavailable), continue with the other sources.
-  if (query) {
-    const matched = applyFilters(await fetchFromPortal(query), query);
-    if (matched.length > 0) return matched;
-  }
-
-  // MeetUniversity is the only source; no IPEDS/Scorecard/catalogue fallback.
-  return applyFilters([], query);
+  if (!query) return [];
+  return applyFilters(await fetchFromPortal(query), query);
 }
 
 /**
@@ -103,9 +94,10 @@ export function applyFilters(
   const { destination, location, level, course, budget, marks } = query;
 
   let results = colleges.filter((c) => {
+    const collegeCountryKey = countryMatchKey(c.country);
     // destination
-    if (destination === 'India' && c.country !== 'India') return false;
-    if (destination === 'Abroad' && c.country === 'India') return false;
+    if (destination === 'India' && collegeCountryKey !== 'india') return false;
+    if (destination === 'Abroad' && collegeCountryKey === 'india') return false;
 
     // location — "Open to suggestions" or "Other countries" means no location constraint
     if (
@@ -114,15 +106,10 @@ export function applyFilters(
       location !== 'Other' &&
       location !== 'Other countries'
     ) {
-      const locs = location.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
-      const matches = locs.some((loc) =>
-        c.city.toLowerCase().includes(loc) ||
-        c.state.toLowerCase().includes(loc) ||
-        c.country.toLowerCase().includes(loc) ||
-        c.region.toLowerCase().includes(loc)
-      );
+      const locs = location.split(',').map((item) => item.trim()).filter(Boolean);
+      const matches = locs.some((loc) => collegeMatchesLocation(c, loc));
       // When comparing India vs Abroad, keep Indian institutions matching course/level alongside selected countries
-      const includeIndiaForCompare = destination === 'Both' && c.country === 'India';
+      const includeIndiaForCompare = destination === 'Both' && collegeCountryKey === 'india';
       if (!matches && !includeIndiaForCompare) return false;
     }
 

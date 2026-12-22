@@ -283,7 +283,9 @@ const prisma = {
 mock.module('./db.js', { namedExports: { prisma } });
 mock.module('./scholarships.js', {
   namedExports: {
-    fetchLiveScholarships: async () => [],
+    fetchLiveScholarships: async () => ({
+      rows: [], providerConfigured: false, providerAvailable: false, providerError: null,
+    }),
     SCHOLARSHIPS_CACHE_TTL_MS: 1,
     FIND_SCHOLARSHIP_TTL_MS: 1,
     findScholarshipEnabled: () => false,

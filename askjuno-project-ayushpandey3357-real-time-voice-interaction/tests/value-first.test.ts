@@ -17,6 +17,11 @@ import {
   buildProfileFitReportCard,
   detectCrossVerticalRoute,
   evaluateProfileFit,
+  formatLocationDisplay,
+  hasAbroadSelection,
+  hasIndiaRegionSelection,
+  normalizeLocationStorage,
+  primaryAbroadLocation,
   getContextualInsight,
   getDestinationContextPrompt,
   getRelevantFreeResources,
@@ -56,6 +61,7 @@ test('destination branching supports India, abroad, both, and not-sure guidance'
   assert.equal(getNextJourneyStep(profile), 'destination');
   assert.equal(getNextJourneyStep({ ...profile, destination: 'Not Sure' }), 'destination-guide');
   assert.equal(getNextJourneyStep({ ...profile, destination: 'India' }), 'location');
+  assert.equal(getNextJourneyStep({ ...profile, destination: 'Both', destinationRoute: 'explore-both' }), 'location');
   assert.deepEqual(routeForDestinationGuide('Compare India and abroad'), {
     destination: 'Both',
     route: 'compare',
@@ -98,7 +104,7 @@ test('profile-fit evaluation has exactly five dimensions and no result until all
   assert.match(getContextualInsight('profile-fit-english', {
     ...profile,
     profileFitAnswers: answers,
-  }), /all 5 questions answered.*not a psychometric test.*admission\/visa prediction/i);
+  }), /all profile-fit areas answered.*not a psychometric test.*admission\/visa prediction/i);
 });
 
 test('profile-fit detail count excludes unreviewed uploads and tolerates older profiles', () => {
@@ -147,8 +153,34 @@ test('profile-fit answers progress one at a time and are retained in the shared 
   assert.equal(completed.profileFitAnswers?.workExperience, 'None / not applicable');
 });
 
-test('budget is followed by one relevant resource offer before the five-question profile check', () => {
-  const readyForResources: StudentProfile = {
+test('accommodation is optional before discovery and accepts Skip or Not sure without a career-interest step', () => {
+  const readyForAccommodation: StudentProfile = {
+    ...profile,
+    destination: 'India',
+    location: 'North',
+    level: "Bachelor's",
+    course: 'Computer Science',
+    specializationSkipped: true,
+    budgetSkipped: true,
+    academicQualification: 'Class 12',
+    marks: 82,
+    servicesCompleted: true,
+    profileFitAnswers: {
+      qualification: 'Class 12',
+      academicScore: '82%',
+      workExperience: 'None / not applicable',
+      priorities: 'Affordability',
+      englishProficiency: 'Intermediate',
+    },
+  };
+  assert.equal(getNextJourneyStep(readyForAccommodation), 'accommodation');
+  assert.equal(getNextJourneyStep({ ...readyForAccommodation, accommodationSkipped: true }), 'colleges');
+  assert.equal(getNextJourneyStep({ ...readyForAccommodation, accommodation: 'Need recommendations' }), 'colleges');
+  assert.equal(getNextJourneyStep({ ...readyForAccommodation, accommodation: 'College hostel' }), 'colleges');
+});
+
+test('budget goes straight to qualification without a required services or career-interest step', () => {
+  const readyForQualification: StudentProfile = {
     ...profile,
     destination: 'Abroad',
     location: 'Canada',
@@ -157,9 +189,9 @@ test('budget is followed by one relevant resource offer before the five-question
     specializationSkipped: true,
     budget: 1200000,
   };
-  assert.equal(getNextJourneyStep(readyForResources), 'services');
-  const afterOffer = { ...readyForResources, servicesCompleted: true, services: ['loan'] };
-  assert.equal(getNextJourneyStep(afterOffer), 'qualification');
+  assert.equal(getNextJourneyStep(readyForQualification), 'qualification');
+  const withServices = { ...readyForQualification, servicesCompleted: true, services: ['loan'] };
+  assert.equal(getNextJourneyStep(withServices), 'qualification');
 });
 
 test('free planning resources vary by destination and promise only in-chat checklists', () => {
@@ -206,6 +238,77 @@ test('country insight delivers highlights and comparison table with non-guarante
   assert.match(aus.text, /Globally recognised universities/);
   assert.equal(aus.richCard.table?.rows.length, 6);
   assert.match(aus.richCard.note ?? '', /not guarantees of admission, employment or visa outcomes/i);
+});
+
+test('location display keeps India, Abroad and Both selections distinct', () => {
+  assert.equal(formatLocationDisplay('West'), 'India · West');
+  assert.equal(formatLocationDisplay('India · West'), 'India · West');
+  assert.equal(formatLocationDisplay('USA'), 'USA');
+  assert.equal(formatLocationDisplay('USA, UK'), 'USA, UK');
+  assert.equal(formatLocationDisplay('USA, West'), 'USA + India · West');
+  assert.equal(formatLocationDisplay('West, USA'), 'USA + India · West');
+  assert.equal(formatLocationDisplay('USA, India · West'), 'USA + India · West');
+  assert.equal(formatLocationDisplay('Open to suggestions'), 'Open to suggestions');
+
+  assert.equal(hasAbroadSelection('USA, West'), true);
+  assert.equal(hasAbroadSelection('USA'), true);
+  assert.equal(hasAbroadSelection('West'), false);
+
+  assert.equal(normalizeLocationStorage('USA, India · West'), 'USA, West');
+});
+
+test('Both-country insight treats an Indian region as India, not as an international country', () => {
+  const both = buildCountryInsightPayload('USA, West');
+  assert.match(both.text, /The USA offers/);
+  assert.match(both.text, /I will use USA \+ India · West as we shape your options/);
+  assert.equal(both.richCard.subtitle, 'Selected: USA + India · West');
+  assert.equal(both.text.includes('USA, West'), false);
+
+  const reversed = buildCountryInsightPayload('West, USA');
+  assert.match(reversed.text, /The USA offers/);
+  assert.equal(reversed.richCard.subtitle, 'Selected: USA + India · West');
+
+  const bothProfile = {
+    ...profile,
+    destination: 'Both' as const,
+    location: 'USA, West',
+    level: "Master's" as const,
+  };
+  assert.match(getContextualInsight('programme', bothProfile), /bachelor’s GPA/);
+  assert.match(getContextualInsight('location', bothProfile), /USA/);
+
+  const indiaRegionOnly = { ...bothProfile, location: 'West' };
+  assert.match(getContextualInsight('programme', indiaRegionOnly), /Indian Master’s programmes/);
+  assert.match(getContextualInsight('location', indiaRegionOnly), /Region is a useful starting filter/);
+});
+
+test('location normalization and display cover India, Abroad, Both, regions and edge cases', () => {
+  assert.equal(formatLocationDisplay(''), '');
+  assert.equal(formatLocationDisplay(undefined), '');
+  assert.equal(formatLocationDisplay('Open to suggestions'), 'Open to suggestions');
+  assert.equal(formatLocationDisplay('Other countries'), 'Other countries');
+
+  assert.equal(formatLocationDisplay('North, West'), 'India · North, West');
+  assert.equal(formatLocationDisplay('USA, UK, West'), 'USA, UK + India · West');
+  assert.equal(formatLocationDisplay('India · West'), 'India · West');
+  assert.equal(formatLocationDisplay('west'), 'India · West');
+
+  assert.equal(hasAbroadSelection('Open to suggestions'), true);
+  assert.equal(hasIndiaRegionSelection('Open to suggestions'), false);
+  assert.equal(hasIndiaRegionSelection('USA, West'), true);
+
+  assert.equal(normalizeLocationStorage('USA, India · West'), 'USA, West');
+  assert.equal(normalizeLocationStorage('USA, UK'), 'USA, UK');
+  assert.equal(normalizeLocationStorage('India · West'), 'West');
+  assert.equal(normalizeLocationStorage('Open to suggestions'), 'Open to suggestions');
+  assert.equal(normalizeLocationStorage(''), '');
+
+  assert.equal(primaryAbroadLocation('West, USA'), 'USA');
+  assert.equal(primaryAbroadLocation('West'), '');
+
+  const multiCountry = buildCountryInsightPayload('USA, UK');
+  assert.match(multiCountry.text, /The USA offers/);
+  assert.match(multiCountry.text, /The UK is known/);
 });
 
 test('course insight, interest evaluation, budget breakdown, and profile-fit report deliver structured value', () => {

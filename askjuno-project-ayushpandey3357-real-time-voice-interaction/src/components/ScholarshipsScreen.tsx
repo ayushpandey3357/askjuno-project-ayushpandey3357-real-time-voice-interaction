@@ -3,7 +3,7 @@
 // ============================================================================
 // Country discovery, profile-based matching, filters and tracking. Scholarship
 // Engine data comes through Ask Juno's backend; no engine token reaches here.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -158,6 +158,9 @@ export function ScholarshipsScreen() {
   const [matchingProfile, setMatchingProfile] = useState<ScholarshipMatchProfile>(EMPTY_MATCH_PROFILE);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileNote, setProfileNote] = useState('');
+  const [nationalityInput, setNationalityInput] = useState('');
+  const [nationalitySaving, setNationalitySaving] = useState(false);
+  const [nationalityError, setNationalityError] = useState('');
 
   const [filters, setFilters] = useState<ScholarshipFilterState>(DEFAULT_SCHOLARSHIP_FILTERS);
   const [busyId, setBusyId] = useState('');
@@ -357,6 +360,26 @@ export function ScholarshipsScreen() {
     }
   };
 
+  const saveNationality = async (event: FormEvent) => {
+    event.preventDefault();
+    const nationality = nationalityInput.trim();
+    if (!nationality) {
+      setNationalityError('Enter your nationality.');
+      return;
+    }
+    setNationalitySaving(true);
+    setNationalityError('');
+    try {
+      await api.profile.updatePreferences({ nationality });
+      setMatchingProfile((current) => ({ ...current, nationality }));
+      setNationalityInput('');
+    } catch (err) {
+      setNationalityError(errorText(err, 'Could not save nationality. Try again.'));
+    } finally {
+      setNationalitySaving(false);
+    }
+  };
+
   if (showAdmin && isAdmin) {
     return <ScholarshipAdmin onClose={() => setShowAdmin(false)} />;
   }
@@ -421,18 +444,21 @@ export function ScholarshipsScreen() {
           </h2>
           <Badge tone="neutral">{tracked.length} tracked</Badge>
         </div>
-        {trackedLoading && tracked.length === 0 ? (
-          <LoadingState label="Loading tracked scholarships…" />
-        ) : trackedError ? (
-          <div role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+        {trackedError && (
+          <div role="alert" className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
             <AlertTriangle className="size-4 shrink-0" />
             <span className="flex-1">{trackedError}</span>
             <button type="button" onClick={() => void loadTracked()} className="font-semibold underline">Retry</button>
           </div>
+        )}
+        {trackedLoading && tracked.length === 0 ? (
+          <LoadingState label="Loading tracked scholarships…" />
         ) : tracked.length === 0 ? (
-          <p className="text-sm text-neutral-500">
-            No tracked scholarships yet. Choose a country below and save a scholarship to start tracking it.
-          </p>
+          trackedError ? null : (
+            <p className="text-sm text-neutral-500">
+              No tracked scholarships yet. Choose a country below and save a scholarship to start tracking it.
+            </p>
+          )
         ) : (
           <div className="space-y-3">
             {tracked.map((row) => {
@@ -635,9 +661,30 @@ export function ScholarshipsScreen() {
                       ))}
                     </div>
                     {!matchingProfile.nationality && (
-                      <p className="mt-2 text-xs text-amber-700">
-                        Add your nationality in My Profile to improve matching. Without it, matches stay in Eligibility Unknown.
-                      </p>
+                      <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                        <p className="text-xs text-amber-800">
+                          Add your nationality to improve matching. Without it, matches stay in Eligibility Unknown. You can change it later in My Profile.
+                        </p>
+                        <form onSubmit={saveNationality} className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+                          <label className="min-w-0 flex-1 text-xs font-medium text-amber-900">
+                            Nationality
+                            <input
+                              value={nationalityInput}
+                              onChange={(event) => setNationalityInput(event.target.value)}
+                              placeholder="For example, India"
+                              className="mt-1 w-full rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm text-neutral-800 outline-none focus:border-indigo-400"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={nationalitySaving}
+                            className="rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                          >
+                            {nationalitySaving ? 'Saving…' : 'Save nationality'}
+                          </button>
+                        </form>
+                        {nationalityError && <p role="alert" className="mt-1 text-xs text-rose-600">{nationalityError}</p>}
+                      </div>
                     )}
                   </>
                 )}

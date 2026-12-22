@@ -10,7 +10,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Card, Button, LoadingState } from './ui';
 import { ACCOMMODATION_OPTIONS } from '../data';
-import { examPlaceholder, qualificationPlaceholder } from '../lib/academicLevel';
+import { academicStage, examPlaceholder, qualificationPlaceholder } from '../lib/academicLevel';
 import type { ProgrammeLevel, CourseCategory } from '../types';
 
 const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", "Master's", 'PG Diploma', 'PhD'];
@@ -22,6 +22,7 @@ export function Profile() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [docs, setDocs] = useState<{ id: string; documentName: string }[]>([]);
 
   // Profile
@@ -46,6 +47,9 @@ export function Profile() {
   const [accomBudget, setAccomBudget] = useState('');
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    setLoadFailed(false);
     try {
       const [res, docRes] = await Promise.all([api.profile.get(), api.documents.list()]);
       const p = res.profile;
@@ -73,6 +77,7 @@ export function Profile() {
       }
       setDocs(docRes.documents);
     } catch (err) {
+      setLoadFailed(true);
       setError(err instanceof Error ? err.message : 'Could not load your profile. Check your connection and try again.');
     } finally {
       setLoading(false);
@@ -84,7 +89,7 @@ export function Profile() {
   }, [load]);
 
   const save = async () => {
-    if (saving) return;
+    if (saving || loadFailed) return;
     setSaving(true);
     setSaved(false);
     setError('');
@@ -120,12 +125,21 @@ export function Profile() {
     try {
       const res = await api.documents.upload(file);
       if (res.success) setDocs((d) => [...d, res.document]);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not upload the document. Please try again.');
     }
   };
 
   if (loading) return <LoadingState label="Loading profile…" />;
+
+  const stage = academicStage(programme);
+  const qualificationFieldLabel =
+    stage === 'postgraduate'
+      ? "Bachelor's degree"
+      : stage === 'doctoral'
+        ? "Master's degree"
+        : 'Highest qualification';
+  const scoreFieldLabel = stage === 'undergraduate' ? 'Marks / percentage (%)' : 'Percentage / CGPA';
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -134,13 +148,20 @@ export function Profile() {
           <h1 className="text-xl font-semibold text-neutral-800">My Profile</h1>
           <p className="text-sm text-neutral-500">Keep your details current — they power your recommendations.</p>
         </div>
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={save} disabled={saving || loadFailed}>
           {saved ? <><Check className="size-4" /> Saved</> : saving ? 'Saving…' : <><Save className="size-4" /> Save changes</>}
         </Button>
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{error}</div>
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span className="flex-1">{error}</span>
+          {loadFailed && (
+            <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">
+              Retry
+            </button>
+          )}
+        </div>
       )}
 
       {/* Personal */}
@@ -163,13 +184,13 @@ export function Profile() {
       <Card>
         <SectionTitle title="Academic" />
         <Grid>
-          <Field label="Highest qualification">
+          <Field label={qualificationFieldLabel}>
             <input value={qualification} onChange={(e) => setQualification(e.target.value)} placeholder={qualificationPlaceholder(programme)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Examination">
             <input value={examName} onChange={(e) => setExamName(e.target.value)} placeholder={examPlaceholder(programme)} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
-          <Field label="Marks / percentage (%)">
+          <Field label={scoreFieldLabel}>
             <input type="number" value={marks} onChange={(e) => setMarks(e.target.value)} placeholder="e.g. 94" className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
           </Field>
           <Field label="Passing year">
@@ -198,7 +219,15 @@ export function Profile() {
               {docs.map((d) => (
                 <div key={d.id} className="flex items-center justify-between rounded-lg bg-neutral-50 px-3 py-1.5 text-sm">
                   <span className="text-neutral-700">📄 {d.documentName}</span>
-                  <button onClick={async () => { await api.documents.remove(d.id); setDocs((x) => x.filter((y) => y.id !== d.id)); }} className="text-neutral-400 hover:text-rose-600">
+                  <button onClick={async () => {
+                    setError('');
+                    try {
+                      await api.documents.remove(d.id);
+                      setDocs((x) => x.filter((y) => y.id !== d.id));
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not remove the document. Please try again.');
+                    }
+                  }} className="text-neutral-400 hover:text-rose-600">
                     <Trash2 className="size-4" />
                   </button>
                 </div>
@@ -266,7 +295,7 @@ export function Profile() {
       </Card>
 
       <div className="flex justify-end">
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={save} disabled={saving || loadFailed}>
           {saved ? <><Check className="size-4" /> Saved</> : saving ? 'Saving…' : <><Save className="size-4" /> Save all changes</>}
         </Button>
       </div>

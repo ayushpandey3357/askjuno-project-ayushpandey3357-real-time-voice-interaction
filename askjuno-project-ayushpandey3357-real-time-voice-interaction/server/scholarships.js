@@ -304,24 +304,34 @@ async function requestFindScholarshipRecords() {
 }
 
 /**
- * Live rows from FindScholarship.org. Never throws: on failure the last good
- * list (or an empty list) is returned so the API stays up.
+ * Live rows and availability from FindScholarship.org. It never throws. The
+ * `available` flag separates a provider failure from a legitimate empty result.
  */
-export async function fetchFindScholarshipScholarships() {
-  if (!findScholarshipEnabled()) return [];
+async function fetchFindScholarshipResult() {
+  if (!findScholarshipEnabled()) {
+    return { rows: [], configured: false, available: false, error: null };
+  }
 
   if (findCache.rows.length > 0 && Date.now() - findCache.at < FIND_SCHOLARSHIP_TTL_MS) {
-    return findCache.rows;
+    return { rows: findCache.rows, configured: true, available: true, error: null };
   }
 
   try {
     const rows = mapFindScholarshipRecords(await requestFindScholarshipRecords());
     if (rows.length > 0) findCache = { at: Date.now(), rows };
-    return rows;
+    return { rows, configured: true, available: true, error: null };
   } catch (error) {
     console.warn(`[scholarships] findscholarship feed unavailable: ${error.message}`);
-    return findCache.rows;
+    return { rows: findCache.rows, configured: true, available: false, error };
   }
+}
+
+/**
+ * Live rows from FindScholarship.org. Never throws: on failure the last good
+ * list (or an empty list) is returned so the API stays up.
+ */
+export async function fetchFindScholarshipScholarships() {
+  return (await fetchFindScholarshipResult()).rows;
 }
 
 async function login() {
@@ -383,28 +393,55 @@ async function requestRecords() {
 }
 
 /**
- * Live scholarship rows for the catalogue. Never throws: on any failure the
- * last good list (or an empty list) is returned so the API stays up.
+ * Live scholarship rows and provider status for the catalogue. It never
+ * throws. `providerAvailable` is false when a configured provider failed, so
+ * callers can tell that apart from a legitimate empty result.
  */
 export async function fetchLiveScholarships() {
+  let providerConfigured = false;
+  let findError = null;
+
   // FindScholarship.org first; the Scholarship Engine is the fallback.
   if (findScholarshipEnabled()) {
-    const rows = await fetchFindScholarshipScholarships();
-    if (rows.length > 0) return rows;
+    providerConfigured = true;
+    const result = await fetchFindScholarshipResult();
+    if (result.rows.length > 0) {
+      return {
+        rows: result.rows,
+        providerConfigured: true,
+        providerAvailable: result.available,
+        providerError: result.error ? result.error.message : null,
+      };
+    }
+    if (!result.available) findError = result.error;
   }
-  if (!scholarshipsProviderEnabled()) return [];
+
+  if (!scholarshipsProviderEnabled()) {
+    return {
+      rows: [],
+      providerConfigured,
+      providerAvailable: providerConfigured ? !findError : false,
+      providerError: findError ? findError.message : null,
+    };
+  }
+  providerConfigured = true;
 
   if (cache.rows.length > 0 && Date.now() - cache.at < SCHOLARSHIPS_CACHE_TTL_MS) {
-    return cache.rows;
+    return { rows: cache.rows, providerConfigured: true, providerAvailable: true, providerError: null };
   }
 
   try {
     const rows = mapEngineRecords(await requestRecords());
     if (rows.length > 0) cache = { at: Date.now(), rows };
-    return rows;
+    return { rows, providerConfigured: true, providerAvailable: true, providerError: null };
   } catch (error) {
     console.warn(`[scholarships] live feed unavailable: ${error.message}`);
-    return cache.rows;
+    return {
+      rows: cache.rows,
+      providerConfigured: true,
+      providerAvailable: false,
+      providerError: findError ? `${findError.message}; ${error.message}` : error.message,
+    };
   }
 }
 

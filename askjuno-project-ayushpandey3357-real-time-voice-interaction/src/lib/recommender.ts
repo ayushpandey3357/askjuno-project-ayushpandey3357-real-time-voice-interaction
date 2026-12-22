@@ -11,7 +11,7 @@
 // admitted. Colleges missing data are not penalised; the gap is explained.
 // ============================================================================
 
-import { annualCostINR, displayUniversityName, feeInINR } from '../data';
+import { annualCostINR, collegeMatchesLocation, displayUniversityName, feeInINR } from '../data.ts';
 import type {
   College,
   ProgrammeLevel,
@@ -92,15 +92,8 @@ export function scoreCollege(
     profile.location !== 'Other' &&
     profile.location !== 'Other countries'
   ) {
-    const locs = profile.location.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
-    if (
-      locs.some((loc) =>
-        college.city.toLowerCase().includes(loc) ||
-        college.state.toLowerCase().includes(loc) ||
-        college.country.toLowerCase().includes(loc) ||
-        college.region.toLowerCase().includes(loc)
-      )
-    ) {
+    const locs = profile.location.split(',').map((item) => item.trim()).filter(Boolean);
+    if (locs.some((loc) => collegeMatchesLocation(college, loc))) {
       score += 15;
       reasons.push(`Matches your preferred location (${college.city}, ${college.country}).`);
     } else {

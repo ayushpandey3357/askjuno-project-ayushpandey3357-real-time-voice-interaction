@@ -12,8 +12,8 @@ import type {
   ApplicationStatus,
   AcademicDocument,
 } from '../types';
-import { API_BASE } from './apiBase';
-import { setPendingSearch, getPendingSearch, clearPendingSearch } from './pendingSearch';
+import { API_BASE } from './apiBase.ts';
+import { setPendingSearch, getPendingSearch, clearPendingSearch } from './pendingSearch.ts';
 
 const BASE = API_BASE;
 
@@ -53,13 +53,36 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
+// A JSON application error (for example scholarships_unavailable or an
+// unavailable saved university) comes from our running API, not from a
+// sleeping host gateway. Do not wait for a wake retry.
+function hasApplicationErrorPayload(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || (data as { success?: unknown }).success !== false) {
+    return false;
+  }
+  const payload = data as { error?: unknown; code?: unknown };
+  return (typeof payload.error === 'string' && payload.error.trim().length > 0)
+    || (typeof payload.code === 'string' && payload.code.length > 0);
+}
+
+async function isApplicationJsonError(res: Response): Promise<boolean> {
+  const type = (res.headers.get('content-type') || '').toLowerCase();
+  if (!type.includes('json')) return false;
+  try {
+    const data = await res.clone().json() as unknown;
+    return hasApplicationErrorPayload(data);
+  } catch {
+    return false;
+  }
+}
+
 async function fetchWithWakeRetry(url: string, init: RequestInit): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const canRetry = attempt < WAKE_RETRY_DELAYS_MS.length;
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch(url, { ...init, signal });
-      if (!GATEWAY_DOWN.has(res.status) || !canRetry) return res;
+      if (!GATEWAY_DOWN.has(res.status) || !canRetry || await isApplicationJsonError(res)) return res;
     } catch (error) {
       if (!canRetry) throw error;
     }
@@ -70,10 +93,12 @@ async function fetchWithWakeRetry(url: string, init: RequestInit): Promise<Respo
 export class ApiError extends Error {
   status: number;
   offline: boolean;
-  constructor(message: string, status: number, offline = false) {
+  code: string | null;
+  constructor(message: string, status: number, offline = false, code: string | null = null) {
     super(message);
     this.status = status;
     this.offline = offline;
+    this.code = code;
   }
 }
 
@@ -111,7 +136,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 
   if (!res.ok) {
-    const offline = GATEWAY_DOWN.has(res.status);
+    const code = data && typeof data === 'object' && 'code' in data && typeof (data as { code?: unknown }).code === 'string'
+      ? (data as { code: string }).code
+      : null;
+    const applicationError = hasApplicationErrorPayload(data);
+    const offline = GATEWAY_DOWN.has(res.status) && !applicationError;
     let message = offline ? OFFLINE_MESSAGE : `Request failed (${res.status})`;
     if (data && typeof data === 'object' && 'error' in data) {
       const err = (data as { error?: unknown }).error;
@@ -129,7 +158,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       }
       window.dispatchEvent(new CustomEvent('askjuno:guest-search-limit', { detail: { ...(data as object), pendingPath: path } }));
     }
-    throw new ApiError(message, res.status, offline);
+    throw new ApiError(message, res.status, offline, code);
   }
   if (typeof window !== 'undefined') {
     const isSearch = /\/portal\/(search|suggest|universities|colleges)|\/scholarships(\?|$)/.test(path);
@@ -258,6 +287,8 @@ export const api = {
         success: boolean;
         recommendations: (Recommendation & { saved: boolean })[];
         count: number;
+        status?: string;
+        message?: string;
       }>('GET', '/colleges/recommendations'),
     saved: () =>
       request<{ success: boolean; saved: (SavedCollegeRecord & { college: College | null })[] }>('GET', '/colleges/saved'),
@@ -278,12 +309,14 @@ export const api = {
       if (params?.level) qs.set('level', params.level);
       if (params?.course) qs.set('course', params.course);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      return request<{ success: boolean; enabled?: boolean; items?: any[] }>('GET', `/portal/colleges${suffix}`);
+      return request<{ success: boolean; enabled?: boolean; available?: boolean; items?: any[] }>('GET', `/portal/colleges${suffix}`);
     },
     universities: (q = '') =>
-      request<{ success: boolean; items: any[] }>('GET', `/portal/universities${q ? `?q=${encodeURIComponent(q)}&limit=100` : '?limit=100'}`),
+      request<{ success: boolean; enabled?: boolean; available?: boolean; items: any[] }>('GET', `/portal/universities${q ? `?q=${encodeURIComponent(q)}&limit=100` : '?limit=100'}`),
     search: (q: string) =>
       request<{ success: boolean; items: any[] }>('GET', `/portal/search?q=${encodeURIComponent(q)}`),
+    lookup: (type: string) =>
+      request<{ success: boolean; enabled?: boolean; available?: boolean; items?: any[] }>('GET', `/portal/lookups/${encodeURIComponent(type)}`),
   },
 
   scholarships: {
@@ -292,7 +325,7 @@ export const api = {
       if (params?.destination) qs.set('destination', params.destination);
       if (params?.q) qs.set('q', params.q);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      return request<{ success: boolean; scholarships: ScholarshipRecord[] }>('GET', `/scholarships${suffix}`);
+      return request<ScholarshipListResponse>('GET', `/scholarships${suffix}`);
     },
     tracked: () =>
       request<{ success: boolean; tracked: (ScholarshipTrack & { scholarship: ScholarshipRecord })[] }>('GET', '/scholarships/tracked'),
@@ -347,10 +380,13 @@ export const api = {
       } catch {
         throw new ApiError(OFFLINE_MESSAGE, 0, true);
       }
-      const d = await r.json().catch(() => null) as { error?: string; success?: boolean; document?: AcademicDocument } | null;
+      const d = await r.json().catch(() => null) as { error?: string; success?: boolean; code?: string; document?: AcademicDocument } | null;
       if (!r.ok) {
         if (r.status === 401 && token) unauthorizedHandler?.();
-        throw new ApiError(d?.error || 'Upload failed', r.status, GATEWAY_DOWN.has(r.status));
+        const applicationError = hasApplicationErrorPayload(d);
+        const offline = GATEWAY_DOWN.has(r.status) && !applicationError;
+        const code = typeof d?.code === 'string' ? d.code : null;
+        throw new ApiError(offline ? OFFLINE_MESSAGE : d?.error || 'Upload failed', r.status, offline, code);
       }
       return d as { success: boolean; document: AcademicDocument };
     },
@@ -462,6 +498,16 @@ export interface ScholarshipRecord {
   verified: boolean;
   externalRecordId?: string | null;
   countrySlug?: string | null;
+}
+
+export interface ScholarshipListResponse {
+  success: boolean;
+  scholarships: ScholarshipRecord[];
+  available?: boolean;
+  providerConfigured?: boolean;
+  providerAvailable?: boolean;
+  degraded?: boolean;
+  code?: string;
 }
 
 export interface ScholarshipTrack {

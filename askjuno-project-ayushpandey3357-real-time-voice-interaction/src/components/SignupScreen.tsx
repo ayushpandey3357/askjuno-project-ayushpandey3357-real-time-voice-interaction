@@ -1,9 +1,10 @@
 // ============================================================================
 // ASK JUNO — Signup Screen (after recommendations, guest-first flow)
 // ============================================================================
-// Shown once a guest has completed their assessment and seen recommendations.
-// Collects account credentials (prefilled from guest details) and migrates the
-// guest session into the new account. Also supports existing-user login with a
+// Shown when a guest chooses to save their plan, unlock profile evaluation,
+// track scholarships, or access another account-required feature. Collects
+// account credentials (prefilled from guest details) and migrates the guest
+// session into the new account. Also supports existing-user login with a
 // guest-data merge prompt.
 // ============================================================================
 import { useState } from 'react';
@@ -144,9 +145,9 @@ export function SignupScreen({
         <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-indigo-50 text-indigo-600">
           <Sparkles className="size-6" />
         </div>
-        <h1 className="text-xl font-semibold text-neutral-800">Your personalised college recommendations are ready!</h1>
+        <h1 className="text-xl font-semibold text-neutral-800">Save your Ask Juno plan</h1>
         <p className="mt-2 text-sm leading-relaxed text-neutral-500">
-          Create an account to save your admission profile and shortlisted colleges securely.
+          Create an account to keep your answers, unlock your dashboard, and continue your admission journey anytime.
         </p>
       </div>
 

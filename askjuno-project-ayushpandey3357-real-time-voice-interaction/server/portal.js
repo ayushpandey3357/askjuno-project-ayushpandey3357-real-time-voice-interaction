@@ -24,8 +24,24 @@ const MAX_PAGES = 5;
 
 export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
 
+const UNIVERSITY_NAME_KEYS = [
+  'name',
+  'universityName',
+  'university_name',
+  'institutionName',
+  'institution_name',
+  'collegeName',
+  'college_name',
+];
+
 function cleanUniversityName(value) {
-  return typeof value === 'string' ? value.trim() : '';
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of UNIVERSITY_NAME_KEYS) {
+      if (typeof value[key] === 'string' && value[key].trim()) return value[key].trim();
+    }
+  }
+  return '';
 }
 
 function cleanUniversityId(value) {
@@ -34,21 +50,32 @@ function cleanUniversityId(value) {
 }
 
 export function displayUniversityName(value) {
-  const name = typeof value === 'object' && value !== null
-    ? cleanUniversityName(value.name)
-    : cleanUniversityName(value);
+  const name = cleanUniversityName(value);
   return name || UNIVERSITY_NAME_UNAVAILABLE;
 }
 
 function courseUniversity(course) {
   const raw = course?.university;
   const fallbackId = cleanUniversityId(course?.university_id);
+  const flatName = cleanUniversityName({
+    name: course?.university_name ?? course?.universityName ?? course?.institution_name ?? course?.institutionName ?? course?.college_name ?? course?.collegeName,
+  });
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const id = cleanUniversityId(raw.id) || fallbackId;
-    return { ...raw, ...(id ? { id } : {}) };
+    return {
+      ...raw,
+      ...(flatName && !cleanUniversityName(raw) ? { name: flatName } : {}),
+      ...(id ? { id } : {}),
+    };
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return { name: raw.trim(), ...(fallbackId ? { id: fallbackId } : {}) };
   }
   const id = cleanUniversityId(raw) || fallbackId;
-  return id ? { id } : {};
+  return {
+    ...(id ? { id } : {}),
+    ...(flatName ? { name: flatName } : {}),
+  };
 }
 
 export function meetUniversityEnabled() {
@@ -98,32 +125,132 @@ function toMuCountry(raw) {
   return ASK_TO_MU_COUNTRY[key] || String(raw || '').trim();
 }
 
-const NON_INDIA_COUNTRIES = [
-  'United States', 'United Kingdom', 'Canada', 'Australia', 'Germany', 'Ireland',
-  'New Zealand', 'Singapore', 'Switzerland', 'France', 'United Arab Emirates',
-  'Malaysia', 'Spain', 'Italy', 'Netherlands', 'Finland', 'Malta', 'Turkey',
-  'Sweden', 'Poland', 'Greece', 'Lithuania', 'Hungary',
-];
+const INDIA_REGIONS = new Set(['north', 'south', 'east', 'west', 'central']);
 
-export function mapPortalCountryFilter(destination, location) {
-  if (destination === 'India') return 'India';
-  const names = new Set();
-  for (const part of String(location || '').split(',')) {
-    const mapped = toMuCountry(part);
-    if (mapped && mapped !== 'India') names.add(mapped);
-  }
-  if (names.size > 0) return [...names].join(',');
-  if (destination === 'Abroad') {
-    return NON_INDIA_COUNTRIES.join(',');
-  }
-  return '';
+function isIndiaRegion(value) {
+  const cleaned = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^india\s*(?:·|-|–)\s*/i, '');
+  return INDIA_REGIONS.has(cleaned);
 }
+
+function normalizeSupportedPortalCountries(supportedCountries) {
+  if (supportedCountries == null) return new Set();
+  const list = Array.isArray(supportedCountries)
+    ? supportedCountries
+    : String(supportedCountries).split(',');
+  const normalized = new Set();
+  for (const item of list) {
+    const mapped = toMuCountry(item);
+    if (mapped && mapped !== 'India') normalized.add(mapped);
+  }
+  return normalized;
+}
+
+export function mapPortalCountryFilter(destination, location, supportedCountries) {
+  if (destination === 'India') return 'India';
+
+  const supported = normalizeSupportedPortalCountries(supportedCountries);
+  const supportedInternational = [...supported].filter((country) => country !== 'India');
+  const countries = new Set();
+  let hasIndiaRegion = false;
+
+  for (const part of String(location || '').split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (/^open to suggestions$/i.test(trimmed)) continue;
+    if (isIndiaRegion(trimmed)) {
+      hasIndiaRegion = true;
+      continue;
+    }
+    const mapped = toMuCountry(trimmed);
+    if (!mapped || mapped === 'India') continue;
+    // Only countries present in the live supported-country list are allowed.
+    // An empty list means no international country is allowed.
+    if (!supportedInternational.includes(mapped)) continue;
+    countries.add(mapped);
+  }
+
+  if (destination === 'Both') {
+    if (hasIndiaRegion) countries.add('India');
+    if (countries.size > 0) return [...countries].join(',');
+    // No specific country or region: use India plus all live supported countries.
+    return ['India', ...supportedInternational].join(',');
+  }
+
+  // Abroad
+  if (countries.size > 0) return [...countries].join(',');
+  return supportedInternational.join(',');
+}
+
+let supportedCountriesCache = null;
+let supportedCountriesPromise = null;
+
+export async function fetchSupportedPortalCountries() {
+  if (supportedCountriesCache && Date.now() < supportedCountriesCache.expiresAt) {
+    return supportedCountriesCache.countries;
+  }
+  if (supportedCountriesPromise) return supportedCountriesPromise;
+
+  supportedCountriesPromise = (async () => {
+    try {
+      const data = await fetchLookup('countries');
+      if (!data || !Array.isArray(data.items)) return [];
+      const countries = data.items
+        .map((item) => (item && typeof item === 'object'
+          ? (item.name ?? item.country ?? item.label ?? item.value)
+          : item))
+        .map((value) => String(value ?? '').trim())
+        .filter(Boolean);
+      supportedCountriesCache = {
+        expiresAt: Date.now() + CACHE_TTL_MS,
+        countries,
+      };
+      return countries;
+    } catch {
+      return [];
+    } finally {
+      supportedCountriesPromise = null;
+    }
+  })();
+
+  return supportedCountriesPromise;
+}
+
+// Backwards-compatible aliases for callers/tests that use other names.
+export const fetchPortalSupportedCountries = fetchSupportedPortalCountries;
+export const fetchPortalCountries = fetchSupportedPortalCountries;
+export const getSupportedPortalCountries = fetchSupportedPortalCountries;
+export const getPortalCountries = fetchSupportedPortalCountries;
 
 // ---------------------------------------------------------------------------
 // Level mapping
 // ---------------------------------------------------------------------------
-const LEVEL_TO_PORTAL = { "Bachelor's": 'UG', "Master's": 'PG', MBA: 'PG', Diploma: 'UG', PhD: 'PG' };
-const PORTAL_LEVEL = { UG: "Bachelor's", PG: "Master's", Other: "Bachelor's" };
+const LEVEL_TO_PORTAL = { "Bachelor's": 'UG', "Master's": 'PG', MBA: 'PG', 'PG Diploma': 'PG', Diploma: 'UG', PhD: 'PG' };
+const PORTAL_LEVEL = {
+  UG: "Bachelor's",
+  PG: "Master's",
+  Other: "Bachelor's",
+  PHD: 'PhD',
+  'PH.D': 'PhD',
+  DOCTORATE: 'PhD',
+  'PG DIPLOMA': 'PG Diploma',
+  'POSTGRADUATE DIPLOMA': 'PG Diploma',
+  PGDM: 'PG Diploma',
+  DIPLOMA: 'Diploma',
+  CERTIFICATE: 'Diploma',
+};
+
+function portalCourseLevel(rawLevel, name, subject) {
+  const key = String(rawLevel || '').trim();
+  const base = PORTAL_LEVEL[key] || PORTAL_LEVEL[key.toUpperCase()] || '';
+  const text = `${name} ${subject}`;
+  if ((base === "Master's" || !base) && /\bph\.?\s?d\b|\bdoctorate\b|\bdoctoral\b|\bdoctor\s+of\b/i.test(text)) return 'PhD';
+  if ((base === "Master's" || base === "Bachelor's" || !base) && /\bpg\s?diploma\b|\bpost\s?graduate\s?diploma\b|\bpgdm\b/i.test(text)) return 'PG Diploma';
+  if ((base === "Bachelor's" || !base) && /\bdiploma\b|\bcertificate\b/i.test(text)) return 'Diploma';
+  return base;
+}
 
 // ---------------------------------------------------------------------------
 // Subject categories
@@ -314,7 +441,7 @@ export function mapPortalCourses(items) {
   for (const course of items) {
     if (!course || typeof course !== 'object') continue;
     const university = courseUniversity(course);
-    const key = cleanUniversityId(university.id) || cleanUniversityName(university.name);
+    const key = cleanUniversityId(university.id) || cleanUniversityName(university);
     if (!key) continue;
 
     let group = groups.get(key);
@@ -332,8 +459,8 @@ export function mapPortalCourses(items) {
       };
       groups.set(key, group);
     } else {
-      const name = cleanUniversityName(university.name);
-      if (name && !cleanUniversityName(group.university.name)) {
+      const name = cleanUniversityName(university);
+      if (name && !cleanUniversityName(group.university)) {
         group.university = { ...group.university, name };
       }
     }
@@ -342,7 +469,7 @@ export function mapPortalCourses(items) {
     const name = String(course.name || '').trim();
     group.categories.add(categoryFor(`${subject} ${name}`));
 
-    const level = PORTAL_LEVEL[course.level] || PORTAL_LEVEL[String(course.level || '').toUpperCase()] || '';
+    const level = portalCourseLevel(course.level, name, subject);
     if (level) group.levels.add(level);
 
     const tuition = toTuition(course.tuition);
@@ -364,6 +491,7 @@ export function mapPortalCourses(items) {
         const duration = toDuration(course.duration ?? course.duration_months);
         group.courses.set(courseKey, {
           name: name.slice(0, 120),
+          ...(subject ? { subject: subject.slice(0, 120) } : {}),
           ...(level ? { level } : {}),
           ...(duration ? { duration } : {}),
           ...(tuition.amount > 0 ? { fee: tuition.amount, currency: tuition.currency } : {}),
@@ -381,7 +509,7 @@ export function mapPortalCourses(items) {
 
   for (const [key, group] of groups) {
     const u = group.university;
-    const name = displayUniversityName(u.name);
+    const name = displayUniversityName(u);
 
     const country = String(u.country || '').trim();
     const cities = Array.isArray(u.cities) ? u.cities.map((c) => String(c || '').trim()).filter(Boolean) : [];
@@ -488,8 +616,13 @@ async function fetchCoursesRaw(params) {
 export async function fetchPortalColleges(profile = {}) {
   if (!meetUniversityEnabled()) return [];
 
+  // Country availability comes from the portal itself. Fetch the live list so
+  // unsupported countries are never requested or shown. If the portal cannot
+  // provide it, no international country is requested.
+  const supportedCountries = await fetchSupportedPortalCountries().catch(() => []);
+
   const params = {
-    country: mapPortalCountryFilter(profile.destination, profile.location),
+    country: mapPortalCountryFilter(profile.destination, profile.location, supportedCountries),
     level: LEVEL_TO_PORTAL[profile.level] || '',
     subject: (profile.course && profile.course !== 'Other') ? profile.course : '',
   };
@@ -526,7 +659,7 @@ export async function fetchPortalColleges(profile = {}) {
             cities: detail.cities ?? u.cities,
             ranking: detail.ranking ?? u.ranking,
             country: detail.country || u.country,
-            name: cleanUniversityName(detail.name) || cleanUniversityName(u.name),
+            name: cleanUniversityName(detail) || cleanUniversityName(u),
             state: detail.state ?? u.state,
             url: detail.url ?? u.url,
           },
@@ -541,17 +674,19 @@ export async function fetchPortalColleges(profile = {}) {
 
   // Filter by selected countries (course endpoint does not reliably filter).
   const selected = params.country
-    ? (Array.isArray(params.country) ? params.country : String(params.country).split(',')).map((s) => String(s).trim()).filter(Boolean)
+    ? (Array.isArray(params.country) ? params.country : String(params.country).split(','))
+      .map((s) => toMuCountry(String(s).trim()))
+      .filter(Boolean)
     : [];
   if (selected.length > 0) {
-    colleges = colleges.filter((college) => selected.includes(college.country));
+    colleges = colleges.filter((college) => selected.includes(toMuCountry(college.country)));
   }
 
   // Destination filter.
   if (profile.destination === 'India') {
-    colleges = colleges.filter((c) => c.country === 'India');
+    colleges = colleges.filter((c) => toMuCountry(c.country) === 'India');
   } else if (profile.destination === 'Abroad') {
-    colleges = colleges.filter((c) => c.country !== 'India');
+    colleges = colleges.filter((c) => toMuCountry(c.country) !== 'India');
   }
 
   // Level filter.
@@ -620,13 +755,14 @@ export async function searchPortal(q, { types, limit } = {}) {
 }
 
 const ALLOWED_LOOKUPS = new Set(['countries', 'levels', 'subjects', 'intakes', 'currencies', 'partners', 'stats']);
-export async function fetchLookup(type) {
+export async function fetchLookup(type, { throwOnError = false } = {}) {
   if (!meetUniversityEnabled() || !type) return null;
   const clean = String(type).trim().toLowerCase();
   if (!ALLOWED_LOOKUPS.has(clean)) return null;
   try {
     return await authorizedGet(`/lookups/${clean}`);
-  } catch {
+  } catch (error) {
+    if (throwOnError) throw error;
     return null;
   }
 }
@@ -664,7 +800,7 @@ async function getPortalCollegeById(id) {
     const cities = Array.isArray(uni.cities) ? uni.cities.map((c) => String(c || '').trim()).filter(Boolean) : [];
     college = {
       id: `portal-${uni.id}`,
-      name: displayUniversityName(uni.name),
+      name: displayUniversityName(uni),
       city: cities.join(', '),
       state: '',
       country: String(uni.country || '').trim(),
@@ -700,7 +836,7 @@ async function getPortalCollegeById(id) {
       college.ranking = String(uni.ranking);
     }
     if (!college.country && uni.country) college.country = String(uni.country).trim();
-    const uniName = cleanUniversityName(uni.name);
+    const uniName = cleanUniversityName(uni);
     if (uniName && (!cleanUniversityName(college.name) || college.name === UNIVERSITY_NAME_UNAVAILABLE)) {
       college.name = uniName;
     }
@@ -729,6 +865,8 @@ export function resetPortalStateForTests() {
   tokenCache = null;
   tokenPromise = null;
   universitiesCache = null;
+  supportedCountriesCache = null;
+  supportedCountriesPromise = null;
   cache.clear();
 }
 

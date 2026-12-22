@@ -71,3 +71,50 @@ test('merges guest exploration without overwriting existing profile or duplicati
   assert.deepEqual(merged.conversation.map((entry) => entry.text), ['Welcome back', 'Engineering']);
   assert.deepEqual(merged.reportHistory.map((report) => report.id), ['report-1', 'report-2']);
 });
+
+test('keeps optional accommodation skip state and Other programme name in account snapshots', () => {
+  const state = normalizeAccountState({
+    profile: {
+      programmeName: 'MCA',
+      accommodationSkipped: true,
+    },
+  });
+  assert.deepEqual(state.profile, {
+    programmeName: 'MCA',
+    accommodationSkipped: true,
+  });
+});
+
+test('keeps adaptive academic qualification details in account snapshots', () => {
+  const state = normalizeAccountState({
+    profile: {
+      academicDetails: {
+        qualification: "Bachelor's Degree",
+        degreeName: 'B.Tech',
+        graduationStatus: 'Pursuing',
+        graduationYear: '2027',
+        universityBoard: 'Delhi Technological University',
+        percentageOrCgpa: '8.4 CGPA',
+        specialization: 'Computer Science',
+        class10Board: 'CBSE',
+        class10PassingYear: '2022',
+        class10Percentage: '88%',
+        bachelorDegreeName: 'B.Tech',
+        secret: 'ignored',
+      },
+    },
+  });
+  assert.deepEqual(state.profile.academicDetails, {
+    qualification: "Bachelor's Degree",
+    degreeName: 'B.Tech',
+    graduationStatus: 'Pursuing',
+    graduationYear: '2027',
+    universityBoard: 'Delhi Technological University',
+    percentageOrCgpa: '8.4 CGPA',
+    specialization: 'Computer Science',
+    class10Board: 'CBSE',
+    class10PassingYear: '2022',
+    class10Percentage: '88%',
+    bachelorDegreeName: 'B.Tech',
+  });
+});

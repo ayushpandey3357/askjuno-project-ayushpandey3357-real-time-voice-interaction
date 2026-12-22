@@ -141,6 +141,7 @@ export interface StudentProfile {
   parentName?: string;
   parentRelationship?: string;
   level: ProgrammeLevel | '';
+  programmeName?: string;
   course: CourseCategory | '';
   budget: number | ''; // all-in annual budget (INR: tuition + living)
   budgetCurrency: string;
@@ -154,6 +155,7 @@ export interface StudentProfile {
   marksVerified: boolean;
   // Accommodation (collected before scholarship recommendations)
   accommodation: AccommodationPreference | '';
+  accommodationSkipped?: boolean;
   // Academic scorecard detail
   examName: string;
   passingYear: string;
@@ -176,9 +178,19 @@ export interface StudentProfile {
 
 export interface AcademicDetails {
   qualification?: string;
+  degreeName?: string;
+  graduationStatus?: string;
   graduationYear?: string;
   universityBoard?: string;
   percentageOrCgpa?: string;
+  specialization?: string;
+  class10Board?: string;
+  class10PassingYear?: string;
+  class10Percentage?: string;
+  bachelorDegreeName?: string;
+  bachelorInstitution?: string;
+  bachelorGraduationYear?: string;
+  bachelorPercentage?: string;
   backlogs?: string;
   englishTestScore?: string;
   gmatGreScore?: string;

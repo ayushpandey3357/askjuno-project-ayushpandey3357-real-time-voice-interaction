@@ -7,6 +7,7 @@
 import type { ConversationEntry, StudentProfile } from '../types';
 import type { AudienceRole } from './roles';
 import { buildTextPDF } from './report.ts';
+import { formatLocationDisplay } from './valueFirst.ts';
 
 export function conversationPdfFilename(name?: string): string {
   const slug = (name || 'student')
@@ -42,7 +43,7 @@ export function buildConversationPDF(
     `Name: ${name || 'Not provided'}`,
     `Role: ${role === 'parent' ? 'Parent or guardian' : 'Student'}`,
     `Study destination: ${profile.destination || 'Not provided'}`,
-    `Preferred location: ${profile.location || 'Not provided'}`,
+    `Preferred location: ${formatLocationDisplay(profile.location) || profile.location || 'Not provided'}`,
     `Programme: ${profile.level || 'Not provided'}`,
     `Course: ${profile.course || 'Not provided'}`,
     `Specialization: ${profile.specialization || 'Not provided'}`,

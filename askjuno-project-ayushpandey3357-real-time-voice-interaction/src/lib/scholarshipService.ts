@@ -5,13 +5,51 @@
 // (which syncs live records from the Scholarship Engine). A short module cache
 // and in-flight promise keep screens from making duplicate requests.
 // ============================================================================
-import { api, type ScholarshipRecord } from './api.ts';
+import { api, ApiError, type ScholarshipListResponse, type ScholarshipRecord } from './api.ts';
 import type { Scholarship, StudentProfile } from '../types.ts';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_ERROR = 'Could not load scholarships from the Scholarship Engine. Try again.';
 
-let cache: { at: number; rows: Scholarship[] } | null = null;
-let inFlight: Promise<Scholarship[]> | null = null;
+export const SCHOLARSHIPS_UNAVAILABLE_MESSAGE =
+  'Scholarship services are temporarily unavailable. Please try again later.';
+export const SCHOLARSHIPS_PROVIDER_UNAVAILABLE_MESSAGE =
+  'We’re currently unable to retrieve scholarship information. Please try again later.';
+export const SCHOLARSHIPS_EMPTY_MESSAGE =
+  'No scholarships found matching your preferences.';
+export const SCHOLARSHIPS_DEGRADED_NOTICE =
+  'Live scholarship information is temporarily unavailable. Showing saved scholarship information.';
+
+export type ScholarshipListStatus =
+  | 'ready'
+  | 'empty'
+  | 'degraded'
+  | 'unavailable'
+  | 'provider_unavailable';
+
+export interface ScholarshipListResult {
+  scholarships: Scholarship[];
+  error: string;
+  notice: string;
+  status: ScholarshipListStatus;
+}
+
+export interface ScholarshipViewState {
+  loading: boolean;
+  result: ScholarshipListResult;
+}
+
+export const INITIAL_SCHOLARSHIP_VIEW_STATE: ScholarshipViewState = {
+  loading: true,
+  result: { scholarships: [], error: '', notice: '', status: 'ready' },
+};
+
+export type ScholarshipViewUpdater = (
+  next: ScholarshipViewState | ((state: ScholarshipViewState) => ScholarshipViewState),
+) => void;
+
+let cache: { at: number; result: ScholarshipListResult } | null = null;
+let inFlight: Promise<ScholarshipListResult> | null = null;
 
 export function mapScholarshipRecord(record: ScholarshipRecord): Scholarship {
   return {
@@ -36,35 +74,109 @@ export function filterScholarshipsForDestination(
   );
 }
 
-export async function fetchScholarships(options?: { force?: boolean }): Promise<Scholarship[]> {
+function degradedFromCache(): ScholarshipListResult | null {
+  if (!cache || cache.result.scholarships.length === 0) return null;
+  const result: ScholarshipListResult = {
+    scholarships: cache.result.scholarships,
+    error: '',
+    notice: SCHOLARSHIPS_DEGRADED_NOTICE,
+    status: 'degraded',
+  };
+  cache = { at: cache.at, result };
+  return result;
+}
+
+function resultFromResponse(res: ScholarshipListResponse): ScholarshipListResult {
+  const rows = Array.isArray(res.scholarships)
+    ? res.scholarships.map(mapScholarshipRecord)
+    : [];
+  if (res.degraded === true) {
+    return {
+      scholarships: rows,
+      error: '',
+      notice: SCHOLARSHIPS_DEGRADED_NOTICE,
+      status: 'degraded',
+    };
+  }
+  if (rows.length === 0) {
+    return { scholarships: [], error: '', notice: '', status: 'empty' };
+  }
+  return { scholarships: rows, error: '', notice: '', status: 'ready' };
+}
+
+function resultFromError(error: unknown): ScholarshipListResult {
+  if (error instanceof ApiError) {
+    if (error.code === 'scholarships_provider_unavailable') {
+      return degradedFromCache() ?? {
+        scholarships: [],
+        error: SCHOLARSHIPS_PROVIDER_UNAVAILABLE_MESSAGE,
+        notice: '',
+        status: 'provider_unavailable',
+      };
+    }
+    if (error.code === 'scholarships_unavailable' || error.status === 503) {
+      return {
+        scholarships: [],
+        error: SCHOLARSHIPS_UNAVAILABLE_MESSAGE,
+        notice: '',
+        status: 'unavailable',
+      };
+    }
+    return {
+      scholarships: [],
+      error: error.message || DEFAULT_ERROR,
+      notice: '',
+      status: 'unavailable',
+    };
+  }
+  return {
+    scholarships: [],
+    error: error instanceof Error && error.message ? error.message : DEFAULT_ERROR,
+    notice: '',
+    status: 'unavailable',
+  };
+}
+
+export async function loadScholarshipList(
+  options?: { force?: boolean },
+): Promise<ScholarshipListResult> {
   if (!options?.force && cache && Date.now() - cache.at < CACHE_TTL_MS) {
-    return cache.rows;
+    return cache.result;
   }
   if (inFlight) return inFlight;
 
   inFlight = api.scholarships
     .list()
     .then((res) => {
-      const rows = Array.isArray(res.scholarships) ? res.scholarships.map(mapScholarshipRecord) : [];
-      cache = { at: Date.now(), rows };
-      return rows;
+      const result = resultFromResponse(res);
+      cache = { at: Date.now(), result };
+      return result;
     })
+    .catch((error) => resultFromError(error))
     .finally(() => {
       inFlight = null;
     });
   return inFlight;
 }
 
-export async function loadScholarshipList(): Promise<{ scholarships: Scholarship[]; error: string }> {
+export async function performScholarshipLoad(
+  force: boolean,
+  setView: ScholarshipViewUpdater,
+  loader: (options?: { force?: boolean }) => Promise<ScholarshipListResult> = loadScholarshipList,
+): Promise<void> {
+  setView((previous) => ({ ...previous, loading: true }));
   try {
-    return { scholarships: await fetchScholarships(), error: '' };
+    const result = await loader({ force });
+    setView({ loading: false, result });
   } catch (error) {
-    const message =
-      error instanceof Error && error.message
-        ? error.message
-        : 'Could not load scholarships from the Scholarship Engine.';
-    return { scholarships: [], error: message };
+    setView({ loading: false, result: resultFromError(error) });
   }
+}
+
+export async function fetchScholarships(options?: { force?: boolean }): Promise<Scholarship[]> {
+  const result = await loadScholarshipList(options);
+  if (result.error) throw new Error(result.error);
+  return result.scholarships;
 }
 
 /** Test-only: clear the in-memory cache. */

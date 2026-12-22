@@ -12,11 +12,12 @@ import {
   Wallet,
   SlidersHorizontal,
 } from 'lucide-react';
-import { getColleges } from '../lib/collegeService';
+import { getColleges, CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
 import { annualCostINR, displayUniversityName, feeInINR, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card, EmptyState, LoadingState } from './ui';
+import { formatLocationDisplay } from '../lib/valueFirst';
 
 type SortKey = 'relevance' | 'fees-low' | 'fees-high' | 'placement';
 
@@ -51,8 +52,12 @@ export function CollegeDiscovery({
         setColleges(c);
         setLoading(false);
       })
-      .catch(() => {
-        setError('Could not load colleges. Please try again.');
+      .catch((error: unknown) => {
+        setError(
+          error instanceof CollegeProviderError
+            ? PORTAL_UNAVAILABLE_MESSAGE
+            : 'Could not load colleges. Please try again.',
+        );
         setLoading(false);
       });
   }, [profile.budget, profile.course, profile.destination, profile.level, profile.location]);
@@ -129,7 +134,7 @@ export function CollegeDiscovery({
           {profile.destination && (
             <Badge tone="indigo">{profile.destination}</Badge>
           )}
-          {profile.location && <Badge>{profile.location}</Badge>}
+          {profile.location && <Badge>{formatLocationDisplay(profile.location) || profile.location}</Badge>}
           {profile.level && <Badge>{profile.level}</Badge>}
           {profile.course && <Badge>{profile.course}</Badge>}
           {profile.budget && (
@@ -144,8 +149,9 @@ export function CollegeDiscovery({
       {loading ? (
         <LoadingState label="Loading colleges…" />
       ) : error ? (
-        <Card className="border-rose-200 bg-rose-50 text-sm text-rose-700">
-          {error}
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-rose-200 bg-rose-50 text-sm text-rose-700">
+          <span>{error}</span>
+          <Button onClick={load} variant="secondary">Retry</Button>
         </Card>
       ) : filtered.length === 0 ? (
         <EmptyState

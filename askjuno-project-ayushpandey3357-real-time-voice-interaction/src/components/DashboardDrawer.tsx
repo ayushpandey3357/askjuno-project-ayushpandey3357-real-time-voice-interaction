@@ -6,8 +6,9 @@
 // free benefits and next steps — without leaving (or resetting) their active
 // chat or voice session.
 // ============================================================================
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   X,
   Compass,
   Bookmark,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { FREE_BENEFITS, displayUniversityName, formatFees } from '../data';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
+import { formatLocationDisplay } from '../lib/valueFirst';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
 import type { AccountState, StudentProfile } from '../types';
 import type { AuthUser } from '../lib/api';
@@ -168,24 +170,26 @@ export function DashboardDrawer({
   // University details come from MeetUniversity via the server; no hardcoded
   // catalogue is used for production display.
   const [savedRecords, setSavedRecords] = useState<{ id: string; college: any }[]>([]);
+  const [savedError, setSavedError] = useState('');
+  const [savedLoading, setSavedLoading] = useState(false);
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
+  const loadSaved = useCallback(async () => {
+    if (!user) return;
+    setSavedLoading(true);
+    setSavedError('');
+    try {
+      const res = await api.colleges.saved();
+      setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
+    } catch (error) {
+      setSavedError(error instanceof Error ? error.message : 'Could not load saved universities. Please try again.');
+    } finally {
+      setSavedLoading(false);
+    }
+  }, [user]);
   useEffect(() => {
     if (!open || !user) return;
-    let cancelled = false;
-    api.colleges
-      .saved()
-      .then((res) => {
-        if (cancelled) return;
-        setSavedRecords(res.saved.map((item) => ({ id: item.id, college: item.college })));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSavedRecords([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, user]);
+    void loadSaved();
+  }, [open, user, loadSaved]);
   const retrySaved = async (id: string) => {
     if (retryingIds.has(id)) return;
     setRetryingIds((prev) => new Set(prev).add(id));
@@ -231,7 +235,7 @@ export function DashboardDrawer({
     { label: isParent ? "Student's name" : 'Name', value: data.name || profile.studentName || 'Not set' },
     ...(isParent ? [{ label: 'Relationship', value: profile.parentRelationship || 'Not set' }] : []),
     { label: 'Destination', value: profile.destination || 'Not set' },
-    { label: 'Country / region', value: profile.location || 'Not set' },
+    { label: 'Country / region', value: formatLocationDisplay(profile.location) || profile.location || 'Not set' },
     { label: 'Programme', value: profile.level || 'Not set' },
     { label: 'Course', value: profile.course || 'Not set' },
     {
@@ -355,10 +359,29 @@ export function DashboardDrawer({
               </h2>
               <span className="font-mono text-[11px] text-[#5C6272]">{shortlist.length} saved</span>
             </div>
-            {shortlistPreview.length === 0 ? (
+            {savedError && (
+              <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800">
+                <span className="flex items-center gap-1"><AlertTriangle className="size-3 shrink-0" /> {savedError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadSaved()}
+                  disabled={savedLoading}
+                  className="shrink-0 font-semibold underline disabled:opacity-50"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {savedLoading && shortlistPreview.length === 0 ? (
               <p className="rounded-md bg-paper px-3 py-2.5 text-xs leading-relaxed text-[#5C6272]">
-                No shortlisted universities yet. Continue the conversation with Juno to save matches.
+                Loading saved universities…
               </p>
+            ) : shortlistPreview.length === 0 ? (
+              savedError ? null : (
+                <p className="rounded-md bg-paper px-3 py-2.5 text-xs leading-relaxed text-[#5C6272]">
+                  No shortlisted universities yet. Continue the conversation with Juno to save matches.
+                </p>
+              )
             ) : (
               <ul className="space-y-1.5">
                 {shortlistPreview.map((record) =>

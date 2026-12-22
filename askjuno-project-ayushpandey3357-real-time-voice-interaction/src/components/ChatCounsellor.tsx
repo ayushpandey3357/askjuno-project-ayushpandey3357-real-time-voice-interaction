@@ -27,7 +27,8 @@ import {
   FileText,
   Pencil,
 } from 'lucide-react';
-import { getColleges } from '../lib/collegeService';
+import { getColleges, CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE } from '../lib/collegeService';
+import { readPortalItemsResponse } from '../lib/portalResponse';
 import { recommend } from '../lib/recommender';
 import {
   validateBudget,
@@ -47,7 +48,7 @@ import {
   reportFilename,
 } from '../lib/report';
 import {
-  ABROAD_COUNTRIES,
+  askCountryNameFromPortal,
   ACCOMMODATION_OPTIONS,
   abroadCostFloorINR,
   budgetLabelFor,
@@ -58,6 +59,7 @@ import {
   LEVEL_OPTIONS,
   MBA_SPECIALIZATIONS,
   displayUniversityName,
+  recommendationColleges,
   formatFees,
 } from '../data';
 import type {
@@ -88,9 +90,23 @@ import {
   type SearchThread,
 } from '../lib/searchHistory';
 import { api } from '../lib/api';
-import { filterScholarshipsForDestination, loadScholarshipList } from '../lib/scholarshipService';
+import {
+  filterScholarshipsForDestination,
+  loadScholarshipList,
+  SCHOLARSHIPS_EMPTY_MESSAGE,
+} from '../lib/scholarshipService';
 import { ActivityHistoryPanel, BotFlowPanel } from './ChatSidePanels';
-import { examPlaceholder, isPostgraduateLevel, qualificationOptions } from '../lib/academicLevel';
+import {
+  academicPrompt,
+  academicScoreLabel,
+  academicScorePercent,
+  academicStage,
+  answerAcademicQuestion,
+  examPlaceholder,
+  getNextAcademicQuestion,
+  levelForProgrammeName,
+  parseAcademicScore,
+} from '../lib/academicLevel';
 import { appendSavedReport, REPORT_HISTORY_KEY, type SavedReport } from '../lib/reportHistory';
 import {
   EMPTY_PROFILE_FIT_ANSWERS,
@@ -106,6 +122,9 @@ import {
   buildFundingOverviewCard,
   buildProfileFitReportCard,
   detectCrossVerticalRoute,
+  formatLocationDisplay,
+  hasAbroadSelection,
+  normalizeLocationStorage,
   getContextualInsight,
   getDestinationContextPrompt,
   getRelevantFreeResources,
@@ -136,6 +155,7 @@ const START_PROFILE: StudentProfile = {
   careerInterestSkipped: false,
   budgetSkipped: false,
   level: '',
+  programmeName: '',
   course: '',
   budget: '',
   budgetCurrency: 'INR',
@@ -148,6 +168,7 @@ const START_PROFILE: StudentProfile = {
   extractedMarks: '',
   marksVerified: false,
   accommodation: '',
+  accommodationSkipped: false,
   examName: '',
   passingYear: '',
   entranceScore: '',
@@ -163,7 +184,7 @@ const START_PROFILE: StudentProfile = {
 interface ChatMsg extends Omit<ConversationEntry, 'attachment'> {
   attachment?: { name: string; type: string; url?: string };
   results?: College[];
-  showActions?: 'scorecard' | 'details' | 'scholarships' | 'email';
+  showActions?: 'scorecard' | 'details' | 'scholarships' | 'email' | 'retry';
   // The answer a "What should your … be?" question is updating, so a resumed
   // chat can still apply the reply.
   correctionField?: EditableField;
@@ -211,7 +232,7 @@ const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
   level: 'programme level',
   course: 'course',
   marks: 'academic marks',
-  budget: 'tuition budget',
+  budget: 'all-in annual budget',
   accommodation: 'accommodation preference',
 };
 
@@ -267,7 +288,17 @@ const BUDGET_FUNDING_CHIPS = [
   { label: 'Not sure yet', value: 'skip' },
 ];
 
-function locationPrompt(destination: Destination): Pick<ChatMsg, 'text' | 'step' | 'chips' | 'multi'> {
+let SUPPORTED_ABROAD_COUNTRIES: string[] = [];
+let COUNTRY_LOOKUP_STATUS: 'loading' | 'success' | 'empty' | 'error' = 'loading';
+let COUNTRY_LOOKUP_MESSAGE = 'Loading supported countries from MeetUniversity...';
+
+function locationPrompt(
+  destination: Destination,
+  countryLookupStatus: 'loading' | 'success' | 'empty' | 'error' = COUNTRY_LOOKUP_STATUS,
+  countryLookupMessage: string = COUNTRY_LOOKUP_MESSAGE,
+): Pick<ChatMsg, 'text' | 'step' | 'chips' | 'multi'> {
+  const abroadChips = SUPPORTED_ABROAD_COUNTRIES.map((country) => ({ label: country, value: country }));
+  const statusMessage = countryLookupStatus === 'success' ? '' : countryLookupMessage;
   if (destination === 'India') {
     return {
       text: 'Which region of India should we explore first? Choose a region, compare regions, or keep it open.',
@@ -281,22 +312,22 @@ function locationPrompt(destination: Destination): Pick<ChatMsg, 'text' | 'step'
   }
   if (destination === 'Abroad') {
     return {
-      text: 'Which countries are you considering for your studies? Select one or more, or choose "Help me choose".',
+      text: `Which countries are you considering for your studies? Select one or more, or choose "Help me choose".${statusMessage ? `\n\n${statusMessage}` : ''}`,
       step: 'location',
       multi: true,
       chips: [
-        ...ABROAD_COUNTRIES.filter((c) => c !== 'Other').map((c) => ({ label: c, value: c })),
+        ...abroadChips,
         { label: 'Other countries', value: 'Other countries' },
         { label: 'Help me choose', value: LOCATION_ROUTE_VALUES.helpChooseCountry },
       ],
     };
   }
   return {
-    text: 'Which international countries would you like to compare alongside India? Select one or more, or pick an Indian region.',
+    text: `Which international countries would you like to compare alongside India? Select one or more, or pick an Indian region.${statusMessage ? `\n\n${statusMessage}` : ''}`,
     step: 'location',
     multi: true,
     chips: [
-      ...ABROAD_COUNTRIES.filter((c) => c !== 'Other').map((c) => ({ label: c, value: c })),
+      ...abroadChips,
       ...INDIA_REGIONS.map((r) => ({ label: `India · ${r}`, value: r })),
       { label: 'Other countries', value: 'Other countries' },
       { label: 'Help me choose', value: LOCATION_ROUTE_VALUES.helpChooseCountry },
@@ -367,7 +398,9 @@ function openingMessage(
             role === 'parent'
               ? profile.destination === 'India'
                 ? 'For your student, which region, state, or city in India should we explore first?'
-                : 'For your student, which countries are you considering? Select one or more, or choose "Help me choose".'
+                : profile.destination === 'Abroad'
+                  ? 'For your student, which countries are you considering? Select one or more, or choose "Help me choose".'
+                  : 'For your student, which countries or Indian regions are you considering? Select one or more, or choose "Help me choose".'
               : locationQuestion.text,
         };
       }
@@ -380,6 +413,20 @@ function openingMessage(
               : 'What level of education are you planning to pursue?',
           step: 'programme',
           chips: LEVEL_OPTIONS.map((item) => ({ label: item.label, value: item.value })),
+        };
+      case 'programme-name':
+        return {
+          role: 'juno',
+          text:
+            role === 'parent'
+              ? 'Which programme is your student planning to pursue? This helps me ask the right academic questions.'
+              : 'Which programme are you planning to pursue? This helps me ask the right academic questions.',
+          step: 'programme-name',
+          input: {
+            type: 'text',
+            placeholder: 'For example, MCA, M.Tech, PG Diploma, or BBA',
+            submitLabel: 'Continue',
+          },
         };
       case 'course':
         return {
@@ -461,35 +508,49 @@ function openingMessage(
           })),
         };
       case 'qualification': {
-        const postgrad = isPostgraduateLevel(profile.level);
+        const field = getNextAcademicQuestion(profile) ?? 'qualification';
+        const prompt = academicPrompt(profile, field, role);
+        const stage = academicStage(profile.level);
+        const possessive = role === 'parent' ? "your student's" : 'your';
+        const chips = prompt.chips.length ? { chips: prompt.chips } : {};
+        if (field === 'qualification') {
+          return {
+            role: 'juno',
+            text:
+              `Before I recommend universities, let's understand ${possessive} profile a little better.\n` +
+              `I can prepare a personalised preliminary report showing:\n` +
+              `• Countries that may suit your preferences\n` +
+              `• Programme options worth exploring\n` +
+              `• Your potential admission strengths\n` +
+              `• Areas where your profile may need improvement\n` +
+              `• Scholarships and funding avenues to investigate\n\n` +
+              `Answer just 4 quick questions.\n` +
+              `This is a preliminary profile-fit evaluation, not a formal psychometric test or an admission prediction.\n\n` +
+              `Question 1 of 4 (Academic Background): ${prompt.question}` +
+              (stage === 'postgraduate'
+                ? ` Use ${possessive} bachelor's degree details for ${profile.level}.`
+                : stage === 'doctoral'
+                  ? ` Use ${possessive} master's degree details for ${profile.level}.`
+                  : ''),
+            step: 'qualification',
+            ...chips,
+            input: prompt.input,
+          };
+        }
         return {
           role: 'juno',
-          text:
-            `Before I recommend universities, let's understand ${role === 'parent' ? "your student's" : 'your'} profile a little better.\n` +
-            `I can prepare a personalised preliminary report showing:\n` +
-            `• Countries that may suit your preferences\n` +
-            `• Programme options worth exploring\n` +
-            `• Your potential admission strengths\n` +
-            `• Areas where your profile may need improvement\n` +
-            `• Scholarships and funding avenues to investigate\n\n` +
-            `Answer just 5 quick questions.\n` +
-            `This is a preliminary profile-fit evaluation, not a formal psychometric test or an admission prediction.\n\n` +
-            `Question 1 of 5 (Academic Background): What is ${role === 'parent' ? "your student's" : 'your'} ${postgrad ? 'highest completed qualification' : 'current or highest qualification'}?` +
-            (postgrad ? ` (For ${profile.level}, that's usually a bachelor's degree.)` : ''),
+          text: `Academic background: ${prompt.question}`,
           step: 'qualification',
-          chips: qualificationOptions(profile.level),
-          input: {
-            type: 'text',
-            placeholder: postgrad ? 'Or type qualification (e.g. B.Tech, B.Com, BA)' : 'Or type qualification (e.g. B.Tech, BBA)',
-            submitLabel: 'Continue',
-          },
+          ...chips,
+          input: prompt.input,
         };
       }
-      case 'scorecard':
+      case 'scorecard': {
+        const scoreLabel = academicScoreLabel(profile);
         return {
           role: 'juno',
           text:
-            `Question 2 of 5 (Academic Performance): What is ${role === 'parent' ? "your student's" : 'your'} approximate academic score? You can pick a range, enter exact marks, or upload a scorecard.`,
+            `Academic performance: What is ${role === 'parent' ? "your student's" : 'your'} ${scoreLabel} percentage or CGPA? You can pick a range, enter exact marks, or upload a scorecard.`,
           step: 'scorecard',
           chips: [
             { label: 'Below 50%', value: 'Below 50%' },
@@ -503,13 +564,14 @@ function openingMessage(
             { label: 'Skip for now', value: 'skip' },
           ],
         };
+      }
       case 'profile-fit-work':
         return {
           role: 'juno',
           text:
             role === 'parent'
-              ? 'Question 3 of 5 (Work Experience): What is your student’s current work experience?'
-              : 'Question 3 of 5 (Work Experience): What is your current work experience?',
+              ? 'Question 2 of 4 (Work Experience): What is your student’s current work experience?'
+              : 'Question 2 of 4 (Work Experience): What is your current work experience?',
           step: 'profile-fit-work',
           chips: [
             { label: 'No experience / Fresher', value: 'No experience / Fresher' },
@@ -524,10 +586,10 @@ function openingMessage(
           role: 'juno',
           text:
             role === 'parent'
-              ? 'Question 4 of 5 (Your Priorities): What matters most when choosing a university or country for your student?'
+              ? 'Question 3 of 4 (Your Priorities): What matters most when choosing a university or country for your student?'
               : profile.destination === 'India'
-                ? 'Question 4 of 5 (Your Priorities): What matters most when choosing a university or region?'
-                : 'Question 4 of 5 (Your Priorities): What matters most when choosing a country?',
+                ? 'Question 3 of 4 (Your Priorities): What matters most when choosing a university or region?'
+                : 'Question 3 of 4 (Your Priorities): What matters most when choosing a country?',
           step: 'profile-fit-priorities',
           chips: [
             { label: 'Affordable education', value: 'Affordable education' },
@@ -544,8 +606,8 @@ function openingMessage(
           role: 'juno',
           text:
             role === 'parent'
-              ? 'Question 5 of 5 (English Proficiency): What is your student’s current English proficiency status?'
-              : 'Question 5 of 5 (English Proficiency): What is your current English proficiency status?',
+              ? 'Question 4 of 4 (English Proficiency): What is your student’s current English proficiency status?'
+              : 'Question 4 of 4 (English Proficiency): What is your current English proficiency status?',
           step: 'profile-fit-english',
           chips: [
             { label: 'IELTS / TOEFL completed', value: 'IELTS / TOEFL completed' },
@@ -558,20 +620,16 @@ function openingMessage(
         return {
           role: 'juno',
           text: role === 'parent'
-            ? 'What kind of accommodation might work for your student?'
-            : 'What kind of accommodation would you prefer?',
+            ? 'Optional: what kind of accommodation might work for your student? Choose an option, pick "Not sure yet", or skip this question.'
+            : 'Optional: what kind of accommodation would you prefer? Choose an option, pick "Not sure yet", or skip this question.',
           step: 'accommodation',
-          chips: ACCOMMODATION_OPTIONS.map((value) => ({ label: value, value })),
-        };
-      case 'career-interest':
-        return {
-          role: 'juno',
-          text: role === 'parent'
-            ? 'Is there a career direction your student hopes to pursue? This is optional and can help frame college options.'
-            : 'Is there a career direction you hope to pursue? This is optional and can help frame college options.',
-          step: 'career-interest',
-          chips: [{ label: 'Skip for now', value: 'skip' }],
-          input: { type: 'text', placeholder: 'For example, consulting, AI engineering, or product management', submitLabel: 'Continue' },
+          chips: [
+            ...ACCOMMODATION_OPTIONS
+              .filter((value) => value !== 'Need recommendations')
+              .map((value) => ({ label: value, value })),
+            { label: 'Not sure yet', value: 'Need recommendations' },
+            { label: 'Skip for now', value: 'skip' },
+          ],
         };
       case 'colleges':
         return {
@@ -623,9 +681,10 @@ function openingMessage(
   };
 }
 
-function profileFromPrompt(profile: StudentProfile, prompt: string): StudentProfile {
+function profileFromPrompt(profile: StudentProfile, prompt: string, supportedCountries: string[] = []): StudentProfile {
+  const countryList = supportedCountries;
   const normalized = prompt.toLowerCase();
-  const country = ABROAD_COUNTRIES.find((item) =>
+  const country = countryList.find((item) =>
     item !== 'Other' && normalized.includes(item.toLowerCase())
   );
   const destination: StudentProfile['destination'] =
@@ -706,6 +765,49 @@ export function ChatCounsellor({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
+  const [supportedAbroadCountries, setSupportedAbroadCountries] = useState<string[]>([]);
+  const [, setCountryLookupTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    COUNTRY_LOOKUP_STATUS = 'loading';
+    COUNTRY_LOOKUP_MESSAGE = 'Loading supported countries from MeetUniversity...';
+    (async () => {
+      try {
+        const res = await api.portal.lookup('countries');
+        const items = readPortalItemsResponse<any>(res);
+        const countries = items
+          .map((item) => (item && typeof item === 'object' ? (item.name ?? item.country ?? item.label ?? item.value) : item))
+          .map((value) => askCountryNameFromPortal(String(value ?? '').trim()))
+          .filter(Boolean);
+        const unique = Array.from(new Set(countries));
+        if (!cancelled) {
+          setSupportedAbroadCountries(unique);
+          SUPPORTED_ABROAD_COUNTRIES = unique;
+          if (unique.length === 0) {
+            COUNTRY_LOOKUP_STATUS = 'empty';
+            COUNTRY_LOOKUP_MESSAGE = 'No supported countries are currently available from MeetUniversity.';
+            setCountryLookupTick((value) => value + 1);
+          } else {
+            COUNTRY_LOOKUP_STATUS = 'success';
+            COUNTRY_LOOKUP_MESSAGE = '';
+            setCountryLookupTick((value) => value + 1);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setSupportedAbroadCountries([]);
+          SUPPORTED_ABROAD_COUNTRIES = [];
+          COUNTRY_LOOKUP_STATUS = 'error';
+          COUNTRY_LOOKUP_MESSAGE = 'MeetUniversity is unavailable, so supported countries cannot be loaded.';
+          setCountryLookupTick((value) => value + 1);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [scorecardReview, setScorecardReview] =
     useState<ScorecardExtraction | null>(null);
   const [threads, setThreads] = useState<SearchThread[]>(() => {
@@ -894,7 +996,7 @@ export function ChatCounsellor({
       setProfile(nextProfile);
       setSelectedLocations([]);
       push({ role: 'user', text: 'Explore Both — India and Abroad' });
-      const nextMsg = openingMessage(nextProfile, role);
+      const nextMsg = openingMessage(nextProfile, role, 'destination');
       nextMsg.text = `That's a good starting point. Let's understand your preferences first, and then we'll compare suitable options in India and abroad.\n\n${nextMsg.text}`;
       junoSays(650, nextMsg);
       return;
@@ -913,13 +1015,9 @@ export function ChatCounsellor({
       text: dest === 'India' ? 'Study in India' : dest === 'Abroad' ? 'Study Abroad' : "I'm Not Sure Yet",
     });
 
-    const contextPrompt = getDestinationContextPrompt(dest, role);
-    junoSays(650, {
-      role: 'juno',
-      text: contextPrompt.text,
-      step: 'destination-guide',
-      chips: contextPrompt.chips,
-    });
+    // Only "Not Sure" needs the destination guide. India, Abroad and Both go
+    // straight to the location question.
+    junoSays(650, openingMessage(nextProfile, role, 'destination'));
   };
 
   const onDestinationGuide = (value: string) => {
@@ -966,33 +1064,21 @@ export function ChatCounsellor({
       return;
     }
 
-    const nextProfile = { ...profile, location: value };
+    const nextProfile = { ...profile, location: normalizeLocationStorage(value) };
     setProfile(nextProfile);
     setSelectedLocations([]);
-    push({ role: 'user', text: value });
+    push({ role: 'user', text: formatLocationDisplay(value) });
 
     const isAbroadSelection =
       profile.destination === 'Abroad' ||
-      (profile.destination === 'Both' && !INDIA_REGIONS.includes(value));
+      (profile.destination === 'Both' && hasAbroadSelection(value));
 
+    const next = openingMessage(nextProfile, role, 'location');
     if (isAbroadSelection && value !== OPEN_TO_SUGGESTIONS && value !== 'Other countries') {
-      const primary = value.split(',')[0].trim();
-      const insightPayload = buildCountryInsightPayload(value);
-      junoSays(650, {
-        role: 'juno',
-        text: insightPayload.text,
-        richCard: insightPayload.richCard,
-        step: 'country-followup',
-        chips: [
-          { label: `Continue with ${value}`, value: 'continue' },
-          { label: `Compare ${primary} with other countries`, value: 'compare' },
-          { label: 'Get a personalised country recommendation', value: 'recommend' },
-        ],
-      });
-      return;
+      // Country insights are informational. They do not block the next question.
+      next.richCard = buildCountryInsightPayload(nextProfile.location).richCard;
     }
-
-    junoSays(650, openingMessage(nextProfile, role, 'location'));
+    junoSays(650, next);
   };
 
   const onCountryFollowup = (value: string) => {
@@ -1014,25 +1100,54 @@ export function ChatCounsellor({
       setProfile(nextProfile);
       push({ role: 'user', text: 'Get a personalised country recommendation' });
       const next = openingMessage(nextProfile, role);
-      next.text = `Got it — we'll use your programme, budget, and 5-question profile evaluation to recommend the best-fit countries.\n\n${next.text}`;
+      next.text = `Got it — we'll use your programme, budget, and profile-fit evaluation to recommend the best-fit countries.\n\n${next.text}`;
       junoSays(600, next);
       return;
     }
-    push({ role: 'user', text: `Continue with ${profile.location}` });
+    push({ role: 'user', text: `Continue with ${formatLocationDisplay(profile.location)}` });
     junoSays(600, openingMessage(profile, role));
   };
 
-  // 4. Programme level
+  // 4. Programme level (and a programme name when "Other" is chosen)
   const onLevel = (value: string) => {
     const level = value as ProgrammeLevel;
+    const levelChanged = profile.level !== level;
     const nextProfile: StudentProfile = {
       ...profile,
       level,
       ...(level === 'MBA' ? { course: 'Management' } : {}),
+      ...(levelChanged ? { specialization: '', specializationSkipped: false } : {}),
+      ...(level !== 'Other' ? { programmeName: undefined } : {}),
     };
     setProfile(nextProfile);
     push({ role: 'user', text: LEVEL_OPTIONS.find((item) => item.value === value)?.label || value });
     junoSays(650, openingMessage(nextProfile, role, 'programme'));
+  };
+
+  const onProgrammeName = (raw: string) => {
+    const value = raw.trim();
+    if (!value) {
+      answeredQuestionRef.current = null;
+      setError('Enter the programme name.');
+      return;
+    }
+    if (value.length > 120) {
+      answeredQuestionRef.current = null;
+      setError('Keep the programme name under 120 characters.');
+      return;
+    }
+    const level = levelForProgrammeName(value);
+    const nextProfile: StudentProfile = {
+      ...profile,
+      programmeName: value,
+      level,
+      ...(level === 'MBA' ? { course: 'Management' } : {}),
+      ...(level !== profile.level ? { specialization: '', specializationSkipped: false } : {}),
+    };
+    setProfile(nextProfile);
+    setError('');
+    push({ role: 'user', text: value });
+    junoSays(650, openingMessage(nextProfile, role));
   };
 
   // 5. Course & Specialisation + Interest Evaluation
@@ -1053,7 +1168,11 @@ export function ChatCounsellor({
       });
       return;
     }
-    const nextProfile = { ...profile, course: value as StudentProfile['course'] };
+    const nextProfile: StudentProfile = {
+      ...profile,
+      course: value as StudentProfile['course'],
+      ...(value !== profile.course ? { specialization: '', specializationSkipped: false } : {}),
+    };
     setProfile(nextProfile);
     push({ role: 'user', text: value });
     junoSays(650, openingMessage(nextProfile, role, 'course'));
@@ -1134,19 +1253,16 @@ export function ChatCounsellor({
         ...profile,
         budget: v,
         budgetSkipped: false,
-        needsScholarship: v <= 2000000 ? true : profile.needsScholarship,
       };
       userText = budgetLabelFor(v);
     }
 
-    // Complete services implicitly so we jump straight to the 5-Question Profile Fit Evaluation
-    nextProfile = { ...nextProfile, servicesCompleted: true };
     setProfile(nextProfile);
     setError('');
     push({ role: 'user', text: userText });
 
     // Section 6 → 7: deliver the budget insight, then go straight into the
-    // five-question profile-fit evaluation. With AI wording configured the
+    // profile-fit questions. With AI wording configured the
     // "fit with your budget" sentence is phrased server-side from these same
     // figures; without it the deterministic wording is used and this returns
     // immediately (2.5s ceiling either way).
@@ -1162,8 +1278,7 @@ export function ChatCounsellor({
     const needsFunding = value === 'need-funding';
     const nextProfile: StudentProfile = {
       ...profile,
-      needsScholarship:
-        value === 'self-fund' ? false : needsFunding ? true : profile.needsScholarship,
+      needsScholarship: needsFunding,
     };
     setProfile(nextProfile);
     push({
@@ -1178,11 +1293,25 @@ export function ChatCounsellor({
     const next = openingMessage(nextProfile, role);
     if (needsFunding) {
       setTyping(true);
-      const { rows, error: scholarshipError } = await loadRelevantScholarships();
+      const { rows, error: scholarshipError, notice } = await loadRelevantScholarships();
       setTyping(false);
-      next.richCard = buildFundingOverviewCard('all', nextProfile, rows);
+      next.richCard = buildFundingOverviewCard(
+        'all',
+        nextProfile,
+        rows,
+        scholarshipError || notice
+          ? { hideEmptyScholarship: true }
+          : { emptyScholarshipMessage: SCHOLARSHIPS_EMPTY_MESSAGE },
+      );
+      const fundingPrefix = scholarshipError
+        ? `I could not load live scholarships right now. ${scholarshipError}\n\n`
+        : notice
+          ? `${notice}\n\n`
+          : rows.length === 0
+            ? `${SCHOLARSHIPS_EMPTY_MESSAGE}\n\n`
+            : '';
       next.text =
-        (scholarshipError ? `I could not load live scholarships right now. ${scholarshipError}\n\n` : '') +
+        fundingPrefix +
         `That's a normal starting point — most students fund part of the cost through scholarships, assistantships or an education loan. Here is where to look for your destination, and I'll flag funding on every option I show.\n\n` +
         next.text;
     } else if (value === 'self-fund') {
@@ -1233,6 +1362,43 @@ export function ChatCounsellor({
     junoSays(650, next);
   };
 
+  // Adaptive academic qualification details. The same handler covers the
+  // primary qualification question and each level-specific follow-up.
+  const onQualificationAnswer = (raw: string) => {
+    const field = getNextAcademicQuestion(profile);
+    if (!field) {
+      setError('');
+      junoSays(550, openingMessage(profile, role));
+      return;
+    }
+    if (raw.trim().toLowerCase() === 'skip' && field === 'qualification') {
+      const nextProfile = withProfileFitAnswer(
+        withProfileFitAnswer(
+          { ...profile, qualificationSkipped: true, scorecardSkipped: true },
+          'qualification',
+          'Prefer not to share',
+        ),
+        'academicScore',
+        'Prefer not to share',
+      );
+      setProfile(nextProfile);
+      setError('');
+      push({ role: 'user', text: 'Skip qualification' });
+      junoSays(550, openingMessage(nextProfile, role));
+      return;
+    }
+    const result = answerAcademicQuestion(profile, field, raw, {}, role);
+    if (!result.ok || !result.profile) {
+      answeredQuestionRef.current = null;
+      setError(result.error || 'Enter a valid academic detail.');
+      return;
+    }
+    setError('');
+    setProfile(result.profile);
+    push({ role: 'user', text: /^skip$/i.test(raw.trim()) ? 'Skip for now' : raw.trim() });
+    junoSays(550, openingMessage(result.profile, role));
+  };
+
   // 7. 5-Question Profile Fit: Scorecard, Work, Priorities, English
   const onScorecardChoice = (value: string) => {
     if (SCORE_BAND_MIDPOINTS[value] !== undefined) {
@@ -1259,16 +1425,17 @@ export function ChatCounsellor({
       return;
     }
     if (value === 'manual') {
+      const scoreLabel = academicScoreLabel(profile);
       setProfile({ ...profile, scorecardSkipped: false });
       push({ role: 'user', text: 'Enter exact %' });
       junoSays(600, {
         role: 'juno',
-        text: 'Enter your overall marks or percentage so I can match against sample entry criteria.',
+        text: `Enter ${role === 'parent' ? "your student's" : 'your'} ${scoreLabel} percentage or CGPA so I can match against sample entry criteria.`,
         step: 'scorecard',
         input: {
-          type: 'number',
-          placeholder: 'Your marks (%)',
-          label: 'Scorecard marks',
+          type: 'text',
+          placeholder: scoreLabel === 'Class 12' ? 'e.g. 82%' : 'e.g. 82% or 8.2 CGPA',
+          label: `${scoreLabel} percentage / CGPA`,
           submitLabel: 'Continue',
         },
       });
@@ -1283,22 +1450,24 @@ export function ChatCounsellor({
   };
 
   const onScorecardManual = (value: string) => {
-    const res = validateMarks(Number(value));
+    const scoreLabel = academicScoreLabel(profile);
+    const parsed = parseAcademicScore(value);
+    const res = validateMarks(parsed.percent !== null ? parsed.percent : parsed.numeric ?? Number.NaN);
     if (!res.valid) {
       answeredQuestionRef.current = null;
-      setError(res.error || 'Invalid marks');
+      setError(`Enter a valid ${scoreLabel} percentage (0–100) or CGPA (0–10).`);
       return;
     }
     setError('');
     const extraction: ScorecardExtraction = {
       studentName: profile.studentName || '',
       examName: profile.examName || '',
-      marks: Number(value),
+      marks: parsed.percent !== null ? parsed.percent : parsed.numeric ?? '',
       passingYear: profile.passingYear || '',
       entranceScore: profile.entranceScore || '',
     };
     setScorecardReview(extraction);
-    push({ role: 'user', text: `Marks: ${value}%` });
+    push({ role: 'user', text: `Marks: ${value}` });
     junoSays(600, {
       role: 'juno',
       text: 'Please review and confirm your academic details below.',
@@ -1350,7 +1519,7 @@ export function ChatCounsellor({
     const marksOk = fields.marks !== '' && fields.marks != null;
     const marksRes = marksOk ? validateMarks(Number(fields.marks)) : { valid: true };
     if (!marksRes.valid) {
-      setError(marksRes.error || 'Invalid marks');
+      setError(`Enter a valid ${academicScoreLabel(profile)} percentage between 0 and 100.`);
       return;
     }
     setError('');
@@ -1449,13 +1618,28 @@ export function ChatCounsellor({
     runRecommendations(nextProfile);
   };
 
+  const advanceAfterAccommodation = (nextProfile: StudentProfile) => {
+    if (getNextJourneyStep(nextProfile) === 'colleges') {
+      continueToDiscovery(nextProfile);
+      return;
+    }
+    junoSays(600, openingMessage(nextProfile, role, 'accommodation'));
+  };
+
+  const askAccommodationOrDiscover = (nextProfile: StudentProfile, introText?: string) => {
+    if (getNextJourneyStep(nextProfile) === 'accommodation') {
+      const next = openingMessage(nextProfile, role);
+      if (introText) next.text = `${introText}\n\n${next.text}`;
+      junoSays(600, next);
+      return;
+    }
+    continueToDiscovery(nextProfile);
+  };
+
   const onProfileFitResultAction = (value: string) => {
     const requestedReport = value === 'get-report';
     let nextProfile: StudentProfile = {
       ...profile,
-      accommodation: profile.accommodation || 'Need recommendations',
-      careerInterestSkipped: !profile.careerInterest,
-      servicesCompleted: true,
       profileEvaluationRequested: requestedReport || profile.profileEvaluationRequested,
     };
     if (requestedReport) {
@@ -1486,7 +1670,7 @@ export function ChatCounsellor({
       setNotice('Free Profile Evaluation unlocked and saved to your My AskJuno Dashboard.');
     }
 
-    continueToDiscovery(nextProfile);
+    askAccommodationOrDiscover(nextProfile);
   };
 
   const onProfileEvalAccountAction = (value: string) => {
@@ -1497,7 +1681,7 @@ export function ChatCounsellor({
     }
     push({ role: 'user', text: 'Maybe later' });
     setNotice('Your report stays on screen; sign in anytime to save it to your dashboard.');
-    continueToDiscovery(profile);
+    askAccommodationOrDiscover(profileRef.current);
   };
 
   const onSopDecision = (decision: 'accept' | 'decline') => {
@@ -1511,24 +1695,42 @@ export function ChatCounsellor({
     );
   };
 
-  // 7b. Accommodation & Services (if resumed from older profile state)
+  // 7b. Optional accommodation preference, asked once before discovery.
   const onAccommodation = (value: string) => {
+    if (value === 'skip') {
+      const nextProfile: StudentProfile = {
+        ...profile,
+        accommodation: '',
+        accommodationSkipped: true,
+        hostelBudget: '',
+      };
+      setProfile(nextProfile);
+      setError('');
+      push({ role: 'user', text: 'Skip for now' });
+      advanceAfterAccommodation(nextProfile);
+      return;
+    }
     const acc = value as StudentProfile['accommodation'];
-    const nextProfile: StudentProfile = { ...profile, accommodation: acc, hostelBudget: '' };
+    const nextProfile: StudentProfile = {
+      ...profile,
+      accommodation: acc,
+      accommodationSkipped: false,
+      hostelBudget: '',
+    };
     setProfile(nextProfile);
+    setError('');
     push({ role: 'user', text: value });
     const needsBudget = [
       'College hostel',
       'Private hostel / PG',
       'Rental accommodation',
-      'Need recommendations',
     ].includes(value);
     if (needsBudget) {
       junoSays(600, {
         role: 'juno',
         text: role === 'parent'
           ? 'If you’re comfortable sharing, what monthly accommodation budget might work for your student? This is optional.'
-          : 'Roughly what monthly accommodation budget (in INR) works for you?',
+          : 'Roughly what monthly accommodation budget (in INR) works for you? This is optional.',
         step: 'accommodation-budget',
         chips: [{ label: 'Skip for now', value: 'skip' }],
         input: {
@@ -1539,7 +1741,7 @@ export function ChatCounsellor({
         },
       });
     } else {
-      junoSays(600, openingMessage(nextProfile, role, 'accommodation'));
+      advanceAfterAccommodation(nextProfile);
     }
   };
 
@@ -1555,7 +1757,7 @@ export function ChatCounsellor({
     const nextProfile = { ...profile, hostelBudget: v };
     setProfile(nextProfile);
     push({ role: 'user', text: `₹${v.toLocaleString('en-IN')} / month` });
-    junoSays(600, openingMessage(nextProfile, role, 'accommodation-budget'));
+    advanceAfterAccommodation(nextProfile);
   };
 
   const toggleMultiChip = (msg: ChatMsg, value: string) => {
@@ -1625,7 +1827,7 @@ export function ChatCounsellor({
       level: prof.level,
       course: prof.course,
       budget: Number(prof.budget) || 0,
-      marks: prof.marks !== '' ? Number(prof.marks) : undefined,
+      marks: academicScorePercent(prof) ?? undefined,
     })
       .then((colleges) => {
         setLoading(false);
@@ -1661,14 +1863,16 @@ export function ChatCounsellor({
           showActions: 'details',
         });
       })
-      .catch((error: any) => {
+      .catch((error: unknown) => {
         setLoading(false);
-        if (error?.status === 429) return;
+        if (error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 429) return;
         junoSays(700, {
           role: 'juno',
-          text: 'I had trouble reaching the university catalogue just now. Please try refreshing.',
+          text: error instanceof CollegeProviderError
+            ? PORTAL_UNAVAILABLE_MESSAGE
+            : 'I had trouble loading university results just now. Please try again.',
           step: 'colleges',
-          showActions: 'details',
+          showActions: 'retry',
         });
       });
   };
@@ -1681,7 +1885,7 @@ export function ChatCounsellor({
       responseTimer = window.setTimeout(() => {
         setTyping(false);
         const prompt = initialPrompt.trim();
-        const startingProfile = prompt ? profileFromPrompt(profile, prompt) : profile;
+        const startingProfile = prompt ? profileFromPrompt(profile, prompt, supportedAbroadCountries) : profile;
         if (prompt) {
           setProfile(startingProfile);
           push({ role: 'user', text: prompt });
@@ -1820,11 +2024,14 @@ export function ChatCounsellor({
     return [];
   };
 
-  const loadRelevantScholarships = async (): Promise<{ rows: Scholarship[]; error: string }> => {
+  const loadRelevantScholarships = async (): Promise<{
+    rows: Scholarship[]; error: string; notice: string;
+  }> => {
     const res = await loadScholarshipList();
     return {
       rows: filterScholarshipsForDestination(res.scholarships, profile.destination),
       error: res.error,
+      notice: res.notice,
     };
   };
 
@@ -1851,9 +2058,13 @@ export function ChatCounsellor({
   const askCorrectionValue = (field: EditableField) => {
     correctionFieldRef.current = field;
     const currentValue = profile[field];
+    const currentAnswer =
+      field === 'location'
+        ? formatLocationDisplay(profile.location) || String(currentValue)
+        : String(currentValue);
     const question: Omit<ChatMsg, 'id'> = {
       role: 'juno',
-      text: `What should your ${EDITABLE_FIELD_LABELS[field]} be? Your current answer is ${String(currentValue)}.`,
+      text: `What should your ${EDITABLE_FIELD_LABELS[field]} be? Your current answer is ${currentAnswer}.`,
       step: 'correction-value',
       correctionField: field,
     };
@@ -1873,7 +2084,7 @@ export function ChatCounsellor({
     } else {
       question.input = {
         type: field === 'budget' || field === 'marks' ? 'number' : 'text',
-        placeholder: field === 'budget' ? 'Annual tuition budget (INR)' : field === 'marks' ? 'Marks (%)' : 'Country, state, region, or city',
+        placeholder: field === 'budget' ? 'All-in annual budget (INR)' : field === 'marks' ? 'Marks (%)' : 'Country, state, region, or city',
         submitLabel: 'Update',
       };
     }
@@ -1887,7 +2098,7 @@ export function ChatCounsellor({
       { label: 'Programme level', value: 'level' },
       { label: 'Course', value: 'course' },
       { label: 'Academic marks', value: 'marks' },
-      { label: 'Tuition budget', value: 'budget' },
+      { label: 'All-in annual budget', value: 'budget' },
       { label: 'Accommodation', value: 'accommodation' },
     ];
     const options = allOptions.filter(({ value }) => {
@@ -1926,11 +2137,32 @@ export function ChatCounsellor({
         nextProfile.destinationRoute = undefined;
       }
     } else if (field === 'location') {
-      nextProfile.location = value;
+      nextProfile.location = normalizeLocationStorage(value);
     } else if (field === 'level') {
       const option = matchSpokenChoice(value, LEVELS.map((item) => ({ label: item, value: item })));
       if (!option) return invalid('Choose one of the programme levels shown.');
-      nextProfile.level = option.value as ProgrammeLevel;
+      const nextLevel = option.value as ProgrammeLevel;
+      if (academicStage(nextLevel) !== academicStage(profile.level)) {
+        // The old qualification belonged to a different programme level, so
+        // ask the correct qualification questions for the new level. Keep
+        // unrelated preferences and profile-fit answers.
+        nextProfile.academicQualification = '';
+        nextProfile.qualificationSkipped = false;
+        nextProfile.marks = '';
+        nextProfile.extractedMarks = '';
+        nextProfile.marksVerified = false;
+        nextProfile.passingYear = '';
+        nextProfile.scorecardSkipped = false;
+        nextProfile.academicDetails = {};
+        nextProfile.profileFitAnswers = {
+          qualification: '',
+          academicScore: '',
+          workExperience: profile.profileFitAnswers?.workExperience || '',
+          priorities: profile.profileFitAnswers?.priorities || '',
+          englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
+        };
+      }
+      nextProfile.level = nextLevel;
     } else if (field === 'course') {
       const option = matchSpokenChoice(value, COURSES.map((item) => ({ label: item, value: item })));
       if (!option) return invalid('Choose one of the course options shown.');
@@ -1954,10 +2186,27 @@ export function ChatCounsellor({
     setError('');
     correctionFieldRef.current = null;
     setProfile(nextProfile);
-    push({ role: 'user', text: `Updated ${EDITABLE_FIELD_LABELS[field]}: ${value}` });
+    const displayValue =
+      field === 'location'
+        ? formatLocationDisplay(nextProfile.location)
+        : value;
+    push({ role: 'user', text: `Updated ${EDITABLE_FIELD_LABELS[field]}: ${displayValue}` });
+
     if (getNextJourneyStep(nextProfile) === 'colleges') {
       runRecommendations(nextProfile, 'Thanks — I’ve updated that preference and refreshed your shortlist.');
       return;
+    }
+    if (field === 'location') {
+      const isAbroadSelection =
+        nextProfile.destination === 'Abroad' ||
+        (nextProfile.destination === 'Both' && hasAbroadSelection(nextProfile.location));
+      if (isAbroadSelection && nextProfile.location && nextProfile.location !== OPEN_TO_SUGGESTIONS && nextProfile.location !== 'Other countries') {
+        const followUp = openingMessage(nextProfile, role, 'location');
+        followUp.richCard = buildCountryInsightPayload(nextProfile.location).richCard;
+        followUp.text = `Thanks — I’ve updated your ${EDITABLE_FIELD_LABELS[field]}. ${followUp.text}`;
+        junoSays(450, followUp);
+        return;
+      }
     }
     const followUp = openingMessage(nextProfile, role, field);
     followUp.text = `Thanks — I’ve updated your ${EDITABLE_FIELD_LABELS[field]}. ${followUp.text}`;
@@ -1977,17 +2226,33 @@ export function ChatCounsellor({
   };
 
   const onSubmitAcademicProfile = (details: AcademicDetails) => {
-    const parsedPct = parseFloat(details.percentageOrCgpa || '');
-    const numericMarks = Number.isFinite(parsedPct) && parsedPct > 0 && parsedPct <= 100
-      ? parsedPct
-      : profile.marks;
+    const stage = academicStage(profile.level);
+    const mergedDetails: AcademicDetails = { ...(profile.academicDetails ?? {}), ...details };
+    const primaryQualification =
+      stage === 'postgraduate' || stage === 'doctoral'
+        ? (mergedDetails.degreeName || profile.academicQualification || mergedDetails.qualification || '')
+        : (mergedDetails.degreeName && /bachelor/i.test(mergedDetails.qualification || '') && /pursu/i.test(profile.academicQualification || '')
+            ? profile.academicQualification || ''
+            : (mergedDetails.qualification || profile.academicQualification || ''));
+    const scoreRaw = mergedDetails.percentageOrCgpa || '';
+    const parsedScore = parseAcademicScore(scoreRaw);
+    const numericMarks = parsedScore.percent !== null ? parsedScore.percent : profile.marks;
     const nextProfile: StudentProfile = {
       ...profile,
-      academicQualification: details.qualification || profile.academicQualification,
-      passingYear: details.graduationYear || profile.passingYear,
+      academicQualification: primaryQualification || profile.academicQualification,
+      passingYear: mergedDetails.graduationYear || profile.passingYear,
       marks: numericMarks,
-      academicDetails: details,
+      academicDetails: mergedDetails,
     };
+    if (scoreRaw) {
+      nextProfile.profileFitAnswers = {
+        qualification: primaryQualification || profile.profileFitAnswers?.qualification || '',
+        academicScore: scoreRaw,
+        workExperience: profile.profileFitAnswers?.workExperience || '',
+        priorities: profile.profileFitAnswers?.priorities || '',
+        englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
+      };
+    }
     setProfile(nextProfile);
     push({ role: 'user', text: 'Submitted academic profile details' });
     const recs = getLastRecommendations();
@@ -2066,19 +2331,33 @@ export function ChatCounsellor({
     push({ role: 'user', text: labelMap[topic] });
     let rows: Scholarship[] = [];
     let scholarshipError = '';
+    let scholarshipNotice = '';
     if (topic === 'scholarships' || topic === 'all') {
       setTyping(true);
       const loaded = await loadRelevantScholarships();
       setTyping(false);
       rows = loaded.rows;
       scholarshipError = loaded.error;
+      scholarshipNotice = loaded.notice;
     }
+    const askedForScholarships = topic === 'scholarships' || topic === 'all';
     junoSays(500, {
       role: 'juno',
       text: scholarshipError
         ? `I could not load live scholarships from the Scholarship Engine right now. ${scholarshipError} Here are the other funding options I found.`
-        : 'Here is what I found for your destination and preferences. What would you like to do next?',
-      richCard: buildFundingOverviewCard(topic, profile, rows),
+        : scholarshipNotice
+          ? `${scholarshipNotice} Here are the other funding options I found.`
+          : askedForScholarships && rows.length === 0
+            ? `${SCHOLARSHIPS_EMPTY_MESSAGE} Here are the other funding options I found.`
+            : 'Here is what I found for your destination and preferences. What would you like to do next?',
+      richCard: buildFundingOverviewCard(
+        topic,
+        profile,
+        rows,
+        scholarshipError || scholarshipNotice
+          ? { hideEmptyScholarship: true }
+          : { emptyScholarshipMessage: SCHOLARSHIPS_EMPTY_MESSAGE },
+      ),
       step: 'colleges',
       chips: [
         { label: 'Book Free Consultation', value: 'action:consultation' },
@@ -2443,7 +2722,7 @@ export function ChatCounsellor({
       const nextProfile: StudentProfile = { ...profile, hostelBudget: '' };
       setProfile(nextProfile);
       push({ role: 'user', text: 'Skip accommodation budget' });
-      return junoSays(550, openingMessage(nextProfile, role, 'accommodation-budget'));
+      return advanceAfterAccommodation(nextProfile);
     }
     if (msg.step === 'specialization') {
       if (value === 'not-sure') {
@@ -2460,26 +2739,7 @@ export function ChatCounsellor({
       push({ role: 'user', text: value });
       return junoSays(550, openingMessage(nextProfile, role, 'specialization'));
     }
-    if (msg.step === 'qualification') {
-      if (value === 'skip') {
-        const nextProfile = withProfileFitAnswer(
-          { ...profile, qualificationSkipped: true },
-          'qualification',
-          'Prefer not to share',
-        );
-        setProfile(nextProfile);
-        push({ role: 'user', text: 'Skip qualification' });
-        return junoSays(550, openingMessage(nextProfile, role, 'qualification'));
-      }
-      const nextProfile = withProfileFitAnswer(
-        { ...profile, academicQualification: value, qualificationSkipped: false },
-        'qualification',
-        value,
-      );
-      setProfile(nextProfile);
-      push({ role: 'user', text: value });
-      return junoSays(550, openingMessage(nextProfile, role, 'qualification'));
-    }
+    if (msg.step === 'qualification') return onQualificationAnswer(value);
     if (msg.step === 'career-interest' && value === 'skip') {
       const nextProfile = { ...profile, careerInterestSkipped: true };
       setProfile(nextProfile);
@@ -2511,22 +2771,14 @@ export function ChatCounsellor({
     if (msg.step === 'budget-funding') return onBudgetFunding(value);
     if (msg.step === 'accommodation-budget') return onAccommodationBudget(value);
     if (msg.step === 'details-form') return onDetailsForm(value);
+    if (msg.step === 'programme-name') return onProgrammeName(value);
     if (msg.step === 'specialization') {
       const nextProfile = { ...profile, specialization: value.trim(), specializationSkipped: false };
       setProfile(nextProfile);
       push({ role: 'user', text: value.trim() });
       junoSays(550, openingMessage(nextProfile, role, 'specialization'));
     }
-    if (msg.step === 'qualification') {
-      const nextProfile = withProfileFitAnswer(
-        { ...profile, academicQualification: value.trim(), qualificationSkipped: false },
-        'qualification',
-        value.trim(),
-      );
-      setProfile(nextProfile);
-      push({ role: 'user', text: value.trim() });
-      junoSays(550, openingMessage(nextProfile, role, 'qualification'));
-    }
+    if (msg.step === 'qualification') return onQualificationAnswer(value);
     if (msg.step === 'career-interest') {
       const nextProfile = { ...profile, careerInterest: value.trim(), careerInterestSkipped: false };
       setProfile(nextProfile);
@@ -2696,7 +2948,9 @@ export function ChatCounsellor({
         ref={chatRef}
         className="smooth-scroll flex max-h-[600px] min-h-[360px] flex-col gap-5 overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-6"
       >
-        {messages.map((m) => (
+        {messages.map((m) => {
+          const resultColleges = recommendationColleges(m);
+          return (
           <div
             key={m.id}
             className={`flex gap-3 animate-rise ${m.role === 'user' ? 'flex-row-reverse' : ''}`}
@@ -2874,6 +3128,7 @@ export function ChatCounsellor({
                 <ScorecardReviewForm
                   initial={scorecardReview}
                   level={profile.level}
+                  qualificationLabel={academicScoreLabel(profile)}
                   onConfirm={onConfirmScorecard}
                   onCancel={() => {
                     setScorecardReview(null);
@@ -2913,10 +3168,10 @@ export function ChatCounsellor({
               )}
 
               {/* University Shortlist Results */}
-              {m.results && m.results.length > 0 && (
+              {resultColleges.length > 0 && (
                 <div className="space-y-3">
                   <div className="grid gap-2.5 sm:grid-cols-2">
-                    {m.results.map((c) => {
+                    {resultColleges.map((c) => {
                       const rec = m.recommendations?.find((r) => r.college.id === c.id);
                       const displayName = displayUniversityName(c);
                       const programmeLabel = `${profile.level || c.levels[0] || 'Degree'} in ${profile.course || c.type}${profile.specialization ? ` (${profile.specialization})` : ''}`;
@@ -3064,9 +3319,23 @@ export function ChatCounsellor({
                   )}
                 </div>
               )}
+
+              {m.showActions === 'retry' && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runRecommendations(profile)}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <RotateCcw className="size-3.5" /> Retry university search
+                  </button>
+                </div>
+              )}
             </div>
           </div>
-        ))}
+          );
+        })}
 
         {typing && (
           <div className="flex gap-3">
@@ -3189,21 +3458,31 @@ function ScorecardReviewForm({
   onConfirm,
   onCancel,
   level,
+  qualificationLabel,
 }: {
   initial: ScorecardExtraction;
   onConfirm: (fields: ScorecardExtraction) => void;
   onCancel: () => void;
   level?: string;
+  qualificationLabel: string;
 }) {
   const [fields, setFields] = useState<ScorecardExtraction>(initial);
   const set = (key: keyof ScorecardExtraction, value: string) =>
     setFields((f) => ({ ...f, [key]: value }));
+  const yearLabel =
+    qualificationLabel === 'Class 12'
+      ? 'Class 12 passing year'
+      : qualificationLabel === "Bachelor's degree"
+        ? 'Graduation / expected year'
+        : qualificationLabel === "Master's degree"
+          ? 'Completion / expected year'
+          : 'Passing year';
 
   return (
     <div className="rounded-2xl border border-neutral-200 bg-white p-4">
       <div className="mb-3 flex items-center gap-2">
         <Home className="size-4 text-indigo-600" />
-        <h4 className="text-sm font-semibold">Review your academic details</h4>
+        <h4 className="text-sm font-semibold">Review your {qualificationLabel.toLowerCase()} details</h4>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Student name">
@@ -3214,7 +3493,7 @@ function ScorecardReviewForm({
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </Field>
-        <Field label="Examination name">
+        <Field label="Examination / board">
           <input
             value={fields.examName}
             onChange={(e) => set('examName', e.target.value)}
@@ -3222,7 +3501,7 @@ function ScorecardReviewForm({
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </Field>
-        <Field label="Marks / percentage (%)">
+        <Field label={`${qualificationLabel} percentage (%)`}>
           <input
             type="number"
             value={fields.marks === '' ? '' : String(fields.marks)}
@@ -3233,7 +3512,7 @@ function ScorecardReviewForm({
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </Field>
-        <Field label="Passing year">
+        <Field label={yearLabel}>
           <input
             value={fields.passingYear}
             onChange={(e) => set('passingYear', e.target.value)}

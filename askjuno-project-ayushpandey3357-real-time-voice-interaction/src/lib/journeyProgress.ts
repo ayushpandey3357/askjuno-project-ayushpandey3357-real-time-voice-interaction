@@ -5,8 +5,8 @@ export const JOURNEY_STEP_LIMIT = JOURNEY_PROGRESS_STEPS.length;
 
 /**
  * Dashboard and sidebar progress, derived from the current profile instead of
- * a possibly stale saved progress row. Extra chat-only steps (specialisation,
- * services, accommodation, career interest) never push the count past the 11
+ * a possibly stale saved progress row. Optional or legacy chat steps
+ * (specialisation, services, accommodation) never push the count past the 11
  * steps shown in the journey list.
  */
 export function getJourneyProgressSummary(profile: StudentProfile, hasRecommendations = false) {
