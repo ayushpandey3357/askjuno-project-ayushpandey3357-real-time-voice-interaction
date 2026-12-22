@@ -124,7 +124,7 @@ test('MBA asks for Bachelor\'s degree details and never asks Class 12 or diploma
   assert.equal(getNextAcademicQuestion(profile), 'qualification');
 
   const primary = academicPrompt(profile, 'qualification');
-  assert.equal(primary.question, "What is your current or completed Bachelor's degree?");
+  assert.equal(primary.question, "Most MBA programmes require a completed Bachelor's degree. To understand your eligibility, please tell me about your previous qualification.");
   assert.equal(primary.chips.some((chip) => /class 12|diploma/i.test(chip.value)), false);
 
   const rejected = answerAcademicQuestion(profile, 'qualification', 'Class 12');

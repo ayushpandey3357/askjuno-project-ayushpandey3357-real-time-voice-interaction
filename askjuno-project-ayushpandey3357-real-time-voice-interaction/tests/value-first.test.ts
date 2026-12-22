@@ -233,11 +233,10 @@ test('destination context keeps an Abroad choice international', () => {
   assert.deepEqual(indiaCtx.chips.map((c) => c.label), ['Explore India', 'Compare India vs Abroad']);
 });
 
-test('country insight delivers highlights and comparison table with non-guarantee caveat', () => {
+test('country insight delivers highlights without static comparison table', () => {
   const aus = buildCountryInsightPayload('Australia');
   assert.match(aus.text, /Globally recognised universities/);
-  assert.equal(aus.richCard.table?.rows.length, 6);
-  assert.match(aus.richCard.note ?? '', /not guarantees of admission, employment or visa outcomes/i);
+  assert.equal((aus as { richCard?: unknown }).richCard, undefined);
 });
 
 test('location display keeps India, Abroad and Both selections distinct', () => {
@@ -261,12 +260,12 @@ test('Both-country insight treats an Indian region as India, not as an internati
   const both = buildCountryInsightPayload('USA, West');
   assert.match(both.text, /The USA offers/);
   assert.match(both.text, /I will use USA \+ India · West as we shape your options/);
-  assert.equal(both.richCard.subtitle, 'Selected: USA + India · West');
+
   assert.equal(both.text.includes('USA, West'), false);
 
   const reversed = buildCountryInsightPayload('West, USA');
   assert.match(reversed.text, /The USA offers/);
-  assert.equal(reversed.richCard.subtitle, 'Selected: USA + India · West');
+
 
   const bothProfile = {
     ...profile,

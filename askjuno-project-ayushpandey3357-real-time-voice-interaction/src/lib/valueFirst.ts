@@ -193,18 +193,6 @@ const COUNTRY_NOTES: Record<string, string> = {
   'new zealand': 'For New Zealand, review programme intake dates (February/July) and current Immigration New Zealand guidance directly.',
 };
 
-const COUNTRY_COMPARISON_TABLE = {
-  headers: ['Country', 'Why students consider it'],
-  rows: [
-    ['USA', 'Wide range of universities, research and specialisations'],
-    ['UK', "Shorter master's programmes at many universities"],
-    ['Germany', 'Public university options and strong engineering ecosystem'],
-    ['Ireland', 'Technology and business ecosystem'],
-    ['Canada', 'Diverse programmes and established international student community'],
-    ['New Zealand', 'Smaller, student-oriented education environment'],
-  ],
-};
-
 const COURSE_NOTES: Record<string, string> = {
   Engineering: 'Engineering can branch into areas such as civil, electrical, mechanical, or environmental systems. Compare accreditation, lab access, and entry requirements for the exact programme.',
   'Computer Science': 'Computer Science can include software, data and AI, cybersecurity, or systems. Course outlines help distinguish theory, applied projects, and specialist tracks.',
@@ -447,12 +435,9 @@ export function getDestinationContextPrompt(
 
 export function buildCountryInsightPayload(countryRaw: string): {
   text: string;
-  richCard: ConversationRichCard;
 } {
   const entries = splitLocationEntries(countryRaw).map(parseLocationEntry);
   const abroadEntries = entries.filter((entry) => entry.kind === 'other');
-  const primaryEntry = abroadEntries[0] ?? entries[0];
-  const primary = primaryEntry?.label || 'Abroad';
   const highlights = abroadEntries
     .map((entry) => COUNTRY_HIGHLIGHTS[entry.value.toLowerCase()])
     .filter((item): item is { summary: string; bullets: string[] } => Boolean(item));
@@ -463,19 +448,8 @@ export function buildCountryInsightPayload(countryRaw: string): {
     : getCountryInsight(abroadEntries.map((entry) => entry.value).join(', ') || countryRaw);
 
   const label = formatLocationDisplay(countryRaw);
-
   return {
-    text:
-      `${primarySummary}\n\n` +
-      `Here is a quick comparison with other destinations. Other countries may also be worth considering depending on your priorities, and I will use ${label} as we shape your options.`,
-    richCard: {
-      kind: 'country-comparison',
-      title: `Did you know? Comparing key study destinations`,
-      subtitle: entries.length > 1 ? `Selected: ${label}` : `${primary} highlights & peer destinations`,
-      ...(highlights.length > 0 ? { bullets: Array.from(new Set(highlights.flatMap((item) => item.bullets))) } : {}),
-      table: COUNTRY_COMPARISON_TABLE,
-      note: 'These are broad comparisons, not guarantees of admission, employment or visa outcomes.',
-    },
+    text: `${primarySummary}\n\nI will use ${label} as we shape your options.`,
   };
 }
 
@@ -629,7 +603,7 @@ export function buildBudgetBreakdownCard(
   const budgetFit =
     costFloor && budgetAmount > 0 && profile.destination !== 'Both'
       ? narrative?.trim() || (budgetAmount < costFloor
-        ? `Your ₹${budgetAmount.toLocaleString('en-IN')} budget is below the typical ${primaryCountry} floor of about ₹${Math.round(costFloor / 100000)} lakh a year all-in — this destination would need a scholarship, an education loan, or a lower-cost country such as Germany.`
+        ? `Your ₹${budgetAmount.toLocaleString('en-IN')} budget is below the typical ${primaryCountry} floor of about ₹${Math.round(costFloor / 100000)} lakh a year all-in — this destination would need a scholarship, an education loan, or a lower-cost destination.`
         : `Your ₹${budgetAmount.toLocaleString('en-IN')} budget reaches the lower end of ${primaryCountry} all-in costs (about ₹${Math.round(costFloor / 100000)} lakh a year and up). Confirm exact fees with each university.`)
       : null;
 
@@ -663,14 +637,12 @@ export function buildProfileFitReportCard(profile: StudentProfile): Conversation
           ? hasIndiaRegionSelection(profile.location)
             ? formatLocationDisplay(profile.location)
             : `India + ${formatLocationDisplay(profile.location)}`
-          : 'India + Global destinations (UK, Germany, Australia, Canada)'
+          : 'India + your selected global destinations'
         : profile.location && profile.location !== 'Open to suggestions'
           ? profile.location
           : answers.priorities.toLowerCase().includes('afford')
-            ? profile.destination === 'Abroad'
-              ? 'Germany, Ireland, Canada & Netherlands (value-focused destinations)'
-              : 'Germany, Ireland, Canada & India (value-focused destinations)'
-            : 'Australia, UK, Canada & USA';
+            ? 'Value-focused destinations from your selected countries'
+            : 'Destinations from your selected countries';
 
   const programmeSummary = [profile.level || 'Degree programme', profile.course || 'Preferred discipline', profile.specialization]
     .filter(Boolean)
@@ -1058,10 +1030,8 @@ export function buildFundingOverviewCard(
     const dest = formatLocationDisplay(profile.location) || profile.destination || 'your selected destination';
     items.push({
       label: `Accommodation · ${dest}`,
-      value: isAbroad
-        ? 'Typical student housing: University halls, Studentenwerk/campus dorms, or shared apartments (approx. ₹65,000–₹1,60,000/month depending on city)'
-        : 'Typical Indian student housing: On-campus hostels (approx. ₹6,000–₹18,000/month) or nearby student PG / shared flats',
-      note: 'Book early once an offer letter is received; check official university accommodation offices first.',
+      value: 'Check current housing costs and availability with official university accommodation offices.',
+      note: 'Book early once an offer letter is received; verify current rents and availability directly.',
     });
   }
 
@@ -1189,7 +1159,7 @@ export function detectCrossVerticalRoute(
 export function getContextualInsight(step: string, profile: StudentProfile): string {
   switch (step) {
     case 'destination':
-      return 'India can offer options closer to home across a wide range of providers; studying abroad can add international exposure but often means planning for currency, travel, and visa costs. Neither route is automatically better, and all sample information here is illustrative.';
+      return '';
     case 'destination-guide':
       if (profile.destinationRoute === 'help-me-choose') {
         if (profile.destination === 'India') {

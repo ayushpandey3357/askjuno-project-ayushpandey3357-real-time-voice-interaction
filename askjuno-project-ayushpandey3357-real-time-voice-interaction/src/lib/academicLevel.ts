@@ -449,11 +449,13 @@ export function academicPrompt(
   switch (field) {
     case 'qualification': {
       const question =
-        stage === 'postgraduate'
-          ? `What is ${your} current or completed Bachelor's degree?`
-          : stage === 'doctoral'
-            ? `What is ${your} current or completed Master's degree?`
-            : `What is ${your} current or highest qualification?`;
+        stage === 'postgraduate' && (profile.level === 'MBA' || options.programme === 'MBA')
+          ? "Most MBA programmes require a completed Bachelor's degree. To understand your eligibility, please tell me about your previous qualification."
+          : stage === 'postgraduate'
+            ? `What is ${your} current or completed Bachelor's degree?`
+            : stage === 'doctoral'
+              ? `What is ${your} current or completed Master's degree?`
+              : `What is ${your} current or highest qualification?`;
       return {
         field,
         question,

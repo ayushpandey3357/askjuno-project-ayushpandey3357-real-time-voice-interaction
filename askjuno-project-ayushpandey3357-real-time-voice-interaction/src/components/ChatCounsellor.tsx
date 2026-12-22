@@ -116,7 +116,6 @@ import {
   buildBudgetBreakdownCard,
   buildCollegeComparisonCard,
   buildContextualBenefitOffer,
-  buildCountryInsightPayload,
   buildCourseInsightCard,
   buildEligibilityAssessmentCard,
   buildFreeResourceMessage,
@@ -313,14 +312,10 @@ function locationPrompt(
   }
   if (destination === 'Abroad') {
     return {
-      text: `Which countries are you considering for your studies? Select one or more, or choose "Help me choose".${statusMessage ? `\n\n${statusMessage}` : ''}`,
+      text: statusMessage,
       step: 'location',
       multi: true,
-      chips: [
-        ...abroadChips,
-        { label: 'Other countries', value: 'Other countries' },
-        { label: 'Help me choose', value: LOCATION_ROUTE_VALUES.helpChooseCountry },
-      ],
+      chips: [...abroadChips],
     };
   }
   return {
@@ -400,7 +395,7 @@ function openingMessage(
               ? profile.destination === 'India'
                 ? 'For your student, which region, state, or city in India should we explore first?'
                 : profile.destination === 'Abroad'
-                  ? 'For your student, which countries are you considering? Select one or more, or choose "Help me choose".'
+                  ? locationQuestion.text
                   : 'For your student, which countries or Indian regions are you considering? Select one or more, or choose "Help me choose".'
               : locationQuestion.text,
         };
@@ -815,7 +810,7 @@ export function ChatCounsellor({
           setSupportedAbroadCountries([]);
           SUPPORTED_ABROAD_COUNTRIES = [];
           COUNTRY_LOOKUP_STATUS = 'error';
-          COUNTRY_LOOKUP_MESSAGE = 'MeetUniversity is unavailable, so supported countries cannot be loaded.';
+          COUNTRY_LOOKUP_MESSAGE = '';
           setCountryLookupTick((value) => value + 1);
         }
       }
@@ -1092,7 +1087,7 @@ export function ChatCounsellor({
     const next = openingMessage(nextProfile, role, 'location');
     if (isAbroadSelection && value !== OPEN_TO_SUGGESTIONS && value !== 'Other countries') {
       // Country insights are informational. They do not block the next question.
-      next.richCard = buildCountryInsightPayload(nextProfile.location).richCard;
+      // Country insight text is kept; the static country-comparison card is removed.
     }
     junoSays(650, next);
   };
@@ -1807,7 +1802,7 @@ export function ChatCounsellor({
     }
     if (msg.step === 'location') {
       if (selectedLocations.length === 0) {
-        setError('Select at least one country or click "Help me choose".');
+        setError('Select at least one country.');
         return;
       }
       if (currentQuestion?.id !== msg.id || answeredQuestionRef.current === msg.id) return;
@@ -2218,7 +2213,7 @@ export function ChatCounsellor({
         (nextProfile.destination === 'Both' && hasAbroadSelection(nextProfile.location));
       if (isAbroadSelection && nextProfile.location && nextProfile.location !== OPEN_TO_SUGGESTIONS && nextProfile.location !== 'Other countries') {
         const followUp = openingMessage(nextProfile, role, 'location');
-        followUp.richCard = buildCountryInsightPayload(nextProfile.location).richCard;
+        // Country insight text is kept; the static country-comparison card is removed.
         followUp.text = `Thanks — I’ve updated your ${EDITABLE_FIELD_LABELS[field]}. ${followUp.text}`;
         junoSays(450, followUp);
         return;
