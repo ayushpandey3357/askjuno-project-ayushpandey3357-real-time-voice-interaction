@@ -266,7 +266,7 @@ function portalCourseLevel(rawLevel, name, subject) {
   const key = String(rawLevel || '').trim();
   const base = PORTAL_LEVEL[key] || PORTAL_LEVEL[key.toUpperCase()] || '';
   const text = `${name} ${subject}`;
-  if ((base === "Master's" || !base) && /\bph\.?\s?d\b|\bdoctorate\b|\bdoctoral\b|\bdoctor\s+of\b/i.test(text)) return 'PhD';
+  if ((base === "Master's" || !base) && /\bph\.?\s?d\b|\bdoctorate\b|\bdoctoral\b|\bdoctor\s+of\b|\bdphil\b|\bresearch\s+degree\b/i.test(text)) return 'PhD';
   if ((base === "Master's" || base === "Bachelor's" || !base) && /\bpg\s?diploma\b|\bpost\s?graduate\s?diploma\b|\bpgdm\b/i.test(text)) return 'PG Diploma';
   if ((base === "Bachelor's" || !base) && /\bdiploma\b|\bcertificate\b/i.test(text)) return 'Diploma';
   return base;
@@ -655,6 +655,33 @@ async function fetchCoursesRaw(params) {
   return rows;
 }
 
+function courseMatchesSelection(course, profile) {
+  const level = String(profile?.level || '').trim();
+  const selectedCourse = String(profile?.course || '').trim();
+  const cdLevel = String(course?.level || '').trim();
+  let levelOk = true;
+  if (level && level !== 'Other') {
+    if (level === 'MBA') {
+      levelOk = cdLevel === "Master's" || cdLevel === 'MBA';
+    } else if (level === 'PhD') {
+      levelOk = cdLevel === 'PhD';
+    } else {
+      levelOk = cdLevel === level;
+    }
+  }
+  let courseOk = true;
+  if (selectedCourse && selectedCourse !== 'Other') {
+    const text = `${course?.subject || ''} ${course?.name || ''}`;
+    const category = categoryFor(text);
+    const selected = selectedCourse.toLowerCase();
+    courseOk =
+      category.toLowerCase() === selected ||
+      String(course?.subject || '').toLowerCase().includes(selected) ||
+      String(course?.name || '').toLowerCase().includes(selected);
+  }
+  return levelOk && courseOk;
+}
+
 export async function fetchPortalColleges(profile = {}) {
   if (!meetUniversityEnabled()) return [];
 
@@ -678,10 +705,10 @@ export async function fetchPortalColleges(profile = {}) {
   const cached = cacheGet(key);
   if (cached) return cached;
 
+  // Query the portal with the selected subject. Do not silently retry with an
+  // empty subject: that would mix unrelated programmes into the result. An
+  // empty result means no matching courses, which is reported as such.
   let rows = await fetchCoursesRaw(params);
-  if (rows.length === 0 && params.subject) {
-    rows = await fetchCoursesRaw({ ...params, subject: '' });
-  }
 
   // Enrich course rows with university cities/ranking from /universities.
   if (rows.length > 0) {
@@ -713,6 +740,24 @@ export async function fetchPortalColleges(profile = {}) {
   }
 
   let colleges = mapPortalCourses(rows);
+
+  // Keep only the course details that actually match the selected level and
+  // programme. Do not present unrelated programmes as exact matches.
+  if (profile.level || profile.course) {
+    colleges = colleges
+      .map((college) => ({
+        ...college,
+        courseDetails: (college.courseDetails || []).filter((course) =>
+          courseMatchesSelection(course, profile),
+        ),
+      }))
+      .filter((college) => {
+        if (profile.course && profile.course !== 'Other') {
+          return Array.isArray(college.courseDetails) && college.courseDetails.length > 0;
+        }
+        return true;
+      });
+  }
 
   // Filter by selected countries (course endpoint does not reliably filter).
   const selected = params.country

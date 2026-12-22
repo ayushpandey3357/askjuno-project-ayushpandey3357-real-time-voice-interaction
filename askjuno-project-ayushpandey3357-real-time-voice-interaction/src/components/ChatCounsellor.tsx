@@ -1056,6 +1056,7 @@ export function ChatCounsellor({
 
   // 3. Location / Country Selection + Country Insights
   const onLocation = (value: string) => {
+    setError('');
     const routeOptions: Record<string, StudentProfile['destinationRoute']> = {
       [LOCATION_ROUTE_VALUES.compareRegions]: 'compare-regions',
       [LOCATION_ROUTE_VALUES.compareCountries]: 'compare-countries',
@@ -1126,12 +1127,32 @@ export function ChatCounsellor({
   const onLevel = (value: string) => {
     const level = value as ProgrammeLevel;
     const levelChanged = profile.level !== level;
+    const stageChanged = academicStage(level) !== academicStage(profile.level);
     const nextProfile: StudentProfile = {
       ...profile,
       level,
       ...(level === 'MBA' ? { course: 'Management' } : {}),
       ...(levelChanged ? { specialization: '', specializationSkipped: false } : {}),
       ...(level !== 'Other' ? { programmeName: undefined } : {}),
+      ...(stageChanged
+        ? {
+            academicQualification: '',
+            qualificationSkipped: false,
+            marks: '',
+            extractedMarks: '',
+            marksVerified: false,
+            passingYear: '',
+            scorecardSkipped: false,
+            academicDetails: {},
+            profileFitAnswers: {
+              qualification: '',
+              academicScore: '',
+              workExperience: profile.profileFitAnswers?.workExperience || '',
+              priorities: profile.profileFitAnswers?.priorities || '',
+              englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
+            },
+          }
+        : {}),
     };
     setProfile(nextProfile);
     push({ role: 'user', text: LEVEL_OPTIONS.find((item) => item.value === value)?.label || value });
@@ -1792,6 +1813,7 @@ export function ChatCounsellor({
       setSelectedLocations((prev) =>
         prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value]
       );
+      setError('');
       return;
     }
     const has = profile.services.includes(value);
@@ -2174,7 +2196,8 @@ export function ChatCounsellor({
       const option = matchSpokenChoice(value, LEVELS.map((item) => ({ label: item, value: item })));
       if (!option) return invalid('Choose one of the programme levels shown.');
       const nextLevel = option.value as ProgrammeLevel;
-      if (academicStage(nextLevel) !== academicStage(profile.level)) {
+      const stageChanged = academicStage(nextLevel) !== academicStage(profile.level);
+      if (stageChanged) {
         // The old qualification belonged to a different programme level, so
         // ask the correct qualification questions for the new level. Keep
         // unrelated preferences and profile-fit answers.
@@ -2186,6 +2209,8 @@ export function ChatCounsellor({
         nextProfile.passingYear = '';
         nextProfile.scorecardSkipped = false;
         nextProfile.academicDetails = {};
+        nextProfile.specialization = '';
+        nextProfile.specializationSkipped = false;
         nextProfile.profileFitAnswers = {
           qualification: '',
           academicScore: '',
@@ -2193,6 +2218,15 @@ export function ChatCounsellor({
           priorities: profile.profileFitAnswers?.priorities || '',
           englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
         };
+      }
+      // Keep the programme name only for an explicitly named "Other" programme.
+      // A named postgraduate programme must not survive a move to an
+      // undergraduate level.
+      if (nextLevel !== 'Other') {
+        nextProfile.programmeName = undefined;
+      }
+      if (nextLevel === 'MBA') {
+        nextProfile.course = 'Management';
       }
       nextProfile.level = nextLevel;
     } else if (field === 'course') {
@@ -2830,6 +2864,7 @@ export function ChatCounsellor({
     const answer = rawAnswer.trim();
     if (!question || !answer || question.id !== currentQuestion?.id || answeredQuestionRef.current === question.id) return false;
     const dispatch = (handler: () => void) => {
+      setError('');
       answerTranscriptRef.current = answer;
       answeredQuestionRef.current = question.id;
       try {
