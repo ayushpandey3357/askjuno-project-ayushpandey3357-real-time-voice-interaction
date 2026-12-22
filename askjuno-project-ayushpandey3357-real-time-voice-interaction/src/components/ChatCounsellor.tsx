@@ -80,6 +80,7 @@ import { VoiceAssistant } from './VoiceAssistant';
 import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { fetchBudgetNarrative } from '../lib/costNarrative';
 import { getCompletedJourneySteps, getNextJourneyStep, JOURNEY_PROGRESS_STEPS, type JourneyStep } from '../lib/journey';
+import { isErrorVisibleForMessage } from '../lib/chatValidation';
 import { needsCounsellingAuth } from '../lib/counsellingAccess';
 import { buildConversationPDF, conversationPdfFilename } from '../lib/conversationPdf';
 import {
@@ -999,6 +1000,9 @@ export function ChatCounsellor({
 
   // 1 & 2. Destination + India vs Abroad context
   const onDestination = (value: string) => {
+    // A country-selection error belongs to the previous location question.
+    // Clear it before advancing back through the destination choices.
+    setError('');
     const dest = value as Destination;
     if (dest === 'Both') {
       const nextProfile: StudentProfile = {
@@ -3226,7 +3230,7 @@ export function ChatCounsellor({
                 </div>
               )}
 
-              {error && (
+              {isErrorVisibleForMessage(error, m.id, currentQuestion?.id ?? null) && (
                 <p role="alert" className="text-xs text-rose-600">
                   {error}
                 </p>
