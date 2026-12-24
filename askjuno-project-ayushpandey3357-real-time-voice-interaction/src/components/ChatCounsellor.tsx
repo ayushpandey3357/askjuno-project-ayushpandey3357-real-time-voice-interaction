@@ -291,17 +291,17 @@ const BUDGET_FUNDING_CHIPS = [
   { label: 'Not sure yet', value: 'skip' },
 ];
 
-let SUPPORTED_ABROAD_COUNTRIES: string[] = [];
-let COUNTRY_LOOKUP_STATUS: 'loading' | 'success' | 'empty' | 'error' = 'loading';
-let COUNTRY_LOOKUP_MESSAGE = 'Loading supported countries from MeetUniversity...';
+type CountryLookupStatus = 'loading' | 'success' | 'empty' | 'error';
+
+const COUNTRY_LOOKUP_LOADING_MESSAGE = 'Loading supported countries from MeetUniversity...';
+const COUNTRY_LOOKUP_ERROR_MESSAGE =
+  'Could not load supported countries from MeetUniversity. Check your connection and try again.';
 
 function locationPrompt(
   destination: Destination,
-  countryLookupStatus: 'loading' | 'success' | 'empty' | 'error' = COUNTRY_LOOKUP_STATUS,
-  countryLookupMessage: string = COUNTRY_LOOKUP_MESSAGE,
+  supportedAbroadCountries: string[],
 ): Pick<ChatMsg, 'text' | 'step' | 'chips' | 'multi'> {
-  const abroadChips = SUPPORTED_ABROAD_COUNTRIES.map((country) => ({ label: country, value: country }));
-  const statusMessage = countryLookupStatus === 'success' ? '' : countryLookupMessage;
+  const abroadChips = supportedAbroadCountries.map((country) => ({ label: country, value: country }));
   if (destination === 'India') {
     return {
       text: 'Which region of India should we explore first? Choose a region, compare regions, or keep it open.',
@@ -315,14 +315,14 @@ function locationPrompt(
   }
   if (destination === 'Abroad') {
     return {
-      text: statusMessage,
+      text: 'Which countries would you like to study in? Select one or more.',
       step: 'location',
       multi: true,
       chips: [...abroadChips],
     };
   }
   return {
-    text: `Which international countries would you like to compare alongside India? Select one or more, or pick an Indian region.${statusMessage ? `\n\n${statusMessage}` : ''}`,
+    text: 'Which international countries would you like to compare alongside India? Select one or more, or pick an Indian region.',
     step: 'location',
     multi: true,
     chips: [
@@ -353,12 +353,13 @@ function addUnlockedBenefit(profile: StudentProfile, benefitId: string): Student
   };
 }
 
-function openingMessage(
+function buildOpeningMessage(
   profile: StudentProfile,
   role: AudienceRole,
   completedStep?: string,
   budgetNarrative?: string,
   askFundingNext?: boolean,
+  supportedAbroadCountries: string[] = [],
 ): Omit<ChatMsg, 'id'> {
   const nextStep = getNextJourneyStep(profile);
   const message: Omit<ChatMsg, 'id'> = (() => {
@@ -389,7 +390,7 @@ function openingMessage(
         };
       }
       case 'location': {
-        const locationQuestion = locationPrompt(profile.destination as Destination);
+        const locationQuestion = locationPrompt(profile.destination as Destination, supportedAbroadCountries);
         return {
           role: 'juno',
           ...locationQuestion,
@@ -766,12 +767,37 @@ export function ChatCounsellor({
   const profileEvaluationNoticeShownRef = useRef(false);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [supportedAbroadCountries, setSupportedAbroadCountries] = useState<string[]>([]);
-  const [, setCountryLookupTick] = useState(0);
+  const [countryLookupStatus, setCountryLookupStatus] = useState<CountryLookupStatus>('loading');
+  const [countryLookupMessage, setCountryLookupMessage] = useState(COUNTRY_LOOKUP_LOADING_MESSAGE);
+  const [countryLookupAttempt, setCountryLookupAttempt] = useState(0);
+
+  // All opening messages built inside the chat use the current country lookup
+  // state instead of module-level variables.
+  const openingMessage = (
+    p: StudentProfile,
+    r: AudienceRole,
+    completedStep?: string,
+    budgetNarrative?: string,
+    askFundingNext?: boolean,
+  ) =>
+    buildOpeningMessage(
+      p,
+      r,
+      completedStep,
+      budgetNarrative,
+      askFundingNext,
+      supportedAbroadCountries,
+    );
+
+  const retryCountryLookup = () => {
+    setError('');
+    setCountryLookupAttempt((value) => value + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
-    COUNTRY_LOOKUP_STATUS = 'loading';
-    COUNTRY_LOOKUP_MESSAGE = 'Loading supported countries from MeetUniversity...';
+    setCountryLookupStatus('loading');
+    setCountryLookupMessage(COUNTRY_LOOKUP_LOADING_MESSAGE);
     (async () => {
       try {
         const res = await api.portal.lookup('countries');
@@ -798,31 +824,58 @@ export function ChatCounsellor({
         const unique = countries;
         if (!cancelled) {
           setSupportedAbroadCountries(unique);
-          SUPPORTED_ABROAD_COUNTRIES = unique;
           if (unique.length === 0) {
-            COUNTRY_LOOKUP_STATUS = 'empty';
-            COUNTRY_LOOKUP_MESSAGE = 'No supported countries are currently available from MeetUniversity.';
-            setCountryLookupTick((value) => value + 1);
+            setCountryLookupStatus('empty');
+            setCountryLookupMessage(
+              'No supported countries are currently available from MeetUniversity.',
+            );
           } else {
-            COUNTRY_LOOKUP_STATUS = 'success';
-            COUNTRY_LOOKUP_MESSAGE = '';
-            setCountryLookupTick((value) => value + 1);
+            setCountryLookupStatus('success');
+            setCountryLookupMessage('');
           }
         }
       } catch {
         if (!cancelled) {
           setSupportedAbroadCountries([]);
-          SUPPORTED_ABROAD_COUNTRIES = [];
-          COUNTRY_LOOKUP_STATUS = 'error';
-          COUNTRY_LOOKUP_MESSAGE = '';
-          setCountryLookupTick((value) => value + 1);
+          setCountryLookupStatus('error');
+          setCountryLookupMessage(COUNTRY_LOOKUP_ERROR_MESSAGE);
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [countryLookupAttempt]);
+
+  // Update the active location question when the country lookup resolves,
+  // fails, or restarts from Retry.
+  useEffect(() => {
+    const lastJuno = [...messagesRef.current].reverse().find((message) => message.role === 'juno');
+    if (!lastJuno || lastJuno.step !== 'location') return;
+    if (answeredQuestionRef.current === lastJuno.id) return;
+    if (lastJuno.multi !== true) return;
+    if (getNextJourneyStep(profile) !== 'location') return;
+    const rebuilt = buildOpeningMessage(
+      profile,
+      role,
+      undefined,
+      undefined,
+      undefined,
+      supportedAbroadCountries,
+    );
+    if (
+      lastJuno.text === rebuilt.text &&
+      lastJuno.multi === rebuilt.multi &&
+      JSON.stringify(lastJuno.chips ?? []) === JSON.stringify(rebuilt.chips ?? [])
+    ) {
+      return;
+    }
+    const updated = messagesRef.current.map((message) =>
+      message.id === lastJuno.id ? { ...message, ...rebuilt, id: message.id } : message,
+    );
+    messagesRef.current = updated;
+    setMessages(updated);
+  }, [messages, profile, role, supportedAbroadCountries, countryLookupStatus, countryLookupMessage]);
   const [scorecardReview, setScorecardReview] =
     useState<ScorecardExtraction | null>(null);
   const [threads, setThreads] = useState<SearchThread[]>(() => {
@@ -1833,6 +1886,16 @@ export function ChatCounsellor({
       return;
     }
     if (msg.step === 'location') {
+      if (countryLookupBlocked) {
+        if (countryLookupStatus === 'loading') {
+          setError('Countries are still loading. Please wait.');
+        } else if (countryLookupStatus === 'error') {
+          setError('Countries are unavailable. Use Retry to load them again.');
+        } else {
+          setError(countryLookupMessage || 'No supported countries are currently available.');
+        }
+        return;
+      }
       if (selectedLocations.length === 0) {
         setError('Select at least one country.');
         return;
@@ -2859,6 +2922,9 @@ export function ChatCounsellor({
   };
 
   const currentQuestion = [...messages].reverse().find((message) => message.role === 'juno') ?? null;
+  const countryLookupBlocked =
+    (profile.destination === 'Abroad' || profile.destination === 'Both') &&
+    countryLookupStatus !== 'success';
 
   const submitAnswer = (question: ChatMsg | null, rawAnswer: string): boolean => {
     if (counsellingLockedRef.current) {
@@ -3141,7 +3207,10 @@ export function ChatCounsellor({
                   {m.multi && (
                     <button
                       onClick={() => onConfirmMulti(m)}
-                      disabled={currentQuestion?.id !== m.id}
+                      disabled={
+                        currentQuestion?.id !== m.id ||
+                        (m.step === 'location' && countryLookupBlocked)
+                      }
                       className="self-start rounded-full bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                     >
                       {m.step === 'location'
@@ -3153,6 +3222,36 @@ export function ChatCounsellor({
                   )}
                 </div>
               )}
+
+              {m.step === 'location' &&
+                m.multi &&
+                profile.destination !== 'India' &&
+                countryLookupStatus === 'loading' && (
+                  <div role="status" className="flex items-center gap-2 text-xs text-neutral-500">
+                    <span className="size-3 animate-pulse rounded-full bg-indigo-400" />
+                    Loading supported countries from MeetUniversity…
+                  </div>
+                )}
+
+              {m.step === 'location' &&
+                m.multi &&
+                profile.destination !== 'India' &&
+                (countryLookupStatus === 'error' || countryLookupStatus === 'empty') && (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"
+                  >
+                    <AlertTriangle className="size-4 shrink-0" />
+                    <span className="flex-1">{countryLookupMessage}</span>
+                    <button
+                      type="button"
+                      onClick={retryCountryLookup}
+                      className="shrink-0 font-semibold underline"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
 
               {m.input && (
                 <form
