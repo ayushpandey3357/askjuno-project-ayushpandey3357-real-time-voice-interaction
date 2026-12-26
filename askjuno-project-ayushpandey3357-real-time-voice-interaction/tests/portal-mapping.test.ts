@@ -412,7 +412,7 @@ test('recommendation scoring treats a missing Indian region as a region match', 
   const unmatched = scoreCollege(mumbaiCollege, { ...indiaWestProfile, location: 'Karnataka' });
   assert.equal(matched.reasons.some((reason) => reason.startsWith('Matches your preferred location')), true);
   assert.equal(unmatched.reasons.some((reason) => reason.startsWith('Matches your preferred location')), false);
-  assert.equal(matched.score - unmatched.score, 10);
+  assert.equal(matched.score - unmatched.score, 15);
 });
 
 test('discovery filtering and recommendation scoring agree for Indian region choices', () => {

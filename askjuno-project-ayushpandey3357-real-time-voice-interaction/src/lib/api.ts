@@ -11,6 +11,9 @@ import type {
   Recommendation,
   ApplicationStatus,
   AcademicDocument,
+  CountryFitDataResponse,
+  PortalUniversityResultsResponse,
+  PortalProgrammeRequirementsResponse,
 } from '../types';
 import { API_BASE } from './apiBase.ts';
 import { setPendingSearch, getPendingSearch, clearPendingSearch } from './pendingSearch.ts';
@@ -301,6 +304,18 @@ export const api = {
     compare: (ids: string[]) =>
       request<{ success: boolean; colleges: College[] }>('GET', `/colleges/compare?ids=${ids.join(',')}`),
   },
+  countryFit: {
+    data: (params: { countries?: string[]; level?: string; course?: string }) => {
+      const qs = new URLSearchParams();
+      if (params.countries && params.countries.length) qs.set('countries', params.countries.join(','));
+      if (params.level) qs.set('level', params.level);
+      if (params.course) qs.set('course', params.course);
+      return request<CountryFitDataResponse>('GET', `/country-fit/data?${qs.toString()}`);
+    },
+  },
+  fx: {
+    rates: () => request<import('../types').FxRatesResponse>('GET', '/fx/rates'),
+  },
   portal: {
     colleges: (params?: { destination?: string; location?: string; level?: string; course?: string }) => {
       const qs = new URLSearchParams();
@@ -317,6 +332,32 @@ export const api = {
       request<{ success: boolean; items: any[] }>('GET', `/portal/search?q=${encodeURIComponent(q)}`),
     lookup: (type: string) =>
       request<{ success: boolean; enabled?: boolean; available?: boolean; items?: any[] }>('GET', `/portal/lookups/${encodeURIComponent(type)}`),
+    universityResults: (params: {
+      destination?: string;
+      location?: string;
+      level?: string;
+      course?: string;
+      country?: string;
+      programme?: string;
+      tuitionMin?: number;
+      tuitionMax?: number;
+      sort?: string;
+      page?: number;
+      pageSize?: number;
+    }) => {
+      const qs = new URLSearchParams();
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== '') qs.set(key, String(value));
+      }
+      return request<PortalUniversityResultsResponse>('GET', `/portal/university-results?${qs.toString()}`);
+    },
+    programmeRequirements: (params: { destination?: string; location?: string; level?: string; course?: string }) => {
+      const qs = new URLSearchParams();
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== '') qs.set(key, String(value));
+      }
+      return request<PortalProgrammeRequirementsResponse>('GET', `/portal/programme-requirements?${qs.toString()}`);
+    },
   },
 
   scholarships: {

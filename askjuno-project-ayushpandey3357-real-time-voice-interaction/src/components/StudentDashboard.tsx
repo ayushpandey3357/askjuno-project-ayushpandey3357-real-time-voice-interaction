@@ -220,7 +220,7 @@ export function StudentDashboard({
                   </button>
                 </div>
                 <div className="mt-2">
-                  <Badge tone={annualCostINR(c) <= Number(profile.budget || Infinity) ? 'emerald' : 'amber'}>
+                  <Badge tone={annualCostINR(c) <= Number(profile.budget || Infinity) ? 'neutral' : 'amber'}>
                     {feeInININRLabel(c, profile.budget)}
                   </Badge>
                 </div>
@@ -290,8 +290,10 @@ function ProfileRow({ label, value }: { label: string; value: string }) {
 }
 
 function feeInININRLabel(c: College, budget: number | ''): string {
-  if (!budget) return 'Budget unknown';
-  return annualCostINR(c) <= Number(budget) ? 'In budget' : 'Above budget';
+  if (!budget || annualCostINR(c) <= 0) return 'Insufficient cost information';
+  return annualCostINR(c) <= Number(budget)
+    ? 'Tuition fits budget · full cost unknown'
+    : 'Listed tuition above budget';
 }
 
 function computeProgress(profile: StudentProfile) {

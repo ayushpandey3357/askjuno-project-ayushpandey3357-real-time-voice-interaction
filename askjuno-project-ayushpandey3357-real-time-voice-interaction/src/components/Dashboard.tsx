@@ -647,7 +647,15 @@ function RecCard({ rec }: { rec: Recommendation & { saved: boolean } }) {
           <h3 className="font-medium text-neutral-800">{displayUniversityName(c)}</h3>
           <p className="text-xs text-neutral-500">{c.city}, {c.country}</p>
         </div>
-        <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>{rec.score}/100</Badge>
+        <Badge tone={rec.eligibilityStatus === 'eligible' ? 'emerald' : rec.eligibilityStatus === 'does_not_meet_published_requirements' ? 'amber' : 'neutral'}>
+          {rec.eligibilityStatus === 'eligible'
+            ? 'Eligible (published criteria)'
+            : rec.eligibilityStatus === 'potentially_eligible'
+              ? 'Potentially eligible'
+              : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                ? 'Does not meet published requirements'
+                : 'Missing eligibility information'}
+        </Badge>
       </div>
       <div className="mt-2 flex flex-wrap gap-1 text-xs">
         {c.courses.slice(0, 2).map((course) => (

@@ -13,7 +13,7 @@ import {
   Trophy,
   ShieldCheck,
 } from 'lucide-react';
-import { recommend } from '../lib/recommender';
+import { scoreCollege } from '../lib/recommender';
 import { annualCostINR, displayUniversityName, formatCollegeLocation, formatCourseFee, formatFees } from '../data';
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card } from './ui';
@@ -29,8 +29,7 @@ export function CollegeDetails({
   onBack: () => void;
   onCompare: (c: College) => void;
 }) {
-  const rec = recommend([college], profile)[0];
-  const affordable = annualCostINR(college) <= Number(profile.budget || Infinity);
+  const rec = scoreCollege(college, profile);
 
   const sections = [
     {
@@ -49,9 +48,14 @@ export function CollegeDetails({
           },
         ]),
     {
+      label: 'Eligibility',
+      icon: <ShieldCheck className="size-4 text-indigo-600" />,
+      content: `${rec.eligibilitySummary} ${rec.programmeEligibility.map((item) => `${item.programmeName}: ${item.label}.`).join(' ')}`,
+    },
+    {
       label: 'Admission',
       icon: <ShieldCheck className="size-4 text-indigo-600" />,
-      content: college.admission,
+      content: 'Information currently unavailable. The connected API does not return admission requirements.',
     },
     {
       label: 'Hostel & accommodation',
@@ -98,22 +102,34 @@ export function CollegeDetails({
             </p>
           </div>
           <div className="flex flex-col items-end gap-1">
-            <span className="text-xs text-neutral-400">Recommendation</span>
-            <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>
-              {rec.risk} · score {rec.score}
+            <span className="text-xs text-neutral-400">Eligibility & cost</span>
+            <Badge
+              tone={
+                rec.eligibilityStatus === 'eligible'
+                  ? 'emerald'
+                  : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                    ? 'amber'
+                    : 'neutral'
+              }
+            >
+              {rec.eligibilityStatus === 'eligible'
+                ? 'Eligible (published criteria)'
+                : rec.eligibilityStatus === 'potentially_eligible'
+                  ? 'Potentially eligible'
+                  : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                    ? 'Does not meet published requirements'
+                    : 'Missing eligibility information'}
             </Badge>
-            {affordable ? (
-              <Badge tone="emerald">Within budget</Badge>
-            ) : (
-              <Badge tone="amber">Above budget</Badge>
-            )}
+            <Badge tone={rec.budgetStatus === 'above_budget' ? 'amber' : 'neutral'}>
+              {rec.budgetStatusLabel}
+            </Badge>
           </div>
         </div>
 
         {/* Quick stats */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="Annual fees" value={formatFees(college)} />
-          <Stat label="Est. all-in / yr" value={`₹${annualCostINR(college).toLocaleString('en-IN')}`} />
+          <Stat label="Listed tuition (INR)" value={rec.matchPercent === null && annualCostINR(college) <= 0 ? 'Information currently unavailable.' : `₹${annualCostINR(college).toLocaleString('en-IN')}`} />
           <Stat
             label="Placement rate"
             value={college.placementRate ? `${college.placementRate}%` : '—'}

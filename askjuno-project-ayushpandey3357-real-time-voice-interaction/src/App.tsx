@@ -22,6 +22,7 @@ import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
 import { Landing } from './components/Landing';
 import { AuthScreen, hasAuthLink } from './components/AuthScreen';
 import { GuestCounsellor } from './components/GuestCounsellor';
+import { QuestionnaireFlow } from './components/QuestionnaireFlow';
 import { SignupScreen } from './components/SignupScreen';
 import { Dashboard } from './components/Dashboard';
 import { Profile } from './components/Profile';
@@ -86,6 +87,7 @@ function AppShell() {
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
+  const [guestExperience, setGuestExperience] = useState<'questionnaire' | 'chat'>('questionnaire');
   const [audienceRole, setAudienceRole] = useState<AudienceRole>(() =>
     parseAudienceRole(localStorage.getItem(ROLE_STORAGE_KEY)) ??
     roleFromGuestData(localStorage.getItem('askjuno_account_data')) ??
@@ -155,6 +157,7 @@ function AppShell() {
   const openGuestConversation = () => {
     setDashboardOpen(false);
     setInitialPrompt('');
+    setGuestExperience('chat');
     setView('guest');
   };
 
@@ -305,6 +308,7 @@ function AppShell() {
     setAudienceRole(role);
     localStorage.setItem(ROLE_STORAGE_KEY, role);
     setInitialPrompt('');
+    setGuestExperience('questionnaire');
     setView('guest');
   };
 
@@ -488,7 +492,7 @@ function AppShell() {
       )}
 
       <main className="mx-auto w-full max-w-5xl px-5 py-6 pt-16">
-        {view === 'guest' && (
+        {view === 'guest' && (guestExperience === 'chat' ? (
           <GuestCounsellor
             initialPrompt={initialPrompt}
             role={activeRole}
@@ -496,7 +500,15 @@ function AppShell() {
             onSignupReady={onSignupReady}
             onCounsellingAuthRequired={onCounsellingAuthRequired}
           />
-        )}
+        ) : (
+          <QuestionnaireFlow
+            role={activeRole}
+            onRoleChange={changeAudienceRole}
+            onSignupReady={onSignupReady}
+            onBackToStart={() => setView('landing')}
+            onOpenChat={() => setGuestExperience('chat')}
+          />
+        ))}
 
         {view === 'signup' && signupProfile && (
           <SignupScreen profile={signupProfile} role={activeRole} onLoggedIn={onLoggedIn} />
@@ -513,7 +525,7 @@ function AppShell() {
       </main>
 
       <footer className="px-5 py-4 text-center text-[11px] text-neutral-400">
-        Ask Juno’s sample college information is illustrative. Confirm current details with each college.
+        University data comes from MeetUniversity and may be incomplete. Missing fields are shown as not available. Confirm current details with each institution.
       </footer>
 
       {guestDrawer}

@@ -297,7 +297,10 @@ export function buildReportPDF(
       const college = rec.college;
       return [
         `${index + 1}. ${displayUniversityName(college)} - ${college.city}, ${college.country}`,
-        `   Preference match: ${rec.score}% (not an admission probability)`,
+        rec.matchPercent != null
+          ? `   Verified match: ${rec.matchPercent}% (not admission probability)`
+          : `   Eligibility: ${rec.eligibilitySummary || 'Missing eligibility information.'}`,
+        `   Cost status: ${rec.budgetStatusLabel || 'Insufficient cost information'}`,
         `   Sample annual tuition: ${formatINR(feeInINR(college))}`,
         `   Why it appeared: ${rec.reasons.slice(0, 2).join(' ') || 'Matches the provided preferences.'}`,
         `   Check details: ${college.sourceUrl}`,

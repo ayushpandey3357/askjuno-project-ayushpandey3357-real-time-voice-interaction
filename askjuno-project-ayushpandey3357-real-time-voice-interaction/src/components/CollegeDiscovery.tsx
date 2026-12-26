@@ -168,7 +168,10 @@ export function CollegeDiscovery({
           <div className="grid gap-3 sm:grid-cols-2">
             {filtered.map((c) => {
               const rec = recommend([c], profile)[0];
-              const affordable = annualCostINR(c) <= Number(profile.budget || Infinity);
+              const listedTuition = annualCostINR(c);
+              const budgetNumber = Number(profile.budget) || 0;
+              const tuitionFits = listedTuition > 0 && budgetNumber > 0 && listedTuition <= budgetNumber;
+              const affordable = tuitionFits;
               return (
                 <Card key={c.id} className="flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -231,22 +234,34 @@ export function CollegeDiscovery({
                         <Wallet className="size-3" /> {formatFees(c)}
                       </span>
                       <span className="text-[11px] text-neutral-400">
-                        All-in ≈ ₹{annualCostINR(c).toLocaleString('en-IN')}/yr with living
+                        {tuitionFits
+                          ? `Listed tuition ≈ ₹${listedTuition.toLocaleString('en-IN')}/yr · living costs: Information currently unavailable.`
+                          : listedTuition > 0 && budgetNumber > 0
+                            ? `Listed tuition ≈ ₹${listedTuition.toLocaleString('en-IN')}/yr · above budget before living costs`
+                            : rec.budgetStatusLabel}
                       </span>
                     </span>
                     <span
                       className={`rounded-md px-2 py-0.5 font-medium ${
                         affordable
                           ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-700'
+                          : rec.budgetStatus === 'above_budget'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-neutral-100 text-neutral-600'
                       }`}
                     >
-                      {affordable ? 'In budget' : 'Above budget'}
+                      {rec.budgetStatusLabel}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-neutral-400">
-                      Score {rec.score} · {rec.risk}
+                    <span className="truncate text-xs text-neutral-400">
+                      {rec.eligibilityStatus === 'eligible'
+                        ? 'Eligible (published criteria)'
+                        : rec.eligibilityStatus === 'potentially_eligible'
+                          ? 'Potentially eligible'
+                          : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                            ? 'Does not meet published requirements'
+                            : 'Missing eligibility information'}
                     </span>
                     <Button
                       variant="ghost"

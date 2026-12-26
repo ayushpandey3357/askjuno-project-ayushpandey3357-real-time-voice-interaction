@@ -59,14 +59,22 @@ export type AccommodationPreference =
 // durations and fees can be shown to the student.
 export interface CollegeCourse {
   name: string;
+  portalCourseId?: string;
   level?: ProgrammeLevel | '';
   duration?: string;
   fee?: number; // in `currency`, as listed by the provider
   currency?: string;
+  applicationFee?: { amount: number; currency: string };
   url?: string;
   intakes?: string[];
   ielts?: string;
   subject?: string;
+  // Requirement fields are only present when the upstream API returns them.
+  admissionRequirements?: string | null;
+  subjectPrerequisites?: string | null;
+  workExperienceRequirement?: string | null;
+  entranceExams?: string | null;
+  applicationDeadline?: string | null;
 }
 
 export interface College {
@@ -101,6 +109,9 @@ export interface College {
   source: string;
   sourceUrl: string;
   lastUpdated: string; // ISO date
+  intakes?: string[];
+  ielts?: string;
+  updatedAt?: string;
 }
 
 export interface Scholarship {
@@ -127,6 +138,148 @@ export interface Loan {
   verified: boolean;
 }
 
+export type CountryPriority =
+  | 'Affordable education'
+  | 'Better university rankings'
+  | 'Employment opportunities'
+  | 'Post-study work opportunities'
+  | 'Scholarships and financial support'
+  | 'International exposure'
+  | 'Immigration opportunities (subject to eligibility)';
+
+export interface CountryFitTuitionRange {
+  currency: string;
+  min: number;
+  max: number;
+  median: number;
+  count: number;
+}
+
+export interface CountryFitCourseExample {
+  id?: string;
+  name: string;
+  university: string;
+  universityId?: string;
+  city?: string;
+  fee: number | null;
+  currency: string | null;
+  applicationFee?: { amount: number; currency: string } | null;
+  duration: string;
+  ielts: string;
+  intakes?: string[];
+  url: string;
+  executive: boolean;
+  admissionRequirements?: string | null;
+  subjectPrerequisites?: string | null;
+  workExperienceRequirement?: string | null;
+  entranceExams?: string | null;
+  applicationDeadline?: string | null;
+  livingCost?: null;
+  scholarships?: null;
+}
+
+export interface CountryFitDataset {
+  country: string;
+  portalCountry: string;
+  supported: boolean | null;
+  error: string | null;
+  lookup: { courseCount: number | null; universityCount: number | null } | null;
+  universities: {
+    total: number;
+    listedCount: number;
+    rankedCount: number;
+    ignoredRankOneCount: number;
+    topRanked: { name: string; rank: number; label: string }[];
+  } | null;
+  programmes: {
+    offered: boolean;
+    courseCount: number;
+    collegeCount: number;
+    executiveCourseCount: number;
+    standardCourseCount: number;
+    executiveTitles: string[];
+    examples: CountryFitCourseExample[];
+    programmes?: CountryFitCourseExample[];
+    tuitionByCurrency: CountryFitTuitionRange[];
+    ielts: string[];
+    workExperienceRequirement: string | null;
+    admissionRequirements?: string | null;
+    subjectPrerequisites?: string | null;
+    entranceExams?: string | null;
+    livingCosts?: string | null;
+    scholarships?: string | null;
+  } | null;
+  scholarships: { count: number } | null;
+  updatedAt?: string;
+}
+
+export interface FxRatesResponse {
+  available: boolean;
+  base: 'INR';
+  /** INR per one unit of each foreign currency. Empty when unavailable. */
+  rates: Record<string, number>;
+  source: string;
+  provider: string | null;
+  updatedAt: string | null;
+  error: string | null;
+}
+
+export interface PortalUniversityResultsResponse {
+  success: boolean;
+  enabled?: boolean;
+  available?: boolean;
+  source?: string;
+  updatedAt?: string;
+  items?: College[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
+  sort?: string;
+  filters?: { country?: string; programme?: string; tuitionMin?: number | null; tuitionMax?: number | null };
+  dataset?: {
+    source: string;
+    complete: boolean;
+    upstreamTotal: number | null;
+    fetchedCourses: number;
+    maxPages?: number;
+    pageLimit?: number;
+  };
+  error?: string;
+  code?: string;
+}
+
+export interface PortalProgrammeRequirementsResponse {
+  success: boolean;
+  enabled?: boolean;
+  available?: boolean;
+  source?: string;
+  requirements?: {
+    source: string;
+    sampleRows?: number;
+    requiresGmatGre: boolean | null;
+    requiresWorkExperience: boolean | null;
+    requiresWorkExperienceForMaster: boolean | null;
+    requiresEntranceExam: boolean | null;
+    requiresEnglishTest: boolean | null;
+  } | null;
+  error?: string;
+}
+
+export interface CountryFitDataResponse {
+  success: boolean;
+  available?: boolean;
+  source?: string;
+  updatedAt?: string;
+  providerUpdatedAt?: string | null;
+  fx?: FxRatesResponse;
+  countries?: CountryFitDataset[];
+  error?: string;
+}
+
+/** Answers collected by the conditional onboarding engine, keyed by question id. */
+export type OnboardingAnswers = Record<string, string>;
+
 export interface StudentProfile {
   destination: Destination | '';
   destinationRoute?: DestinationRoute;
@@ -145,6 +298,9 @@ export interface StudentProfile {
   course: CourseCategory | '';
   budget: number | ''; // all-in annual budget (INR: tuition + living)
   budgetCurrency: string;
+  /** Amount the student typed in `budgetCurrency` (questionnaire display value). */
+  budgetInput?: number | '';
+  budgetMode?: 'annual' | 'total';
   totalBudget: number | '';
   hostelBudget: number | ''; // monthly accommodation budget
   needsScholarship: boolean;
@@ -169,10 +325,12 @@ export interface StudentProfile {
   services: string[];
   servicesCompleted?: boolean;
   profileFitAnswers?: ProfileFitAnswers;
+  countryPriorities?: string[];
   unlockedBenefits?: string[];
   interestEvaluationCompleted?: boolean;
   profileEvaluationRequested?: boolean;
   academicDetails?: AcademicDetails;
+  onboardingAnswers?: OnboardingAnswers;
   consultationBooking?: ConsultationBooking;
 }
 
@@ -195,6 +353,42 @@ export interface AcademicDetails {
   englishTestScore?: string;
   gmatGreScore?: string;
   workExperience?: string;
+  // Conditional onboarding detail fields (only saved from actual answers).
+  class12Board?: string;
+  class12Year?: string;
+  class12Stream?: string;
+  class12Percentage?: string;
+  class12Subjects?: string;
+  class12SubjectMarks?: string;
+  relevantSubjects?: string;
+  englishTest?: string;
+  englishScore?: string;
+  entranceExam?: string;
+  entranceExamName?: string;
+  entranceExamScore?: string;
+  greGmatStatus?: string;
+  projectsInternshipsResearch?: string;
+  experienceDetails?: string;
+  diplomaInstitution?: string;
+  diplomaYear?: string;
+  diplomaSpecialisation?: string;
+  diplomaPercentage?: string;
+  mbaWorkExperience?: string;
+  mbaCurrentRole?: string;
+  mbaLeadership?: string;
+  mbaLeadershipDetails?: string;
+  masterDegree?: string;
+  masterField?: string;
+  masterUniversity?: string;
+  masterStatus?: string;
+  masterYear?: string;
+  masterPercentage?: string;
+  researchInterests?: string;
+  researchExperience?: string;
+  researchProjects?: string;
+  publications?: string;
+  proposedResearchArea?: string;
+  supervisorPreferences?: string;
 }
 
 export interface ConsultationBooking {
@@ -268,12 +462,50 @@ export interface AccountState {
   documentMetadata: { name: string; type: string; createdAt: string }[];
 }
 
+export type ProgrammeEligibilityStatus =
+  | 'eligible'
+  | 'potentially_eligible'
+  | 'missing_eligibility_information'
+  | 'does_not_meet_published_requirements'
+  | 'not_eligible';
+
+export interface EligibilityCheck {
+  criterion: 'level' | 'english' | 'academic_marks' | 'work_experience' | 'entrance_exam' | 'subject_prerequisites' | 'research';
+  status: 'met' | 'not_met' | 'missing_information' | 'not_required';
+  detail: string;
+  source: string;
+}
+
+export interface ProgrammeEligibilityResult {
+  programmeName: string;
+  programmeId?: string;
+  status: ProgrammeEligibilityStatus;
+  label: string;
+  checks: EligibilityCheck[];
+  officialUrl?: string;
+}
+
+export type BudgetStatus =
+  | 'within_budget'
+  | 'potentially_within_budget_with_funding'
+  | 'above_budget'
+  | 'insufficient_cost_information';
+
 export interface Recommendation {
   college: College;
-  score: number; // 0–100 recommendation score (NOT admission probability)
+  score: number; // 0–100 preference-fit score from available API fields (NOT admission probability)
   risk: RiskCategory;
   reasons: string[];
   gaps: string[]; // missing data caveats
+  /** Verified match percentage; null when the API data is incomplete. */
+  matchPercent: number | null;
+  eligibilityStatus: ProgrammeEligibilityStatus;
+  eligibilitySummary: string;
+  programmeEligibility: ProgrammeEligibilityResult[];
+  budgetStatus: BudgetStatus;
+  budgetStatusLabel: string;
+  dataSource: string;
+  lastUpdated: string;
 }
 
 export interface SavedCollege {

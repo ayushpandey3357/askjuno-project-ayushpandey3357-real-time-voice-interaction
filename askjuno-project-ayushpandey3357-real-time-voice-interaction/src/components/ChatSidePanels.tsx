@@ -12,11 +12,13 @@ import type { SearchThread } from '../lib/searchHistory';
 export function BotFlowPanel({
   completedSteps,
   currentStep,
+  notApplicableSteps = [],
   editableSteps,
   onEditStep,
 }: {
   completedSteps: string[];
   currentStep: string;
+  notApplicableSteps?: string[];
   editableSteps: Record<string, string>;
   onEditStep: (stepKey: string) => void;
 }) {
@@ -37,9 +39,10 @@ export function BotFlowPanel({
 
       <ol className="mt-3 space-y-1">
         {JOURNEY_PROGRESS_STEPS.map((step, index) => {
+          const notApplicable = notApplicableSteps.includes(step.key);
           const done = completedSteps.includes(step.key);
-          const current = step.key === currentStep;
-          const editable = Boolean(editableSteps[step.key]) && (done || current);
+          const current = !notApplicable && step.key === currentStep;
+          const editable = !notApplicable && Boolean(editableSteps[step.key]) && (done || current);
           const content = (
             <>
               <span
@@ -51,9 +54,12 @@ export function BotFlowPanel({
                       : 'bg-neutral-100 text-neutral-400'
                 }`}
               >
-                {done && !current ? <CheckCircle2 className="size-3.5" /> : index + 1}
+                {done && !current ? <CheckCircle2 className="size-3.5" /> : notApplicable ? '–' : index + 1}
               </span>
-              <span className="min-w-0 flex-1 truncate text-left">{step.label}</span>
+              <span className="min-w-0 flex-1 truncate text-left">
+                {step.label}
+                {notApplicable && <span className="ml-1 text-[10px] text-neutral-400">· Not required</span>}
+              </span>
               {editable && <Pencil className="size-3 shrink-0 text-neutral-400" aria-hidden="true" />}
             </>
           );
@@ -73,7 +79,7 @@ export function BotFlowPanel({
               ) : (
                 <div
                   className={`flex items-center gap-2 px-1.5 py-1.5 text-xs ${
-                    current ? 'font-semibold text-indigo-700' : done ? 'text-neutral-700' : 'text-neutral-400'
+                    notApplicable ? 'text-neutral-400' : current ? 'font-semibold text-indigo-700' : done ? 'text-neutral-700' : 'text-neutral-400'
                   }`}
                 >
                   {content}
