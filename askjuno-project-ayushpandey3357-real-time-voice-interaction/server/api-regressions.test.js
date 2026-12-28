@@ -404,8 +404,8 @@ prisma.__seedScholarship({
   amount: '₹12,500 / month', deadline: 'March 31', forAbroad: false,
 });
 prisma.__seedScholarship({
-  id: 'sch-test-abroad', name: 'QA Abroad Merit Award', eligibility: 'Top academic record',
-  amount: 'Full tuition', deadline: 'May 15', forAbroad: true,
+  id: 'sch-test-abroad', name: 'QA Abroad Merit Award', eligibility: 'Masters · Engineering',
+  amount: 'Full tuition', deadline: 'May 15', forAbroad: true, countrySlug: 'germany',
 });
 
 const defaultLiveFeed = {
@@ -1372,6 +1372,16 @@ test('scholarships list returns 503 when the provider fails and the catalogue is
     console.warn = originalWarn;
     mockLiveFeed = defaultLiveFeed;
   }
+});
+
+test('scholarships list returns the destination country used by counselling cards', async () => {
+  const res = await api('/api/scholarships');
+  assert.equal(res.status, 200);
+  const row = res.json.scholarships.find((item) => item.id === 'sch-test-abroad');
+  assert.ok(row);
+  assert.equal(row.countrySlug, 'germany');
+  assert.equal(row.forAbroad, true);
+  assert.match(row.eligibility, /masters/i);
 });
 
 test('scholarships list treats an unconfigured provider with no rows as a valid empty result', async () => {

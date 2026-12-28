@@ -104,6 +104,27 @@ test('an available catalogue with no scholarships shows the empty preference mes
   assert.equal(SCHOLARSHIPS_EMPTY_MESSAGE, 'No scholarships found matching your preferences.');
 });
 
+test('an empty catalogue is retried instead of being cached for five minutes', async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    const body = calls === 1
+      ? { success: true, available: true, providerConfigured: true, providerAvailable: true, degraded: false, scholarships: [] }
+      : { success: true, available: true, providerConfigured: true, providerAvailable: true, degraded: false, scholarships: [record] };
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const first = await loadScholarshipList();
+  assert.equal(first.status, 'empty');
+  const second = await loadScholarshipList();
+  assert.equal(second.status, 'ready');
+  assert.equal(second.scholarships.length, 1);
+  assert.equal(calls, 2);
+});
+
 test('a degraded response keeps available cached scholarships and shows the live-data notice', async () => {
   mockFetch(200, {
     success: true,

@@ -11,11 +11,7 @@
 import type { College, CollegeCourse, Scholarship, StudentProfile } from '../types.ts';
 import { convertToINR } from './fx.ts';
 import { scoreCollege } from './recommender.ts';
-import {
-  filterScholarshipsForDestination,
-  filterScholarshipsForLevel,
-  isScholarshipPlaceholder,
-} from './scholarshipService.ts';
+import { isScholarshipPlaceholder } from './scholarshipService.ts';
 
 export const NOT_LISTED = 'Not available';
 
@@ -181,6 +177,8 @@ export function buildUniversityCards(
 
 export type ScholarshipTier = 'strong' | 'possible' | 'unclear';
 export type ScholarshipDeadlineState = 'upcoming' | 'closing_soon' | 'expired' | 'unknown';
+export type CountryFit = 'match' | 'other' | 'unknown';
+export type LevelFit = 'match' | 'unknown' | 'no_match';
 
 export const SCHOLARSHIP_TIER_LABELS: Record<ScholarshipTier, string> = {
   strong: 'Strong fit',
@@ -196,10 +194,22 @@ export interface ScholarshipCardModel {
   deadlineState: ScholarshipDeadlineState;
   deadlineDate: string | null;
   award: { amount: number; currency: string } | null;
+  countryLabel: string;
+  countryFit: CountryFit;
+  countryNote: string;
+}
+
+export interface RankCatalogueOptions {
+  /** Include awards whose destination does not match the profile. */
+  relaxDestination?: boolean;
+  /** Include awards whose eligibility clearly names a different level. */
+  relaxLevel?: boolean;
+  /** Include awards whose deadline has passed (off by default). */
+  includeExpired?: boolean;
 }
 
 const COURSE_ALIASES: Record<string, RegExp> = {
-  Engineering: /\bengineering\b|\bb\.?tech\b|\bm\.?tech\b|\btechnical\b/i,
+  Engineering: /\bengineering\b|\bb\.?tech\b|\bm\.?tech\b|\btechnical\b|\bstem\b/i,
   'Computer Science': /\bcomputer\b|\bsoftware\b|\binformation technology\b|\bdata science\b|\bai\b|\bartificial intelligence\b/i,
   Management: /\bmanagement\b|\bbusiness\b|\bmba\b|\bcommerce\b|\bfinance\b/i,
   Medical: /\bmedical\b|\bmedicine\b|\bhealth\b|\bnursing\b|\bmbbs\b/i,
@@ -210,22 +220,220 @@ const COURSE_ALIASES: Record<string, RegExp> = {
 };
 
 const LEVEL_TERMS: Record<string, RegExp> = {
-  "Bachelor's": /\bbachelor|\bunder-?graduate|\bb\.?tech\b|\bbsc\b|\bba\b|\bbba\b|\bbca\b/i,
-  "Master's": /\bmaster|\bpost-?graduate|\bmsc\b|\bma\b|\bm\.?tech\b|\bmba\b/i,
-  MBA: /\bmba\b|\bmaster of business administration\b/i,
-  PhD: /\bph\.?d\b|\bdoctora|\bresearch\b/i,
-  Diploma: /\bdiploma\b|\bcertificate\b|\bvocational\b/i,
-  'PG Diploma': /\bpg diploma\b|\bpost-?graduate diploma\b/i,
+  bachelor: /\bbachelor|\bbachelors|\bb\.?tech\b|\bbsc\b|\bba\b|\bbba\b|\bbca\b|\bundergraduate\b|\bundergrad\b|\b12th\b|\bsecondary\b|\bhigh school\b/i,
+  master: /\bmaster|\bmasters|\bmaster's|\bmsc\b|\bm\.?tech\b|\bma\b|\bpostgraduate\b|\bpost graduate\b|\bpostgrad\b|\bpg diploma\b|\bpgd\b/i,
+  mba: /\bmba\b|\bmaster of business administration\b/i,
+  phd: /\bph\.?d\b|\bdoctorate\b|\bdoctoral\b|\bdoctor of philosophy\b/i,
+  diploma: /\bdiploma\b|\badvanced diploma\b|\bcertificate\b|\bvocational\b/i,
 };
+
+/** Level families a student at `level` can use. */
+function studentLevelFamilies(level: string | undefined): Set<string> {
+  const text = String(level || '').toLowerCase();
+  if (!text) return new Set();
+  if (/ph\.?d|doctor/.test(text)) return new Set(['phd']);
+  if (/pg diploma/.test(text)) return new Set(['master', 'mba', 'diploma']);
+  if (/mba|business administration/.test(text)) return new Set(['mba', 'master']);
+  if (/master|post.?graduate/.test(text)) return new Set(['master', 'mba']);
+  if (/bachelor|under.?graduate/.test(text)) return new Set(['bachelor']);
+  if (/diploma|certificate/.test(text)) return new Set(['diploma', 'master']);
+  return new Set();
+}
+
+function eligibilityLevelFamilies(eligibility: string): Set<string> {
+  const families = new Set<string>();
+  for (const [family, pattern] of Object.entries(LEVEL_TERMS)) {
+    if (pattern.test(eligibility)) families.add(family);
+  }
+  return families;
+}
+
+/**
+ * Compare the award's stated study level with the student's level.
+ * A "different" level is only returned when the eligibility clearly lists a
+ * level family and includes no prerequisite language. A sentence such as
+ * "Bachelor's degree required" is an admission requirement, not a signal that
+ * a master's student is ineligible.
+ */
+export function scholarshipLevelFit(profile: StudentProfile, eligibility: string | null | undefined): LevelFit {
+  const text = String(eligibility || '').trim();
+  if (!text) return 'unknown';
+  if (/\b(all|any)\s+(study\s+)?levels?\b|\bopen to all\b|\bany (programme|program)\b|\ball (programmes|programs)\b/i.test(text)) {
+    return 'match';
+  }
+  const student = studentLevelFamilies(profile.level);
+  if (student.size === 0) return 'unknown';
+  const awardFamilies = eligibilityLevelFamilies(text);
+  if (awardFamilies.size === 0) return 'unknown';
+  if ([...student].some((family) => awardFamilies.has(family))) return 'match';
+  // "Only bachelor's degree students are eligible" names the enrolled level
+  // of the award, so it is a definitive mismatch for a master's applicant.
+  const enrolledLevel = /\b(bachelor|undergraduate|master|postgraduate|pg|phd|doctoral|diploma|graduate)\b[^.]{0,30}\b(students?|scholars?|candidates?|enrolled|enrolment|enrollment)\b/i.test(text);
+  if (enrolledLevel) return 'no_match';
+  // "Bachelor's degree required", "completed undergraduate degree", etc. are
+  // prerequisites for a postgraduate award, not a level mismatch.
+  if (/\b(degree|graduat|complet|equivalent|pursu|final year|pre-?requisite|required)\b/i.test(text)) {
+    return 'unknown';
+  }
+  return 'no_match';
+}
+
+const COUNTRY_ALIASES: Record<string, string> = {
+  'united states': 'usa',
+  'united states of america': 'usa',
+  us: 'usa',
+  usa: 'usa',
+  america: 'usa',
+  'united kingdom': 'uk',
+  uk: 'uk',
+  britain: 'uk',
+  'great britain': 'uk',
+  england: 'uk',
+  scotland: 'uk',
+  wales: 'uk',
+  'northern ireland': 'uk',
+  india: 'india',
+  indian: 'india',
+  in: 'india',
+  canada: 'canada',
+  canadian: 'canada',
+  germany: 'germany',
+  german: 'germany',
+  deutschland: 'germany',
+  australia: 'australia',
+  australian: 'australia',
+  ireland: 'ireland',
+  'new zealand': 'new zealand',
+  singapore: 'singapore',
+  france: 'france',
+  netherlands: 'netherlands',
+  switzerland: 'switzerland',
+  'united arab emirates': 'uae',
+  uae: 'uae',
+};
+
+const COUNTRY_LABELS: Record<string, string> = {
+  usa: 'United States',
+  uk: 'United Kingdom',
+  india: 'India',
+  canada: 'Canada',
+  germany: 'Germany',
+  australia: 'Australia',
+  ireland: 'Ireland',
+  'new zealand': 'New Zealand',
+  singapore: 'Singapore',
+  france: 'France',
+  netherlands: 'Netherlands',
+  switzerland: 'Switzerland',
+  uae: 'United Arab Emirates',
+};
+
+export function canonicalScholarshipCountry(value: unknown): string {
+  const text = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  if (!text) return '';
+  return COUNTRY_ALIASES[text] ?? text;
+}
+
+function titleCaseCountry(slug: string): string {
+  return slug
+    .split(' ')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function scholarshipCountryLabel(scholarship: Scholarship): string {
+  const slug = canonicalScholarshipCountry(scholarship.countrySlug);
+  if (!slug) return scholarship.forAbroad ? 'Study abroad (country not listed)' : 'India';
+  return COUNTRY_LABELS[slug] ?? titleCaseCountry(slug);
+}
+
+function destinationFit(scholarship: Scholarship, profile: StudentProfile): 'match' | 'no_match' {
+  const destination = profile.destination || '';
+  if (destination !== 'Abroad' && destination !== 'India') return 'match';
+  const slug = canonicalScholarshipCountry(scholarship.countrySlug);
+  const isHome = slug ? slug === 'india' : scholarship.forAbroad === false;
+  return destination === 'India'
+    ? (isHome ? 'match' : 'no_match')
+    : (isHome ? 'no_match' : 'match');
+}
+
+function preferredCountryFit(scholarship: Scholarship, profile: StudentProfile): CountryFit {
+  const slug = canonicalScholarshipCountry(scholarship.countrySlug);
+  if (!slug) return 'unknown';
+  const preferred = (Array.isArray(profile.preferredCountries) ? profile.preferredCountries : [])
+    .map((country) => canonicalScholarshipCountry(country))
+    .filter(Boolean);
+  if (preferred.length === 0) return 'unknown';
+  return preferred.includes(slug) ? 'match' : 'other';
+}
+
+function countryNote(fit: CountryFit, label: string, profile: StudentProfile): string {
+  if (fit === 'match') return `In your preferred countries (${profile.preferredCountries?.length || 1} selected).`;
+  if (fit === 'other') return `Listed for ${label}, outside your preferred countries — confirm it still fits.`;
+  return 'This listing does not name a destination country — confirm where the award can be used.';
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+const MONTH_PATTERN = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const MONTH_DAY_PATTERN = new RegExp(`\\b${MONTH_PATTERN}\\b\\.?\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i');
+const DAY_MONTH_PATTERN = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_PATTERN}\\b`, 'i');
+
+/**
+ * Parse "March 31" / "31 March" without a year. Date.parse resolves such a
+ * string to 2001, so build the date explicitly and use the next occurrence.
+ */
+function parseYearlessDeadline(text: string, now: Date): Date | null {
+  const monthFirst = text.match(MONTH_DAY_PATTERN);
+  const dayFirst = monthFirst ? null : text.match(DAY_MONTH_PATTERN);
+  if (!monthFirst && !dayFirst) return null;
+  const monthToken = String((monthFirst ?? dayFirst)?.[1] ?? '').toLowerCase();
+  const dayToken = String((monthFirst ?? dayFirst)?.[monthFirst ? 2 : 1] ?? '');
+  const month = MONTH_INDEX[monthToken];
+  const day = Number(dayToken);
+  if (month === undefined || !Number.isFinite(day) || day < 1 || day > 31) return null;
+  const date = new Date(now.getFullYear(), month, day);
+  if (date.getMonth() !== month) return null; // e.g. 31 February
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (date.getTime() < today.getTime()) date.setFullYear(date.getFullYear() + 1);
+  return date;
+}
 
 export function parseScholarshipDeadline(raw: string | null | undefined, now: Date = new Date()): { date: Date | null; state: ScholarshipDeadlineState } {
   const text = String(raw || '').trim();
   if (!text || /rolling|ongoing|varies|check (the )?official|not listed|see official|open until/i.test(text)) {
     return { date: null, state: 'unknown' };
   }
+  const hasExplicitYear = /\b(?:19|20)\d{2}\b/.test(text);
   const timestamp = Date.parse(text);
-  if (!Number.isFinite(timestamp)) return { date: null, state: 'unknown' };
-  const date = new Date(timestamp);
+  let date: Date | null;
+  if (hasExplicitYear) {
+    date = Number.isFinite(timestamp) ? new Date(timestamp) : null;
+  } else {
+    // "March 31" has no year. Date.parse fills in 2001, which would make a
+    // still-open cycle look expired on 28 December. Build the date and roll it
+    // forward to its next occurrence; an explicit year is always respected.
+    date = parseYearlessDeadline(text, now);
+  }
+  if (!date) return { date: null, state: 'unknown' };
   const days = Math.ceil((date.getTime() - now.getTime()) / 86_400_000);
   if (days < 0) return { date, state: 'expired' };
   if (days <= 60) return { date, state: 'closing_soon' };
@@ -254,11 +462,6 @@ function parseAward(text: string): { amount: number; currency: string } | null {
   return { amount, currency };
 }
 
-function levelEvidence(profile: StudentProfile, eligibility: string): boolean {
-  const term = LEVEL_TERMS[String(profile.level || '')];
-  return Boolean(term && term.test(eligibility));
-}
-
 function fieldEvidence(profile: StudentProfile, eligibility: string): boolean {
   const course = String(profile.course || '');
   const pattern = COURSE_ALIASES[course];
@@ -272,6 +475,10 @@ function deadlineSortValue(state: ScholarshipDeadlineState, date: string | null)
   return state === 'closing_soon' ? 0 : 1;
 }
 
+function countrySortValue(fit: CountryFit): number {
+  return fit === 'match' ? 0 : fit === 'unknown' ? 1 : 2;
+}
+
 export function matchCatalogueScholarship(
   scholarship: Scholarship,
   profile: StudentProfile,
@@ -281,18 +488,32 @@ export function matchCatalogueScholarship(
   const reasons: string[] = [];
   let score = 0;
 
+  const level = scholarshipLevelFit(profile, eligibility);
   if (!eligibility.trim()) {
     reasons.push('The Scholarship Engine does not list eligibility for this award. Check the official page.');
-  } else if (levelEvidence(profile, eligibility)) {
+  } else if (level === 'match') {
     score += 2;
-    reasons.push(`Eligibility mentions ${profile.level} level applicants.`);
-  } else if (profile.level) {
-    reasons.push(`Eligibility details do not clearly mention ${profile.level}; confirm on the official page.`);
+    reasons.push(`Eligibility mentions ${profile.level || 'your'} level applicants.`);
+  } else if (level === 'unknown') {
+    reasons.push(`Eligibility does not clearly list the study level; confirm ${profile.level || 'your level'} is accepted.`);
+  } else {
+    reasons.push(`Eligibility appears to be for a different study level than ${profile.level || 'your level'}; confirm before applying.`);
   }
 
   if (fieldEvidence(profile, eligibility)) {
     score += 2;
     reasons.push(`Eligibility mentions ${profile.course} or a related field.`);
+  }
+
+  const countryLabel = scholarshipCountryLabel(scholarship);
+  const countryFit = preferredCountryFit(scholarship, profile);
+  if (countryFit === 'match') {
+    score += 2;
+    reasons.push(`Award is listed for ${countryLabel}, one of your preferred countries.`);
+  } else if (countryFit === 'other') {
+    reasons.push(`Award is listed for ${countryLabel}, outside your preferred countries.`);
+  } else {
+    reasons.push('The listing does not name a destination country; confirm where the award can be used.');
   }
 
   if (/\bindia(n)?\b|\bdeveloping\b|\binternational\b|any nationality/i.test(eligibility)) {
@@ -337,7 +558,12 @@ export function matchCatalogueScholarship(
     ? ['No official application link is listed by the API. Verify the provider before applying.', ...reasons]
     : reasons;
 
-  const tier: ScholarshipTier = score >= 4 ? 'strong' : score >= 2 ? 'possible' : 'unclear';
+  // Missing or unclear eligibility must never look like a confirmed strong
+  // match. "Strong fit" is reserved for awards whose stated level matches.
+  const baseTier: ScholarshipTier = !eligibility.trim()
+    ? (score >= 4 ? 'possible' : 'unclear')
+    : score >= 5 ? 'strong' : score >= 2 ? 'possible' : 'unclear';
+  const tier: ScholarshipTier = baseTier === 'strong' && level !== 'match' ? 'possible' : baseTier;
   return {
     scholarship,
     tier,
@@ -346,27 +572,42 @@ export function matchCatalogueScholarship(
     deadlineState: state,
     deadlineDate: date ? date.toISOString() : null,
     award,
+    countryLabel,
+    countryFit,
+    countryNote: countryNote(countryFit, countryLabel, profile),
   };
 }
 
-/** Rank the live catalogue against destination, level and academic preferences. */
+/**
+ * Rank the live catalogue against destination, level, preferred countries and
+ * academic preferences. Awards are excluded only when the API gives a
+ * definitive mismatch (a different destination or a different study level) or
+ * the deadline has passed. Missing evidence is ranked, not discarded.
+ */
 export function rankCatalogueScholarships(
   scholarships: Scholarship[],
   profile: StudentProfile,
   now: Date = new Date(),
+  options: RankCatalogueOptions = {},
 ): ScholarshipCardModel[] {
-  const destinationFiltered = filterScholarshipsForDestination(
-    Array.isArray(scholarships) ? scholarships : [],
-    profile.destination || '',
-  );
-  const levelFiltered = filterScholarshipsForLevel(destinationFiltered, profile.level || '');
-  const usable = levelFiltered.filter((scholarship) => !isScholarshipPlaceholder(scholarship));
   const rank: Record<ScholarshipTier, number> = { strong: 0, possible: 1, unclear: 2 };
+  const usable = (Array.isArray(scholarships) ? scholarships : []).filter(
+    (scholarship) => !isScholarshipPlaceholder(scholarship),
+  );
+
   return usable
     .map((scholarship) => matchCatalogueScholarship(scholarship, profile, now))
+    .filter((model) => {
+      if (!options.includeExpired && model.deadlineState === 'expired') return false;
+      if (!options.relaxDestination && destinationFit(model.scholarship, profile) === 'no_match') return false;
+      if (!options.relaxLevel && scholarshipLevelFit(profile, model.scholarship.eligibility) === 'no_match') return false;
+      return true;
+    })
     .sort((left, right) => {
       const byTier = rank[left.tier] - rank[right.tier];
       if (byTier !== 0) return byTier;
+      const byCountry = countrySortValue(left.countryFit) - countrySortValue(right.countryFit);
+      if (byCountry !== 0) return byCountry;
       const byDeadline = deadlineSortValue(left.deadlineState, left.deadlineDate)
         - deadlineSortValue(right.deadlineState, right.deadlineDate);
       if (byDeadline !== 0) return byDeadline;

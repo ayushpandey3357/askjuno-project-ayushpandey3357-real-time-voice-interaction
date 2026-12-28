@@ -63,6 +63,7 @@ export function mapScholarshipRecord(record: ScholarshipRecord): Scholarship {
     link: record.applicationUrl || '',
     forAbroad: Boolean(record.forAbroad),
     verified: Boolean(record.verified),
+    countrySlug: record.countrySlug ?? null,
   };
 }
 
@@ -70,9 +71,11 @@ export function filterScholarshipsForDestination(
   scholarships: Scholarship[],
   destination: StudentProfile['destination'] | string,
 ): Scholarship[] {
-  return scholarships.filter((s) =>
-    destination === 'Abroad' ? s.forAbroad : !s.forAbroad || destination === 'Both',
-  );
+  // An unanswered or unsure destination must not silently become "India only".
+  // Only an explicit Abroad/India choice narrows the catalogue.
+  if (destination === 'Abroad') return scholarships.filter((s) => s.forAbroad);
+  if (destination === 'India') return scholarships.filter((s) => !s.forAbroad);
+  return scholarships;
 }
 
 export function isScholarshipPlaceholder(scholarship: Scholarship): boolean {
@@ -176,7 +179,10 @@ export async function loadScholarshipList(
     .list()
     .then((res) => {
       const result = resultFromResponse(res);
-      cache = { at: Date.now(), result };
+      // An empty catalogue is a transient provider state, not a five-minute
+      // truth. Keep it so outage fallbacks can inspect it, but let the next
+      // load ask the API again immediately.
+      cache = { at: result.scholarships.length > 0 ? Date.now() : 0, result };
       return result;
     })
     .catch((error) => resultFromError(error))

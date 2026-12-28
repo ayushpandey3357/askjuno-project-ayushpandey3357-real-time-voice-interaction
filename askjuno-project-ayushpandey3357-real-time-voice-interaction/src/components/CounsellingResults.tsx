@@ -195,7 +195,7 @@ function UniversitySkeleton() {
   );
 }
 
-function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
+export function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
   const { scholarship, tier, tierLabel, reasons, deadlineState } = model;
   const link = String(scholarship.link || '').trim();
   const hasLink = Boolean(link);
@@ -217,6 +217,14 @@ function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
       <div>
         <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Eligibility</p>
         <p className="mt-0.5 text-xs leading-relaxed text-neutral-600">{scholarship.eligibility || NOT_LISTED}</p>
+      </div>
+
+      <div>
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Country requirements</p>
+        <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+          <MapPin className="size-3.5 shrink-0 text-indigo-500" /> {model.countryLabel}
+        </p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-neutral-500">{model.countryNote}</p>
       </div>
 
       <p className="flex items-center gap-1.5 text-xs text-neutral-600">
@@ -304,6 +312,9 @@ export function CounsellingResults({
   const [showComparison, setShowComparison] = useState(false);
   const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
   const [showAllScholarships, setShowAllScholarships] = useState(false);
+  const [showNearMisses, setShowNearMisses] = useState(false);
+  // One stable clock for the ranking calculation on this render pass.
+  const [catalogueNow] = useState(() => new Date());
 
   // A new profile (after an edit) restarts the university list at page one.
   useEffect(() => {
@@ -393,7 +404,10 @@ export function CounsellingResults({
   }, [request, reloadTick]);
 
   useEffect(() => {
-    void performScholarshipLoad(false, setScholarshipView);
+    // Force a fresh catalogue when the results open. The module cache may hold
+    // an empty result from the first visit (for example while the engine was
+    // waking up), which used to keep this section empty for five minutes.
+    void performScholarshipLoad(true, setScholarshipView);
   }, []);
 
   const universityCards = useMemo(
@@ -401,9 +415,22 @@ export function CounsellingResults({
     [university.items, profile, fxRates],
   );
   const scholarshipCards = useMemo(
-    () => rankCatalogueScholarships(scholarshipView.result.scholarships, profile),
-    [scholarshipView.result.scholarships, profile],
+    () => rankCatalogueScholarships(scholarshipView.result.scholarships, profile, catalogueNow),
+    [scholarshipView.result.scholarships, profile, catalogueNow],
   );
+  const liveScholarships = scholarshipView.result.scholarships;
+  // Awards that exist but were excluded by the destination/level filters.
+  // They are shown only on request, clearly labelled as an uncertain match.
+  const nearMissCards = useMemo(
+    () => (scholarshipCards.length > 0
+      ? []
+      : rankCatalogueScholarships(liveScholarships, profile, catalogueNow, {
+          relaxDestination: true,
+          relaxLevel: true,
+        })),
+    [scholarshipCards.length, liveScholarships, profile, catalogueNow],
+  );
+  const scholarshipList = showNearMisses && nearMissCards.length > 0 ? nearMissCards : scholarshipCards;
 
   useEffect(() => {
     if (!onRecommendationsLoaded) return;
@@ -449,8 +476,8 @@ export function CounsellingResults({
 
   const scholarshipResult = scholarshipView.result;
   const visibleScholarships = showAllScholarships
-    ? scholarshipCards
-    : scholarshipCards.slice(0, SCHOLARSHIP_PREVIEW_COUNT);
+    ? scholarshipList
+    : scholarshipList.slice(0, SCHOLARSHIP_PREVIEW_COUNT);
   const canLoadMore = university.items.length > 0 && university.totalPages > 0
     && university.page < university.totalPages;
 
@@ -626,13 +653,16 @@ export function CounsellingResults({
               <Sparkles className="size-5 text-indigo-600" /> Scholarship recommendations
             </h2>
             <p className="text-xs text-neutral-500">
-              Live awards from the Scholarship Engine, matched to your destination, level and academic profile.
+              Live awards from the scholarship feed, matched to your destination, level and academic profile.
               {profile.needsScholarship ? '' : ' You marked that you are self-funded, so these are optional.'}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => void performScholarshipLoad(true, setScholarshipView)}
+            onClick={() => {
+              setShowNearMisses(false);
+              void performScholarshipLoad(true, setScholarshipView);
+            }}
             className="inline-flex items-center gap-1.5 self-start text-xs font-medium text-neutral-500 hover:text-indigo-600"
           >
             <RefreshCw className="size-3.5" /> Refresh
@@ -670,19 +700,42 @@ export function CounsellingResults({
                 <span>{scholarshipResult.notice}</span>
               </div>
             )}
-            {scholarshipCards.length === 0 ? (
+            {scholarshipList.length === 0 ? (
               <EmptyState
                 icon={<Sparkles className="size-8" />}
-                title="No scholarships matched yet"
-                description="The Scholarship Engine returned no award for this destination, level and profile combination. Try refreshing or widening your destination."
+                title={liveScholarships.length === 0 ? 'No live scholarships returned' : 'No scholarships matched yet'}
+                description={
+                  liveScholarships.length === 0
+                    ? 'The scholarship API returned no live awards in this catalogue. Refresh to fetch the latest records, or check the Scholarship Engine connection on the API host.'
+                    : `${liveScholarships.length} live award${liveScholarships.length === 1 ? '' : 's'} were returned, but none match this destination, study level and open deadline. Refresh the catalogue or show the other live awards below.`
+                }
                 action={(
-                  <Button variant="secondary" onClick={() => void performScholarshipLoad(true, setScholarshipView)}>
-                    Retry scholarships
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" onClick={() => void performScholarshipLoad(true, setScholarshipView)}>
+                      Retry scholarships
+                    </Button>
+                    {nearMissCards.length > 0 && (
+                      <Button variant="secondary" onClick={() => setShowNearMisses(true)}>
+                        Show other live awards ({nearMissCards.length})
+                      </Button>
+                    )}
+                  </div>
                 )}
               />
             ) : (
               <>
+                {showNearMisses && (
+                  <div role="status" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span className="flex-1">
+                      These live awards did not match your stated destination or study level exactly. Check each
+                      eligibility entry before applying.
+                    </span>
+                    <button type="button" onClick={() => setShowNearMisses(false)} className="font-semibold underline">
+                      Show matched awards
+                    </button>
+                  </div>
+                )}
                 <div className="grid gap-3 md:grid-cols-2">
                   {visibleScholarships.map((model) => (
                     <ScholarshipCard key={`${model.scholarship.id}-${model.scholarship.name}`} model={model} />
@@ -690,12 +743,12 @@ export function CounsellingResults({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-neutral-500">
-                    Showing {visibleScholarships.length} of {scholarshipCards.length} matched scholarship
-                    {scholarshipCards.length === 1 ? '' : 's'}
+                    Showing {visibleScholarships.length} of {scholarshipList.length} {showNearMisses ? 'other live' : 'matched'} scholarship
+                    {scholarshipList.length === 1 ? '' : 's'}
                   </p>
-                  {scholarshipCards.length > SCHOLARSHIP_PREVIEW_COUNT && (
+                  {scholarshipList.length > SCHOLARSHIP_PREVIEW_COUNT && (
                     <Button variant="secondary" onClick={() => setShowAllScholarships((value) => !value)}>
-                      {showAllScholarships ? 'Show fewer' : `Show all ${scholarshipCards.length}`}
+                      {showAllScholarships ? 'Show fewer' : `Show all ${scholarshipList.length}`}
                     </Button>
                   )}
                 </div>

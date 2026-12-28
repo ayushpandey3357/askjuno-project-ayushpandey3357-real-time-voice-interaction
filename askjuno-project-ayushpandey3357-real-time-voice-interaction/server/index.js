@@ -1285,9 +1285,13 @@ async function syncLiveScholarships() {
   if (degraded) {
     console.warn('[scholarships] live provider unavailable:', liveScholarshipsFeed.providerError || 'unknown error');
   }
-  // Retry a failed provider soon, but keep the normal cache window for a
-  // successful or unconfigured provider.
-  liveScholarshipsNextSyncAt = Date.now() + (degraded
+  // Retry a failed provider soon. An available provider that returns zero
+  // rows is also retried sooner: that is usually a cold start or an upstream
+  // blip, and caching it for six hours is what made the results screen look
+  // permanently empty.
+  const retrySoon = degraded
+    || (liveScholarshipsFeed.providerAvailable && rows.length === 0);
+  liveScholarshipsNextSyncAt = Date.now() + (retrySoon
     ? Math.min(SCHOLARSHIPS_SYNC_TTL_MS, SCHOLARSHIPS_PROVIDER_RETRY_MS)
     : SCHOLARSHIPS_SYNC_TTL_MS);
 
@@ -1303,6 +1307,23 @@ async function syncLiveScholarships() {
     await prisma.scholarship.createMany({ data: toCreate, skipDuplicates: true });
   }
 
+  // Fill a missing destination country even when the row came from a different
+  // provider earlier. Only a null country is written, so curated fields and
+  // existing country values are never overwritten.
+  const countryBackfill = rows.filter((row) => {
+    const current = byName.get(row.name);
+    return Boolean(row.countrySlug) && current && !current.countrySlug;
+  });
+  if (countryBackfill.length > 0) {
+    await prisma.$executeRaw`
+      UPDATE "Scholarship" AS s
+      SET "countrySlug" = v."countrySlug"
+      FROM (VALUES ${Prisma.join(countryBackfill.map((row) => Prisma.sql`(${row.name}::text, ${row.countrySlug}::text)`))})
+        AS v(name, "countrySlug")
+      WHERE s.name = v.name AND s."countrySlug" IS NULL
+    `;
+  }
+
   // Update changed rows from the same source only; never overwrite a curated
   // or hand-checked row with feed data.
   const changed = rows.filter((row) => {
@@ -1313,7 +1334,8 @@ async function syncLiveScholarships() {
       || current.deadline !== row.deadline
       || current.applicationUrl !== row.applicationUrl
       || current.forAbroad !== row.forAbroad
-      || current.verified !== row.verified;
+      || current.verified !== row.verified
+      || (current.countrySlug || null) !== (row.countrySlug || null);
   });
   if (changed.length > 0) {
     const source = changed[0].source;
@@ -1324,9 +1346,10 @@ async function syncLiveScholarships() {
           "deadline" = v.deadline,
           "applicationUrl" = v."applicationUrl",
           "forAbroad" = v."forAbroad",
-          "verified" = v.verified
-      FROM (VALUES ${Prisma.join(changed.map((row) => Prisma.sql`(${row.name}::text, ${row.amount}::text, ${row.eligibility}::text, ${row.deadline}::text, ${row.applicationUrl}::text, ${row.forAbroad}::boolean, ${row.verified}::boolean)`))})
-        AS v(name, amount, eligibility, deadline, "applicationUrl", "forAbroad", verified)
+          "verified" = v.verified,
+          "countrySlug" = v."countrySlug"
+      FROM (VALUES ${Prisma.join(changed.map((row) => Prisma.sql`(${row.name}::text, ${row.amount}::text, ${row.eligibility}::text, ${row.deadline}::text, ${row.applicationUrl}::text, ${row.forAbroad}::boolean, ${row.verified}::boolean, ${row.countrySlug ?? null}::text)`))})
+        AS v(name, amount, eligibility, deadline, "applicationUrl", "forAbroad", verified, "countrySlug")
       WHERE s.name = v.name AND s.source = ${source}
     `;
   }

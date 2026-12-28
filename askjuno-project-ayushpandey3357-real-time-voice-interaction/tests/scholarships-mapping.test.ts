@@ -62,6 +62,7 @@ test('engine records map to the Ask Juno scholarship shape', () => {
   assert.equal(abroad.deadline, '31 Oct 2026');
   assert.equal(abroad.applicationUrl, 'https://www.daad.de/en/daad-scholarships');
   assert.equal(abroad.forAbroad, true);
+  assert.equal(abroad.countrySlug, 'germany');
   assert.equal(abroad.verified, true);
   assert.equal(abroad.amount, 'EUR 934 · 12 to 24 months');
   assert.equal(abroad.eligibility, 'Masters, PhD · Engineering, Development');
@@ -70,6 +71,7 @@ test('engine records map to the Ask Juno scholarship shape', () => {
   assert.equal(home.deadline, '31 October');
   assert.equal(home.applicationUrl, '');
   assert.equal(home.forAbroad, false);
+  assert.equal(home.countrySlug, 'india');
   assert.equal(home.verified, false);
 });
 
@@ -105,6 +107,9 @@ test('only India counts as a home scholarship', () => {
   assert.equal(isAbroad('in'), false);
   assert.equal(isAbroad('Germany'), true);
   assert.equal(isAbroad(''), true);
+  assert.equal(isAbroad({ slug: 'germany' }), true);
+  assert.equal(isAbroad({ country_slug: 'india' }), false);
+  assert.equal(isAbroad(null), true);
 });
 
 test('a missing or malformed payload maps to an empty list', () => {

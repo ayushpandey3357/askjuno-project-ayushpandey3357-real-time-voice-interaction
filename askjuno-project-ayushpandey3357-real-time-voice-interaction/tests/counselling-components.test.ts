@@ -230,7 +230,45 @@ test('the results page renders the summary and both loading sections before data
   assert.match(html, /University recommendations/);
   assert.match(html, /Scholarship recommendations/);
   assert.match(html, /Live MeetUniversity records/);
-  assert.match(html, /Live awards from the Scholarship Engine/);
+  assert.match(html, /Live awards from the scholarship feed/);
   assert.match(html, /Create my free account/);
   assert.match(html, /annual tuition budget|Annual tuition budget/i);
+});
+
+test('a live scholarship row renders every required card field', async () => {
+  const { ScholarshipCard } = await vite.ssrLoadModule('/src/components/CounsellingResults.tsx');
+  const { rankCatalogueScholarships } = await vite.ssrLoadModule('/src/lib/counsellingResults.ts');
+  // Captured from GET /api/scholarships: the live feed omits the destination
+  // country, and this open master's engineering award must still render.
+  const rows = [{
+    id: 'live-linde',
+    name: 'Linde / MDSI Master’s Scholarship',
+    provider: 'FindScholarship.org',
+    amount: 'EUR 1,000 · per month',
+    eligibility: 'Master · AI in Biomedicine, AI in Society, Data Engineering and Analytics',
+    deadline: '31 Jan 2027',
+    link: 'https://www.tum.de/en/studies/fees-and-financial-aid/scholarships/tum-scholarships/linde-master-scholarship',
+    forAbroad: true,
+    verified: false,
+    countrySlug: null,
+  }];
+  const profile: StudentProfile = {
+    ...emptyCounsellingProfile(),
+    destination: 'Abroad',
+    preferredCountries: ['United States', 'United Kingdom', 'Canada', 'Germany'],
+    level: "Master's",
+    course: 'Engineering',
+    specialization: 'AI',
+    needsScholarship: true,
+  };
+  const [card] = rankCatalogueScholarships(rows, profile, new Date('2026-12-28T00:00:00.000Z'));
+  assert.ok(card);
+  const html = renderToStaticMarkup(createElement(ScholarshipCard, { model: card }));
+  assert.match(html, /Linde \/ MDSI Master’s Scholarship/);
+  assert.match(html, /FindScholarship\.org/);
+  assert.match(html, /EUR 1,000/);
+  assert.match(html, /AI in Biomedicine/);
+  assert.match(html, /Study abroad \(country not listed\)/);
+  assert.match(html, /31 Jan 2027/);
+  assert.match(html, /https:\/\/www\.tum\.de\/en\/studies\/fees-and-financial-aid/);
 });

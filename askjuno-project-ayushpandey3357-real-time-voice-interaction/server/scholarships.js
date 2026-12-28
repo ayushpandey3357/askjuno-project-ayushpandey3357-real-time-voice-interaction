@@ -153,6 +153,9 @@ export function mapFindScholarshipRecords(records, source = FIND_SOURCE) {
       source,
       forAbroad: !inIndia,
       verified: openToIndia(raw),
+      // The provider's own country is not the study destination, so the
+      // destination country stays unknown rather than being guessed.
+      countrySlug: null,
     });
   }
   return out;
@@ -205,17 +208,32 @@ export function amountOf(record) {
   return duration ? `${money} · ${duration}` : money;
 }
 
-/** Study levels and fields, so the card says who the award is for. */
+/** Study levels, fields and any stated requirement, so the card says who the award is for. */
 function eligibilityOf(record) {
   const levels = listOf(record?.study_levels);
   const fields = listOf(record?.study_fields);
-  const parts = [levels.join(', '), fields.join(', ')].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : 'See official page for eligibility';
+  const rawRequirement = record?.eligibility_requirements ?? record?.eligibility;
+  const requirements = Array.isArray(rawRequirement)
+    ? listOf(rawRequirement)
+    : typeof rawRequirement === 'string' && rawRequirement.trim()
+      ? [rawRequirement.trim()]
+      : [];
+  const parts = [levels.join(', '), fields.join(', '), requirements.slice(0, 2).join(' · ')].filter(Boolean);
+  const text = parts.join(' · ');
+  return text ? clip(text, 300) : 'See official page for eligibility';
 }
 
 /** Country is India for home scholarships; anything else counts as abroad. */
+export function countrySlugOf(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const nested = value.slug ?? value.country_slug ?? value.code ?? value.name;
+    return typeof nested === 'string' ? nested.trim().toLowerCase() : '';
+  }
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
 export function isAbroad(country) {
-  const text = String(country ?? '').trim().toLowerCase();
+  const text = countrySlugOf(country);
   if (!text) return true;
   return text !== 'india' && text !== 'in';
 }
@@ -250,6 +268,16 @@ export function mapEngineRecords(records, source = 'Scholarship Engine') {
     if (seen.has(key)) continue;
     seen.add(key);
 
+    // Records from /api/countries/:slug do not always repeat the country, so
+    // requestRecords attaches the endpoint slug. Without it the destination
+    // lookups classified every award as "abroad" by default and lost the
+    // country before it reached the database.
+    const countrySlug = countrySlugOf(
+      raw.country_slug
+        ?? raw.countrySlug
+        ?? raw.country?.slug
+        ?? raw.country,
+    ) || countrySlugOf(raw.country_name);
     out.push({
       name,
       eligibility: eligibilityOf(raw),
@@ -258,7 +286,8 @@ export function mapEngineRecords(records, source = 'Scholarship Engine') {
       // The application page first; the publisher's source page as a fallback.
       applicationUrl: httpUrl(raw.application_url || raw.source_url),
       source: String(raw.provider ?? '').trim() || source,
-      forAbroad: isAbroad(raw.country_slug ?? raw.country),
+      forAbroad: isAbroad(countrySlug || raw.country),
+      countrySlug: countrySlug || null,
       // "verified" means the engine checked Indian eligibility against the
       // official source, which is stronger than an aggregated listing.
       verified: String(raw.india_eligibility ?? '').trim().toLowerCase() === 'verified',
@@ -366,6 +395,23 @@ async function getJson(path, retry = true) {
   return res.json();
 }
 
+/** Attach the country endpoint's slug to rows that omit it. */
+export function attachCountrySlug(records, slug) {
+  const countrySlug = String(slug ?? '').trim().toLowerCase();
+  return (Array.isArray(records) ? records : []).map((row) => (
+    row && typeof row === 'object' && !Array.isArray(row)
+      ? {
+        ...row,
+        // The endpoint's country is the study destination. A row-level
+        // `country` field can mean the applicant's nationality, so it must not
+        // override the destination slug.
+        country_slug: countrySlugOf(row.country_slug ?? row.countrySlug ?? row.country?.slug)
+          || countrySlug,
+      }
+      : row
+  ));
+}
+
 async function requestRecords() {
   const countries = await getJson('/api/countries');
   const wanted = (Array.isArray(countries) ? countries : [])
@@ -380,7 +426,9 @@ async function requestRecords() {
       batch.map(async (country) => {
         try {
           const detail = await getJson(`/api/countries/${encodeURIComponent(country.slug)}`);
-          return Array.isArray(detail?.scholarships) ? detail.scholarships : [];
+          // Each detail endpoint scopes its rows to one study destination. The
+          // row payload does not always repeat it, so carry the slug across.
+          return attachCountrySlug(detail?.scholarships, country.slug);
         } catch (error) {
           console.warn(`[scholarships] engine country "${country.slug}" failed: ${error.message}`);
           return [];

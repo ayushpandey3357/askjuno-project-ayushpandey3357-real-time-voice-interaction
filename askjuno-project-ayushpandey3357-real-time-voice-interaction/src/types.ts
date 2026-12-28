@@ -124,6 +124,8 @@ export interface Scholarship {
   link: string;
   forAbroad: boolean;
   verified: boolean;
+  /** Study destination country slug from the Scholarship Engine (e.g. usa, uk). */
+  countrySlug?: string | null;
 }
 
 export interface Loan {
