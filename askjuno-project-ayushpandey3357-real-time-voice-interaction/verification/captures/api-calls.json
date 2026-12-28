@@ -1,0 +1,131 @@
+{
+  "capturedAt": "2026-12-28T15:36:12.583Z",
+  "calls": [
+    {
+      "url": "http://127.0.0.1:5173/api/portal/lookups/countries",
+      "status": 200,
+      "at": "2026-12-28T15:35:06.373Z",
+      "summary": {
+        "items": 9
+      }
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/portal/lookups/countries",
+      "status": 200,
+      "at": "2026-12-28T15:35:06.375Z",
+      "summary": {
+        "items": 9
+      }
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/portal/programme-requirements?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science",
+      "status": 200,
+      "at": "2026-12-28T15:35:21.463Z",
+      "summary": {}
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=1&pageSize=50&scope=global",
+      "status": 200,
+      "at": "2026-12-28T15:36:07.312Z",
+      "summary": {
+        "total": 112,
+        "totalPages": 3,
+        "items": 50,
+        "dataset": {
+          "source": "MeetUniversity",
+          "complete": false,
+          "upstreamTotal": 900,
+          "fetchedCourses": 630,
+          "maxPages": 10,
+          "pageLimit": 200,
+          "globalDiscovery": true,
+          "partial": false,
+          "pageErrors": [],
+          "requestedPages": 5
+        },
+        "countries": 50
+      }
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/scholarships",
+      "status": 200,
+      "at": "2026-12-28T15:36:07.313Z",
+      "summary": {
+        "dataset": {
+          "source": "FindScholarship.org",
+          "complete": false,
+          "fetchedPages": 8,
+          "reportedPages": 240,
+          "maxPages": 20,
+          "pageLimit": 50,
+          "fetched": 12,
+          "upstreamTotal": 12000
+        },
+        "scholarships": 12
+      },
+      "names": [
+        "Maple Global Merit Award",
+        "Northern Futures Scholarship",
+        "Rheinland Data Science Fellowship",
+        "Berlin AI Talent Grant",
+        "Chevening Master’s Scholarship",
+        "Northbridge Computing Bursary",
+        "Fulbright-Nehru Master’s Fellowship",
+        "Southern Cross Global Award",
+        "Global Computing Access Prize",
+        "Women in Technology Global Grant",
+        "Open Data Excellence Award",
+        "Deccan Merit Fellowship"
+      ]
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=2&pageSize=50&scope=global",
+      "status": 200,
+      "at": "2026-12-28T15:36:07.404Z",
+      "summary": {
+        "total": 112,
+        "totalPages": 3,
+        "items": 50,
+        "dataset": {
+          "source": "MeetUniversity",
+          "complete": false,
+          "upstreamTotal": 900,
+          "fetchedCourses": 630,
+          "maxPages": 10,
+          "pageLimit": 200,
+          "globalDiscovery": true,
+          "partial": false,
+          "pageErrors": [],
+          "requestedPages": 5
+        },
+        "countries": 50
+      }
+    },
+    {
+      "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=3&pageSize=50&scope=global",
+      "status": 200,
+      "at": "2026-12-28T15:36:07.404Z",
+      "summary": {
+        "total": 112,
+        "totalPages": 3,
+        "items": 12,
+        "dataset": {
+          "source": "MeetUniversity",
+          "complete": false,
+          "upstreamTotal": 900,
+          "fetchedCourses": 630,
+          "maxPages": 10,
+          "pageLimit": 200,
+          "globalDiscovery": true,
+          "partial": false,
+          "pageErrors": [],
+          "requestedPages": 5
+        },
+        "countries": 12
+      }
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: net::ERR_CONNECTION_CLOSED"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "capturedAt": "2026-12-28T15:34:22Z",
+  "deployment": "https://askjuno.vercel.app (built from main, NOT this branch)",
+  "method": "unauthenticated GET via the verification fetch tool; no credentials used",
+  "responses": [
+    {
+      "url": "https://askjuno.vercel.app/api/portal/university-results?destination=Abroad&level=Master%27s&course=Computer%20Science&page=1&pageSize=1",
+      "updatedAt": "2026-12-28T15:34:22.211Z",
+      "total": 298,
+      "totalPages": 298,
+      "dataset": {
+        "source": "MeetUniversity",
+        "complete": false,
+        "upstreamTotal": 9245,
+        "fetchedCourses": 1000,
+        "maxPages": 5,
+        "pageLimit": 200
+      }
+    },
+    {
+      "url": "https://askjuno.vercel.app/api/portal/university-results?destination=Abroad&level=Master%27s&course=Computer%20Science&scope=global&page=1&pageSize=1",
+      "updatedAt": "2026-12-28T15:34:25.763Z",
+      "total": 298,
+      "totalPages": 298,
+      "note": "Identical counts to the non-global response; dataset has no globalDiscovery flag, so this deployment predates the branch.",
+      "dataset": {
+        "source": "MeetUniversity",
+        "complete": false,
+        "upstreamTotal": 9245,
+        "fetchedCourses": 1000,
+        "maxPages": 5,
+        "pageLimit": 200
+      }
+    },
+    {
+      "url": "https://askjuno.vercel.app/api/portal/university-results?destination=Abroad&level=MBA&course=Management&page=1&pageSize=1",
+      "updatedAt": "2026-12-28T15:34:30.914Z",
+      "total": 36,
+      "totalPages": 36,
+      "dataset": {
+        "source": "MeetUniversity",
+        "complete": false,
+        "upstreamTotal": 13608,
+        "fetchedCourses": 1000,
+        "maxPages": 5,
+        "pageLimit": 200
+      }
+    },
+    {
+      "url": "https://askjuno.vercel.app/api/portal/lookups/countries",
+      "rows": 57,
+      "distinctRealCountries": 54,
+      "countriesWithAtLeast24Universities": 16,
+      "examples": {
+        "United States": { "universities": 617, "courses": 113612 },
+        "United Kingdom": { "universities": 353, "courses": 144147 },
+        "Canada": { "universities": 178, "courses": 21918 },
+        "Germany": { "universities": 81, "courses": 3048 },
+        "Australia": { "universities": 129, "courses": 17048 }
+      },
+      "junkRows": ["Deadline Passed", "Search and Selection (Non-Tie-up)", "Netherland (duplicate spelling of Netherlands)"]
+    },
+    {
+      "url": "https://askjuno.vercel.app/api/scholarships?destination=Abroad",
+      "providerConfigured": true,
+      "providerAvailable": true,
+      "degraded": false,
+      "total": null,
+      "note": "Unpaginated response (13 chunks); no total-count field is published, so no exact live award count is claimed."
+    }
+  ],
+  "statusNote": "The production API was intermittent during the session: nine consecutive attempts failed before these responses succeeded. The homepage stayed reachable."
+}

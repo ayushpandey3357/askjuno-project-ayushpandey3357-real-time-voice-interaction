@@ -1,0 +1,718 @@
+[
+  {
+    "step": 1,
+    "id": "flow:student-name",
+    "text": "Your name keeps this plan personal and pre-fills your account later.",
+    "inputAria": "To start, what should I call you?",
+    "inputType": "text",
+    "inputPlaceholder": "Your name",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 2,
+    "id": "flow:destination",
+    "text": "This decides the university data Ask Juno fetches. You can change it at any time and your later answers stay.\n\nIndia\nAbroad\nBoth India and abroad",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "India",
+        "pressed": null
+      },
+      {
+        "text": "Abroad",
+        "pressed": null
+      },
+      {
+        "text": "Both India and abroad",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 3,
+    "id": "flow:countries",
+    "text": "Choose as many as you like. These are the countries MeetUniversity can search for you.\n\nOpen to suggestions\n(No country filter)\nCanada\nGermany\nUnited Kingdom\nUnited States\nAustralia\nIreland\nNew Zealand\nSingapore\nContinue\nType another country",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Open to suggestions\n(No country filter)",
+        "pressed": "false"
+      },
+      {
+        "text": "Canada",
+        "pressed": "false"
+      },
+      {
+        "text": "Germany",
+        "pressed": "false"
+      },
+      {
+        "text": "United Kingdom",
+        "pressed": "false"
+      },
+      {
+        "text": "United States",
+        "pressed": "false"
+      },
+      {
+        "text": "Australia",
+        "pressed": "false"
+      },
+      {
+        "text": "Ireland",
+        "pressed": "false"
+      },
+      {
+        "text": "New Zealand",
+        "pressed": "false"
+      },
+      {
+        "text": "Singapore",
+        "pressed": "false"
+      },
+      {
+        "text": "Continue",
+        "pressed": null
+      },
+      {
+        "text": "Type another country",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 4,
+    "id": "flow:level",
+    "text": "Academic questions change with this choice, so we never ask for the wrong documents.\n\nBachelor's\nMaster's\nMBA\nDiploma / Certificate\nPhD",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Bachelor's",
+        "pressed": null
+      },
+      {
+        "text": "Master's",
+        "pressed": null
+      },
+      {
+        "text": "MBA",
+        "pressed": null
+      },
+      {
+        "text": "Diploma / Certificate",
+        "pressed": null
+      },
+      {
+        "text": "PhD",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 5,
+    "id": "flow:course",
+    "text": "This narrows the live programmes we fetch from MeetUniversity.\n\nEngineering\nComputer Science\nManagement\nMedical\nArts\nCommerce\nScience\nLaw\nOther",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Engineering",
+        "pressed": null
+      },
+      {
+        "text": "Computer Science",
+        "pressed": null
+      },
+      {
+        "text": "Management",
+        "pressed": null
+      },
+      {
+        "text": "Medical",
+        "pressed": null
+      },
+      {
+        "text": "Arts",
+        "pressed": null
+      },
+      {
+        "text": "Commerce",
+        "pressed": null
+      },
+      {
+        "text": "Science",
+        "pressed": null
+      },
+      {
+        "text": "Law",
+        "pressed": null
+      },
+      {
+        "text": "Other",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 6,
+    "id": "flow:specialization",
+    "text": "Optional — a broad course area is enough to start. You can skip and refine later.\n\nSkip for now",
+    "inputAria": "Is there a specialisation, subject or programme name you have in mind?",
+    "inputType": "text",
+    "inputPlaceholder": "For example, Artificial Intelligence or Public Health",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 7,
+    "id": "flow:onboarding:bachelorDegree",
+    "text": "B.Tech\nBBA\nB.Com\nBA\nBSc\nBCA\nOther\nOther",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "B.Tech",
+        "pressed": null
+      },
+      {
+        "text": "BBA",
+        "pressed": null
+      },
+      {
+        "text": "B.Com",
+        "pressed": null
+      },
+      {
+        "text": "BA",
+        "pressed": null
+      },
+      {
+        "text": "BSc",
+        "pressed": null
+      },
+      {
+        "text": "BCA",
+        "pressed": null
+      },
+      {
+        "text": "Other",
+        "pressed": null
+      },
+      {
+        "text": "Other",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 8,
+    "id": "flow:onboarding:bachelorField",
+    "text": "",
+    "inputAria": "What is your Bachelor's field of study? For example: Computer Science, Commerce, Economics.",
+    "inputType": "text",
+    "inputPlaceholder": "Type your answer",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 9,
+    "id": "flow:onboarding:bachelorUniversity",
+    "text": "",
+    "inputAria": "Which university or college awarded, or will award, your Bachelor's degree?",
+    "inputType": "text",
+    "inputPlaceholder": "Type your answer",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 10,
+    "id": "flow:onboarding:bachelorStatus",
+    "text": "Completed\nPursuing",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Completed",
+        "pressed": null
+      },
+      {
+        "text": "Pursuing",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 11,
+    "id": "flow:onboarding:bachelorYear",
+    "text": "",
+    "inputAria": "Which year did you complete, or do you expect to complete, your Bachelor's degree?",
+    "inputType": "text",
+    "inputPlaceholder": "e.g. 2025",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 12,
+    "id": "flow:onboarding:bachelorPercentage",
+    "text": "",
+    "inputAria": "What was your Bachelor's academic performance? Enter a percentage or CGPA.",
+    "inputType": "text",
+    "inputPlaceholder": "e.g. 82% or 7.8 CGPA",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 13,
+    "id": "flow:onboarding:greGmatStatus",
+    "text": "Not required by my target programme\nNot taken yet\nGRE taken\nGMAT taken\nPlanning to take",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Not required by my target programme",
+        "pressed": null
+      },
+      {
+        "text": "Not taken yet",
+        "pressed": null
+      },
+      {
+        "text": "GRE taken",
+        "pressed": null
+      },
+      {
+        "text": "GMAT taken",
+        "pressed": null
+      },
+      {
+        "text": "Planning to take",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 14,
+    "id": "flow:onboarding:relevantSubjects",
+    "text": "Skip for now",
+    "inputAria": "Which Bachelor's subjects are most relevant to your intended Master's programme? Choose Skip for now if not sure.",
+    "inputType": "text",
+    "inputPlaceholder": "Type your answer",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 15,
+    "id": "flow:onboarding:projectsInternshipsResearch",
+    "text": "Internship(s)\nAcademic project(s)\nResearch experience\nMore than one of these\nNone yet\nSkip for now\nSkip for now",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Internship(s)",
+        "pressed": null
+      },
+      {
+        "text": "Academic project(s)",
+        "pressed": null
+      },
+      {
+        "text": "Research experience",
+        "pressed": null
+      },
+      {
+        "text": "More than one of these",
+        "pressed": null
+      },
+      {
+        "text": "None yet",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 16,
+    "id": "flow:onboarding:experienceDetails",
+    "text": "Skip for now",
+    "inputAria": "Briefly describe your most relevant project, internship or research work. Choose Skip for now if you prefer not to add detail.",
+    "inputType": "text",
+    "inputPlaceholder": "Type your answer",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 17,
+    "id": "flow:onboarding:masterWorkExperience",
+    "text": "No experience / Fresher\nLess than 1 year\n1–2 years\n2–5 years\n5+ years\nSkip for now\nSkip for now",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "No experience / Fresher",
+        "pressed": null
+      },
+      {
+        "text": "Less than 1 year",
+        "pressed": null
+      },
+      {
+        "text": "1–2 years",
+        "pressed": null
+      },
+      {
+        "text": "2–5 years",
+        "pressed": null
+      },
+      {
+        "text": "5+ years",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 18,
+    "id": "flow:tuition-budget",
+    "text": "Enter the tuition amount per year. You can pick the currency; living costs stay separate.\n\nCurrency\nINR\nUSD\nEUR\nGBP\nAUD\nCAD\nSGD\nCHF\nAED",
+    "inputAria": "What annual tuition budget should I plan for?",
+    "inputType": "text",
+    "inputPlaceholder": "e.g. 500000",
+    "selectOptions": [
+      "INR",
+      "USD",
+      "EUR",
+      "GBP",
+      "AUD",
+      "CAD",
+      "SGD",
+      "CHF",
+      "AED"
+    ],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 19,
+    "id": "flow:total-budget",
+    "text": "Optional — this covers every year of tuition. Skip if you are still deciding.\n\nCurrency\nINR\nUSD\nEUR\nGBP\nAUD\nCAD\nSGD\nCHF\nAED\nSkip for now",
+    "inputAria": "And what is your overall budget for the whole programme?",
+    "inputType": "text",
+    "inputPlaceholder": "e.g. 2000000",
+    "selectOptions": [
+      "INR",
+      "USD",
+      "EUR",
+      "GBP",
+      "AUD",
+      "CAD",
+      "SGD",
+      "CHF",
+      "AED"
+    ],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 20,
+    "id": "flow:accommodation",
+    "text": "Optional — this helps us explain what each university lists for housing.\n\nCollege hostel\nPrivate hostel / PG\nRental accommodation\nLiving with family\nNo accommodation required\nNeed recommendations\nSkip for now",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "College hostel",
+        "pressed": null
+      },
+      {
+        "text": "Private hostel / PG",
+        "pressed": null
+      },
+      {
+        "text": "Rental accommodation",
+        "pressed": null
+      },
+      {
+        "text": "Living with family",
+        "pressed": null
+      },
+      {
+        "text": "No accommodation required",
+        "pressed": null
+      },
+      {
+        "text": "Need recommendations",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 21,
+    "id": "flow:onboarding:englishTest",
+    "text": "Only universities that publish an English requirement can be checked against this answer.\n\nIELTS\nTOEFL\nPTE\nDuolingo English Test\nNot taken yet\nOther",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "IELTS",
+        "pressed": null
+      },
+      {
+        "text": "TOEFL",
+        "pressed": null
+      },
+      {
+        "text": "PTE",
+        "pressed": null
+      },
+      {
+        "text": "Duolingo English Test",
+        "pressed": null
+      },
+      {
+        "text": "Not taken yet",
+        "pressed": null
+      },
+      {
+        "text": "Other",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 22,
+    "id": "flow:onboarding:englishScore",
+    "text": "Skip for now",
+    "inputAria": "What is your IELTS score? Enter the score you received, or choose Skip for now if the result is awaited.",
+    "inputType": "text",
+    "inputPlaceholder": "e.g. 7.0",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "",
+        "pressed": null
+      },
+      {
+        "text": "Skip for now",
+        "pressed": null
+      }
+    ],
+    "hasForm": true
+  },
+  {
+    "step": 23,
+    "id": "flow:intake",
+    "text": "Intake dates vary by university, so this is a preference rather than a deadline.\n\nNext intake (as soon as possible)\nWithin the next 6 months\n6–12 months from now\nNext academic year\nNot decided yet",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Next intake (as soon as possible)",
+        "pressed": null
+      },
+      {
+        "text": "Within the next 6 months",
+        "pressed": null
+      },
+      {
+        "text": "6–12 months from now",
+        "pressed": null
+      },
+      {
+        "text": "Next academic year",
+        "pressed": null
+      },
+      {
+        "text": "Not decided yet",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 24,
+    "id": "flow:scholarship",
+    "text": "We use this to rank live scholarships from the Scholarship Engine alongside your academic profile.\n\nYes, I need scholarships\nNo, I am self-funded",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Yes, I need scholarships",
+        "pressed": null
+      },
+      {
+        "text": "No, I am self-funded",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  },
+  {
+    "step": 25,
+    "id": "flow:priorities",
+    "text": "Choose every priority that applies. These feed the match information on each recommendation.\n\nAffordability\nEmployment opportunities\nScholarships\nPost-study work opportunities\nUniversity quality and rankings\nContinue",
+    "inputAria": "",
+    "inputType": "",
+    "inputPlaceholder": "",
+    "selectOptions": [],
+    "buttons": [
+      {
+        "text": "Affordability",
+        "pressed": "false"
+      },
+      {
+        "text": "Employment opportunities",
+        "pressed": "false"
+      },
+      {
+        "text": "Scholarships",
+        "pressed": "false"
+      },
+      {
+        "text": "Post-study work opportunities",
+        "pressed": "false"
+      },
+      {
+        "text": "University quality and rankings",
+        "pressed": "false"
+      },
+      {
+        "text": "Continue",
+        "pressed": null
+      }
+    ],
+    "hasForm": false
+  }
+]

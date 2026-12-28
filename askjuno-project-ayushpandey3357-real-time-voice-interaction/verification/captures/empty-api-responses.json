@@ -1,0 +1,21 @@
+[
+  {
+    "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=1&pageSize=50&scope=global",
+    "total": 0,
+    "totalPages": 0,
+    "items": 0,
+    "dataset": {
+      "source": "MeetUniversity",
+      "complete": true,
+      "upstreamTotal": 0,
+      "fetchedCourses": 0,
+      "maxPages": 10,
+      "pageLimit": 200,
+      "globalDiscovery": true,
+      "partial": false,
+      "pageErrors": [],
+      "requestedPages": 1
+    },
+    "available": true
+  }
+]

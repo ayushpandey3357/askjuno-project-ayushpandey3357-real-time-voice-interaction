@@ -1,0 +1,50 @@
+[
+  {
+    "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=1&pageSize=50&scope=global",
+    "total": 72,
+    "totalPages": 2,
+    "items": 50,
+    "dataset": {
+      "source": "MeetUniversity",
+      "complete": false,
+      "upstreamTotal": 900,
+      "fetchedCourses": 430,
+      "maxPages": 10,
+      "pageLimit": 200,
+      "globalDiscovery": true,
+      "partial": true,
+      "pageErrors": [
+        {
+          "page": 3,
+          "message": "MeetUniversity /courses fixture page failure"
+        }
+      ],
+      "requestedPages": 5
+    },
+    "available": true
+  },
+  {
+    "url": "http://127.0.0.1:5173/api/portal/university-results?destination=Abroad&location=Canada%2C+Germany%2C+United+Kingdom&level=Master%27s&course=Computer+Science&page=2&pageSize=50&scope=global",
+    "total": 72,
+    "totalPages": 2,
+    "items": 22,
+    "dataset": {
+      "source": "MeetUniversity",
+      "complete": false,
+      "upstreamTotal": 900,
+      "fetchedCourses": 430,
+      "maxPages": 10,
+      "pageLimit": 200,
+      "globalDiscovery": true,
+      "partial": true,
+      "pageErrors": [
+        {
+          "page": 3,
+          "message": "MeetUniversity /courses fixture page failure"
+        }
+      ],
+      "requestedPages": 5
+    },
+    "available": true
+  }
+]
