@@ -110,7 +110,7 @@ function courseMatchesLevel(course: CollegeCourse, level: ProgrammeLevel | ''): 
   const name = String(course.name || '');
   const courseLevel = course.level || '';
   if (level === 'MBA') {
-    return /master/i.test(String(courseLevel)) && /\bMBA\b|master of business administration/i.test(name);
+    return (/master/i.test(String(courseLevel)) || courseLevel === 'MBA') && /\bMBA\b|master of business administration/i.test(name);
   }
   if (level === "Master's") {
     // Do not apply MBA admission rules to unrelated Master's programmes.

@@ -21,8 +21,17 @@ const TIMEOUT_MS = Number(process.env.MEETUNIVERSITY_TIMEOUT_MS) || 15000;
 const CACHE_TTL_MS = Number(process.env.MEETUNIVERSITY_CACHE_TTL_MS) || 5 * 60 * 1000;
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 5;
+const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
 
 export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
+
+/** True only for an MBA-titled programme listed at postgraduate level. */
+function isVerifiedMbaCourse(course) {
+  if (!course || typeof course !== 'object') return false;
+  const level = String(course.level || '').trim();
+  if (level !== "Master's" && level !== 'MBA') return false;
+  return MBA_NAME_PATTERN.test(String(course.name || ''));
+}
 
 const UNIVERSITY_NAME_KEYS = [
   'name',
@@ -173,9 +182,10 @@ export function mapPortalCountryFilter(destination, location, supportedCountries
   }
 
   if (destination === 'Both') {
-    if (hasIndiaRegion) countries.add('India');
-    if (countries.size > 0) return [...countries].join(',');
-    // No specific country or region: use India plus all live supported countries.
+    // Both always keeps India plus every selected international country.
+    countries.add('India');
+    if (countries.size > 1 || hasIndiaRegion) return [...countries].join(',');
+    // No specific international country or region: use India plus all live supported countries.
     return ['India', ...supportedInternational].join(',');
   }
 
@@ -693,7 +703,10 @@ function courseMatchesSelection(course, profile) {
   let levelOk = true;
   if (level && level !== 'Other') {
     if (level === 'MBA') {
-      levelOk = cdLevel === "Master's" || cdLevel === 'MBA';
+      levelOk = isVerifiedMbaCourse(course);
+    } else if (level === "Master's") {
+      // MBA rows are their own pathway and must not appear as Master's results.
+      levelOk = cdLevel === "Master's" && !MBA_NAME_PATTERN.test(String(course?.name || ''));
     } else if (level === 'PhD') {
       levelOk = cdLevel === 'PhD';
     } else {
@@ -734,7 +747,17 @@ async function loadPortalColleges(profile = {}) {
     params.country = ['India'];
   }
 
-  const key = JSON.stringify(params);
+  // Cache key covers every input that changes the result set: the portal query,
+  // the questionnaire destination, level and course. Raw location text is not
+  // stored in the key; it already shapes params.country.
+  const key = JSON.stringify({
+    destination: profile.destination || '',
+    level: profile.level || '',
+    course: profile.course || '',
+    country: params.country || '',
+    portalLevel: params.level || '',
+    subject: params.subject || '',
+  });
   const cached = cacheGet(key);
   if (cached && Array.isArray(cached.colleges)) return cached;
 
@@ -793,6 +816,17 @@ async function loadPortalColleges(profile = {}) {
       });
   }
 
+  // MBA results must contain a verified MBA-titled postgraduate programme from
+  // the live API. Never fall back to unrelated Master's programmes.
+  if (profile.level === 'MBA') {
+    colleges = colleges
+      .map((college) => ({
+        ...college,
+        courseDetails: (college.courseDetails || []).filter((course) => isVerifiedMbaCourse(course)),
+      }))
+      .filter((college) => Array.isArray(college.courseDetails) && college.courseDetails.length > 0);
+  }
+
   // Filter by selected countries (course endpoint does not reliably filter).
   const selected = params.country
     ? (Array.isArray(params.country) ? params.country : String(params.country).split(','))
@@ -810,10 +844,11 @@ async function loadPortalColleges(profile = {}) {
     colleges = colleges.filter((c) => toMuCountry(c.country) !== 'India');
   }
 
-  // Level filter.
-  if (profile.level && profile.level !== 'Other') {
-    colleges = colleges.filter((c) => c.levels.includes(profile.level) ||
-      (profile.level === 'MBA' && c.levels.includes("Master's") && c.courses.includes('Management')));
+  // Level filter. MBA rows were already restricted to verified MBA programmes.
+  if (profile.level === 'MBA') {
+    colleges = colleges.filter((c) => (c.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+  } else if (profile.level && profile.level !== 'Other') {
+    colleges = colleges.filter((c) => c.levels.includes(profile.level));
   }
 
   // Course filter.
@@ -841,7 +876,7 @@ function resultCourseMatchesLevel(course, level) {
   const name = String(course?.name || '');
   const courseLevel = String(course?.level || '');
   if (!level) return true;
-  if (level === 'MBA') return /\bMBA\b|master of business administration/i.test(name);
+  if (level === 'MBA') return isVerifiedMbaCourse(course);
   if (level === "Master's") {
     if (/\bMBA\b|master of business administration/i.test(name)) return false;
     return courseLevel === "Master's" || /master|msc|\bma\b|m\.tech|pg diploma/i.test(`${courseLevel} ${name}`);
@@ -917,6 +952,10 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
   }
 
   let rows = colleges;
+  // Defensive MBA check before any user filter or pagination runs.
+  if (String(profile.level || '').trim() === 'MBA') {
+    rows = rows.filter((college) => (college.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+  }
   if (country) {
     const target = toMuCountry(country).toLowerCase();
     rows = rows.filter((college) => toMuCountry(college.country).toLowerCase() === target);
@@ -1050,18 +1089,18 @@ export async function fetchPortalUniversities(params = {}) {
 }
 
 export async function fetchPortalUniversityById(id) {
-  if (!meetUniversityEnabled()) return null;
+  if (!meetUniversityEnabled() || id == null || id === '') return null;
   try {
-    return await authorizedGet(`/universities/${id}`);
+    return await authorizedGet(`/universities/${encodeURIComponent(String(id))}`);
   } catch {
     return null;
   }
 }
 
 export async function fetchPortalCourseById(id) {
-  if (!meetUniversityEnabled()) return null;
+  if (!meetUniversityEnabled() || id == null || id === '') return null;
   try {
-    return await authorizedGet(`/courses/${id}`);
+    return await authorizedGet(`/courses/${encodeURIComponent(String(id))}`);
   } catch {
     return null;
   }
@@ -1104,7 +1143,7 @@ export async function suggestPortal(q, { type, limit } = {}) {
 // ---------------------------------------------------------------------------
 async function getPortalCollegeById(id) {
   const universityId = id.slice('portal-'.length);
-  if (!universityId) return null;
+  if (!universityId || !/^[A-Za-z0-9_.:-]+$/.test(universityId)) return null;
 
   const key = `university:${universityId}`;
   const cached = cacheGet(key);
@@ -1238,7 +1277,6 @@ export function resolveCountryFitCountriesFromLookup(lookup, { limit = 12 } = {}
   return rows.slice(0, Math.max(1, limit));
 }
 
-const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
 // The live feed sometimes puts a degree name ("MBA") in the currency field.
 // A three-letter degree abbreviation is not a currency.

@@ -212,6 +212,9 @@ function QuestionField({
     );
   }
 
+  const skipOption = options.find((option) => option.value === 'Skip for now');
+  const isSkipped = Boolean(skipOption && storedValue === skipOption.value);
+
   return (
     <div className="space-y-1.5">
       <label htmlFor={inputId} className="block text-sm font-medium text-neutral-800">
@@ -221,12 +224,26 @@ function QuestionField({
       <input
         id={inputId}
         type={question.type === 'number' ? 'number' : 'text'}
-        value={storedValue}
+        value={isSkipped ? '' : storedValue}
         aria-invalid={Boolean(error)}
         onChange={(event) => onChange(event.target.value)}
-        placeholder={question.input?.placeholder || 'Type your answer'}
+        placeholder={isSkipped ? 'Skipped for now' : (question.input?.placeholder || 'Type your answer')}
         className="w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
       />
+      {skipOption && (
+        <button
+          type="button"
+          aria-pressed={isSkipped}
+          onClick={() => onChange(isSkipped ? '' : skipOption.value)}
+          className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+            isSkipped
+              ? 'border-indigo-600 bg-indigo-600 text-white'
+              : 'border-neutral-300 bg-white text-neutral-700 hover:border-indigo-400 hover:text-indigo-600'
+          }`}
+        >
+          {skipOption.label}
+        </button>
+      )}
       {question.help && <p className="text-xs text-neutral-400">{question.help}</p>}
       <FieldError message={error} />
     </div>
@@ -662,7 +679,7 @@ export function QuestionnaireFlow({
                   }`}>
                     {done ? <Check className="size-3" /> : index + 1}
                   </span>
-                  <span className="truncate">{item.title}</span>
+                  <span className="min-w-0 leading-tight">{item.title}</span>
                 </button>
               </li>
             );

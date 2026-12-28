@@ -261,7 +261,10 @@ function englishFollowUps(answers: OnboardingAnswers): OnboardingQuestion[] {
       'English test score',
       ENGLISH_STEP,
       `What is your ${test} score? Enter the score you received, or choose ${SKIP} if the result is awaited.`,
-      { format: 'score' },
+      {
+        format: 'score',
+        input: { type: 'text', placeholder: test === 'IELTS' ? 'e.g. 7.0' : 'Enter your score', submitLabel: 'Continue' },
+      },
     ),
   ];
 }

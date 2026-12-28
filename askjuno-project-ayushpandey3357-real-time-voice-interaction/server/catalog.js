@@ -172,11 +172,16 @@ export function recommend(colleges, profile) {
         );
         if (!m) return false;
       }
-      // level filter
-      if (profile.level && profile.level !== 'Other' && !r.college.levels.includes(profile.level)) {
-        if (!(profile.level === 'MBA' && r.college.levels.includes("Master's") && r.college.courses.includes('Management'))) {
-          return false;
-        }
+      // level filter. MBA requires a verified MBA-titled postgraduate row.
+      if (profile.level === 'MBA') {
+        const details = Array.isArray(r.college.courseDetails) ? r.college.courseDetails : [];
+        const hasVerifiedMba = details.some((course) =>
+          /\bMBA\b|master of business administration/i.test(String(course.name || '')) &&
+          (course.level === "Master's" || course.level === 'MBA'),
+        );
+        if (!hasVerifiedMba) return false;
+      } else if (profile.level && profile.level !== 'Other' && !r.college.levels.includes(profile.level)) {
+        return false;
       }
       // course filter
       if (profile.course) {

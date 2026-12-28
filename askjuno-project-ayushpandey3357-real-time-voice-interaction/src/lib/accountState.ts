@@ -58,6 +58,18 @@ export function readGuestAccountState(
 
   const stringIds = (value: unknown) =>
     Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  const hasValue = (value: unknown) =>
+    value !== '' && value !== null && value !== undefined && (!Array.isArray(value) || value.length > 0);
+  const storedProfile = typeof guestData.profile === 'object' && guestData.profile !== null
+    ? guestData.profile as Partial<StudentProfile>
+    : {};
+  const profile: Partial<StudentProfile> = { ...storedProfile };
+  for (const [key, value] of Object.entries((profileOverride ?? {}) as Record<string, unknown>)) {
+    // Empty questionnaire fields must not erase details saved by the chat flow.
+    if (hasValue(value) || !(key in profile)) {
+      (profile as Record<string, unknown>)[key] = value;
+    }
+  }
   const comparedCollegeIds = stringIds(guestData.comparedCollegeIds);
   const attachmentMetadata = conversation.flatMap((message) =>
     message.attachment
@@ -66,12 +78,7 @@ export function readGuestAccountState(
   );
   return {
     ...emptyAccountState(role),
-    profile: {
-      ...(typeof guestData.profile === 'object' && guestData.profile !== null
-        ? guestData.profile as Partial<StudentProfile>
-        : {}),
-      ...(profileOverride ?? {}),
-    },
+    profile,
     savedCollegeIds: stringIds(guestData.savedCollegeIds),
     comparedCollegeIds: (
       comparedCollegeIds.length
@@ -102,6 +109,7 @@ export function clearGuestAccountData(): void {
     'askjuno_account_data',
     'askjuno_demo_user',
     'askjuno_guest_session',
+    'askjuno_questionnaire_state',
     GUEST_CONVERSATION_KEY,
     REPORT_HISTORY_KEY,
     'askjuno_compare',

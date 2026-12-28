@@ -47,6 +47,19 @@ Keep this string. It is your `DATABASE_URL`.
 | `SCHOLARSHIP_ENGINE_EMAIL` | engine sign-in email |
 | `SCHOLARSHIP_ENGINE_PASSWORD` | engine password |
 | `SCHOLARSHIP_ADMIN_EMAILS` | optional comma-separated Ask Juno account emails allowed to use the scholarship admin panel |
+| `MEETUNIVERSITY_API_URL` | `https://cp.meetuniversity.com/api` |
+| `MEETUNIVERSITY_CLIENT_ID` | MeetUniversity client id (server-side only) |
+| `MEETUNIVERSITY_CLIENT_SECRET` | MeetUniversity client secret (server-side only) |
+| `MEETUNIVERSITY_TIMEOUT_MS` | optional, default `15000` |
+| `MEETUNIVERSITY_CACHE_TTL_MS` | optional, default `300000` |
+| `FX_RATES_URL` | optional, default `https://open.er-api.com/v6/latest/INR` |
+| `FX_CACHE_TTL_MS` | optional, default `21600000` (6 hours) |
+| `OPENAI_API_KEY` | optional; leave empty to disable AI wording |
+| `OPENAI_BASE_URL` | optional, default `https://api.openai.com/v1` |
+| `OPENAI_MODEL` | optional, default `gpt-4o-mini` |
+| `AI_DAILY_LIMIT` | optional, default `300` |
+| `AI_IP_LIMIT` | optional, default `8` |
+| `FINDSCHOLARSHIP_API_KEY` | optional; without it the public catalogue endpoint is used |
 
 `CORS_ORIGIN` takes exact origins, comma separated, with no trailing slash:
 

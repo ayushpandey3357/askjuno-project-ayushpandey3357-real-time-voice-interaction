@@ -273,7 +273,6 @@ export function UniversityResultsPage({
           return;
         }
         setData(res);
-        if (typeof res.page === 'number' && res.page !== page) setPage(res.page);
       } catch (err) {
         if (cancelled) return;
         setData(null);
@@ -634,7 +633,7 @@ export function UniversityResultsPage({
               <nav aria-label="University results pages" className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => setPage(Math.max(1, currentPage - 1))}
                   disabled={loading || currentPage <= 1}
                   className="inline-flex items-center gap-1 rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:border-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -662,7 +661,7 @@ export function UniversityResultsPage({
                 )}
                 <button
                   type="button"
-                  onClick={() => setPage((p) => Math.min(Math.max(1, totalPages), p + 1))}
+                  onClick={() => setPage(Math.min(Math.max(1, totalPages), currentPage + 1))}
                   disabled={loading || currentPage >= totalPages}
                   className="inline-flex items-center gap-1 rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:border-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
                 >

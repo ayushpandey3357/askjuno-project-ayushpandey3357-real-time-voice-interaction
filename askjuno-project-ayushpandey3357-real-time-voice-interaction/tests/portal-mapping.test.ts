@@ -78,6 +78,10 @@ test('Both keeps India and international countries while ignoring Indian regions
   assert.equal(bothMulti.includes('West'), false);
 
   assert.equal(mapPortalCountryFilter('Both', 'India · West', ['United States']), 'India');
+  const bothUsa = mapPortalCountryFilter('Both', 'USA', ['United States', 'Canada']);
+  assert.equal(bothUsa.includes('United States'), true);
+  assert.equal(bothUsa.includes('India'), true);
+  assert.equal(bothUsa.includes('Canada'), false);
 });
 
 test('Abroad and India ignore Indian regions', () => {
@@ -494,6 +498,20 @@ test('provider university names are kept from nested and alternate name fields',
     displayUniversityName({ institutionName: 'Institution Field University' } as any),
     'Institution Field University',
   );
+});
+
+test('MBA discovery filters require a verified MBA programme row', () => {
+  const mbaCollege = providerCollege(
+    { id: 501, name: 'MBA University', country: 'United States', cities: ['Boston'] },
+    { name: 'MBA', level: 'PG', subject: 'Management' },
+  );
+  const mastersCollege = providerCollege(
+    { id: 502, name: 'Masters University', country: 'United States', cities: ['Boston'] },
+    { name: 'MSc Management', level: 'PG', subject: 'Management' },
+  );
+  const query = { destination: 'Abroad', location: 'USA', level: 'MBA', course: 'Management', budget: 0 } as any;
+  assert.deepEqual(applyFilters([mbaCollege, mastersCollege], query).map((college) => college.name), ['MBA University']);
+  assert.deepEqual(applyFilters([mastersCollege], query), []);
 });
 
 test('result cards get actual university records from saved recommendations', () => {

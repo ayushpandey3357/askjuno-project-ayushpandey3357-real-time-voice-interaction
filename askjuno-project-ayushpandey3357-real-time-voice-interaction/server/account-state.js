@@ -246,6 +246,15 @@ export function mergeAccountState(existing, incoming) {
       )),
     };
   }
+  for (const key of ['onboardingAnswers', 'academicDetails']) {
+    if (!isRecord(guest.profile[key])) continue;
+    profile[key] = {
+      ...(isRecord(current.profile[key]) ? current.profile[key] : {}),
+      ...Object.fromEntries(Object.entries(guest.profile[key]).filter(([name, value]) =>
+        !current.profile[key]?.[name] && value,
+      )),
+    };
+  }
   const conversation = [];
   const seenMessages = new Set();
   for (const message of [...current.conversation, ...guest.conversation]) {

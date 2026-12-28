@@ -275,6 +275,129 @@ test('mapped course rows keep requirement fields when the API returns them', () 
   assert.equal(mapped[0].courseDetails[0].entranceExams, 'GMAT');
 });
 
+test('MBA results include only universities with a verified MBA programme', async () => {
+  const rows: RowSpec[] = [
+    { id: 1, uniId: 7001, university: 'Alpha University', country: 'United States', programme: 'MSc Management', subject: 'Management', level: 'PG' },
+    { id: 2, uniId: 7001, university: 'Alpha University', country: 'United States', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 3, uniId: 7001, university: 'Alpha University', country: 'United States', programme: 'MA Management', subject: 'Management', level: 'PG' },
+    { id: 4, uniId: 7002, university: 'Beta University', country: 'United States', programme: 'MSc Management', subject: 'Management', level: 'PG' },
+    { id: 5, uniId: 7003, university: 'Gamma University', country: 'United States', programme: 'BBA Management', subject: 'Management', level: 'UG' },
+  ];
+  mockPortal(rows);
+  const profile = { destination: 'Abroad', location: 'United States', level: 'MBA', course: 'Management' };
+  const result = await fetchPortalUniversityResults(profile, { page: 1, pageSize: 10 });
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items.map((college: any) => college.name), ['Alpha University']);
+  assert.deepEqual(result.items[0].courseDetails.map((course: any) => course.name), ['MBA']);
+});
+
+test('MBA results respect multiple selected countries and the Both destination', async () => {
+  const rows: RowSpec[] = [
+    { id: 1, university: 'US Business School', country: 'United States', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 2, university: 'UK Business School', country: 'United Kingdom', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 3, university: 'Canada Business School', country: 'Canada', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 4, university: 'India Business School', country: 'India', programme: 'MBA', subject: 'Management', level: 'PG' },
+  ];
+  mockPortal(rows);
+  const selected = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'USA, UK', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.deepEqual(selected.items.map((college: any) => college.name).sort(), ['UK Business School', 'US Business School']);
+  assert.equal(selected.total, 2);
+
+  const both = await fetchPortalUniversityResults(
+    { destination: 'Both', location: 'USA', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.deepEqual(both.items.map((college: any) => college.country).sort(), ['India', 'United States']);
+});
+
+test('MBA results exclude rows with missing programme information', async () => {
+  const rows = [
+    // Missing programme name: cannot verify an MBA.
+    { id: 1, name: '', level: 'PG', subject: 'Management', university: { id: 8001, name: 'No Programme University', country: 'United States' } },
+    // Missing level: cannot verify postgraduate level.
+    { id: 2, name: 'MBA', subject: 'Management', university: { id: 8002, name: 'No Level University', country: 'United States' } },
+  ];
+  const mapped = new Map(rows.map((item) => [item.university.id, item.university]));
+  globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-missing', expires_in: 3600 }), { status: 200 });
+    if (url.pathname.endsWith('/lookups/countries')) return new Response(JSON.stringify({ items: COUNTRIES.map((name) => ({ name })) }), { status: 200 });
+    if (url.pathname.endsWith('/courses')) return new Response(JSON.stringify({ total: rows.length, items: rows }), { status: 200 });
+    if (url.pathname.endsWith('/universities')) return new Response(JSON.stringify({ total: mapped.size, items: [...mapped.values()] }), { status: 200 });
+    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+  }) as any;
+  resetPortalStateForTests();
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'United States', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 0);
+  assert.deepEqual(result.items, []);
+});
+
+test('MBA results return an honest empty page when no MBA exists', async () => {
+  mockPortal([
+    { id: 1, university: 'Master Only University', country: 'United States', programme: 'MSc Management', subject: 'Management', level: 'PG' },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'United States', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 0);
+  assert.equal(result.totalPages, 0);
+  assert.deepEqual(result.items, []);
+});
+
+test('MBA pagination runs on the filtered MBA result set', async () => {
+  const mbaRows: RowSpec[] = Array.from({ length: 13 }, (_, index) => ({
+    id: index + 1,
+    university: `MBA University ${String.fromCharCode(65 + index)}`,
+    country: 'United States',
+    programme: 'MBA',
+    subject: 'Management',
+    level: 'PG',
+  }));
+  const decoyRows: RowSpec[] = Array.from({ length: 7 }, (_, index) => ({
+    id: 100 + index,
+    university: `MSc University ${String.fromCharCode(65 + index)}`,
+    country: 'United States',
+    programme: 'MSc Management',
+    subject: 'Management',
+    level: 'PG',
+  }));
+  mockPortal([...mbaRows, ...decoyRows]);
+  const profile = { destination: 'Abroad', location: 'United States', level: 'MBA', course: 'Management' };
+  const page1 = await fetchPortalUniversityResults(profile, { page: 1, pageSize: 5 });
+  assert.equal(page1.total, 13);
+  assert.equal(page1.totalPages, 3);
+  assert.equal(page1.items.length, 5);
+  assert.ok(page1.items.every((college: any) => college.name.startsWith('MBA University')));
+
+  const page3 = await fetchPortalUniversityResults(profile, { page: 3, pageSize: 5 });
+  assert.equal(page3.page, 3);
+  assert.equal(page3.items.length, 3);
+  assert.ok(page3.items.every((college: any) => college.courseDetails[0].name === 'MBA'));
+});
+
+test('MBA results reject when the upstream API fails', async () => {
+  globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-error', expires_in: 3600 }), { status: 200 });
+    if (url.pathname.endsWith('/lookups/countries')) return new Response(JSON.stringify({ items: COUNTRIES.map((name) => ({ name })) }), { status: 200 });
+    return new Response(JSON.stringify({ error: 'upstream_down' }), { status: 500 });
+  }) as any;
+  await assert.rejects(
+    () => fetchPortalUniversityResults(
+      { destination: 'Abroad', location: 'United States', level: 'MBA', course: 'Management' },
+      { page: 1, pageSize: 10 },
+    ),
+    /MeetUniversity/,
+  );
+});
+
 test('programme requirements are derived only from API fields and stay null when absent', () => {
   const absent = derivePortalProgrammeRequirements([
     { courseDetails: [{ name: 'MSc CS', ielts: '' }] },

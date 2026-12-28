@@ -12,6 +12,7 @@ import { api } from './api.ts';
 export const FX_UNAVAILABLE = 'Information currently unavailable.';
 
 let cached: FxRatesResponse | null = null;
+let inflight: Promise<FxRatesResponse | null> | null = null;
 
 export function getLiveFxRates(): Record<string, number> | null {
   if (!cached?.available || !cached.rates) return null;
@@ -50,14 +51,20 @@ export function convertToINR(
 }
 
 export async function loadLiveFxRates(): Promise<FxRatesResponse | null> {
-  try {
-    const res = await api.fx.rates();
-    if (res && typeof res === 'object' && res.available && res.rates) {
-      setLiveFxRates(res);
-      return res;
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const res = await api.fx.rates();
+      if (res && typeof res === 'object' && res.available && res.rates) {
+        setLiveFxRates(res);
+        return res;
+      }
+      return null;
+    } catch {
+      return null;
     }
-    return null;
-  } catch {
-    return null;
-  }
+  })().finally(() => {
+    inflight = null;
+  });
+  return inflight;
 }
