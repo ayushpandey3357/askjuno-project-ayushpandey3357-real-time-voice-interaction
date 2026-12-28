@@ -239,3 +239,6 @@ Targeted suites:
   explicit-country filtering.
 - `src/lib/api.ts`, `src/types.ts` — `scope` and dataset metadata types.
 - Tests listed above.
+- `server/portal-global-country.test.js` — regression coverage for the
+  supported-country list in global discovery, including Master's + Engineering
+  and other level/course pairs.
