@@ -1392,3 +1392,74 @@ test('scholarships list treats an unconfigured provider with no rows as a valid 
     mockLiveFeed = defaultLiveFeed;
   }
 });
+
+// ---------------------------------------------------------------------------
+// 12. Conversational counselling: persisted answers and live result envelopes
+// ---------------------------------------------------------------------------
+test('account state keeps the conversational counselling answers across reloads', async () => {
+  const { token } = await registerUser();
+  const state = {
+    role: 'student',
+    profile: {
+      studentName: 'Asha Rao',
+      destination: 'Abroad',
+      location: 'Canada, Germany',
+      preferredCountries: ['Canada', 'Germany'],
+      preferredIntake: 'Next academic year',
+      totalBudgetSkipped: true,
+      scholarshipAnswered: true,
+      level: "Master's",
+      course: 'Computer Science',
+      specialization: 'Artificial Intelligence',
+      budget: 2000000,
+      budgetCurrency: 'INR',
+      needsScholarship: true,
+      onboardingAnswers: { englishTest: 'IELTS', englishScore: '7.0' },
+    },
+    conversation: [
+      { id: 1, role: 'juno', text: 'Where would you like to study?', step: 'flow:destination', chips: [{ label: 'Abroad', value: 'Abroad' }] },
+      { id: 2, role: 'user', text: 'Abroad', step: 'flow:destination' },
+    ],
+    savedCollegeIds: ['portal-1'],
+    comparedCollegeIds: ['portal-1'],
+    recommendationIds: ['portal-1'],
+  };
+  const saved = await api('/api/account/state', { method: 'PUT', token, body: { state } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.json.state.profile.preferredCountries, ['Canada', 'Germany']);
+  assert.equal(saved.json.state.profile.preferredIntake, 'Next academic year');
+  assert.equal(saved.json.state.profile.totalBudgetSkipped, true);
+  assert.equal(saved.json.state.profile.scholarshipAnswered, true);
+
+  const restored = await api('/api/account/state', { token });
+  assert.equal(restored.status, 200);
+  assert.deepEqual(restored.json.state.profile.preferredCountries, ['Canada', 'Germany']);
+  assert.equal(restored.json.state.profile.preferredIntake, 'Next academic year');
+  assert.equal(restored.json.state.profile.totalBudgetSkipped, true);
+  assert.equal(restored.json.state.profile.scholarshipAnswered, true);
+  assert.equal(restored.json.state.profile.onboardingAnswers.englishScore, '7.0');
+  assert.equal(restored.json.state.conversation.length, 2);
+  assert.equal(restored.json.state.conversation[0].step, 'flow:destination');
+});
+
+test('university results endpoint returns the envelope the counselling cards read', async () => {
+  const { token } = await registerUser();
+  const r = await api('/api/portal/university-results?destination=India&level=Master%27s&course=Computer%20Science&page=1&pageSize=6', { token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.success, true);
+  assert.equal(r.json.source, 'MeetUniversity');
+  assert.ok(Array.isArray(r.json.items));
+  assert.equal(typeof r.json.total, 'number');
+  assert.equal(typeof r.json.page, 'number');
+  assert.equal(typeof r.json.pageSize, 'number');
+  assert.equal(typeof r.json.totalPages, 'number');
+});
+
+test('programme requirements endpoint answers the academic follow-up questions', async () => {
+  const { token } = await registerUser();
+  const r = await api('/api/portal/programme-requirements?destination=India&level=Master%27s&course=Computer%20Science', { token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.success, true);
+  assert.equal(r.json.source, 'MeetUniversity');
+  assert.ok(r.json.requirements && typeof r.json.requirements === 'object');
+});

@@ -1,0 +1,746 @@
+// ============================================================================
+// ASK JUNO — final counselling recommendations
+// ============================================================================
+// Two card-based sections built only from live data:
+//   • University recommendations — MeetUniversity rows via the existing
+//     server-side proxy (/api/portal/university-results)
+//   • Scholarship recommendations — the live Scholarship Engine catalogue via
+//     the existing /api/scholarships route
+// Loading, empty and error states are explicit, and every field the API does
+// not publish stays marked "Not available".
+// ============================================================================
+
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  CalendarClock,
+  GraduationCap,
+  Heart,
+  MapPin,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  Wallet,
+} from 'lucide-react';
+import { Badge, Button, Card, EmptyState } from './ui';
+import { CollegeDetails } from './CollegeDetails';
+import { ComparisonDashboard } from './ComparisonDashboard';
+import { api } from '../lib/api';
+import { loadLiveFxRates } from '../lib/fx';
+import {
+  NOT_LISTED,
+  buildUniversityCards,
+  rankCatalogueScholarships,
+  type ScholarshipCardModel,
+  type UniversityCardModel,
+} from '../lib/counsellingResults';
+import {
+  INITIAL_SCHOLARSHIP_VIEW_STATE,
+  performScholarshipLoad,
+  type ScholarshipViewState,
+} from '../lib/scholarshipService';
+import type { CounsellingSummarySection } from '../lib/counsellingFlow';
+import type { AudienceRole } from '../lib/roles';
+import type { College, PortalUniversityResultsResponse, StudentProfile } from '../types';
+
+const UNIVERSITY_PAGE_SIZE = 6;
+const SCHOLARSHIP_PREVIEW_COUNT = 6;
+
+interface UniversityViewState {
+  loading: boolean;
+  loadingMore: boolean;
+  items: College[];
+  total: number;
+  totalPages: number;
+  page: number;
+  source: string;
+  updatedAt: string;
+  error: string;
+  code: string;
+}
+
+const EMPTY_UNIVERSITY_STATE: UniversityViewState = {
+  loading: true,
+  loadingMore: false,
+  items: [],
+  total: 0,
+  totalPages: 0,
+  page: 1,
+  source: 'MeetUniversity',
+  updatedAt: '',
+  error: '',
+  code: '',
+};
+
+function matchBadgeTone(tone: 'emerald' | 'indigo' | 'amber' | 'neutral'): 'emerald' | 'indigo' | 'amber' | 'neutral' {
+  return tone;
+}
+
+function UniversityCard({
+  model,
+  saved,
+  compared,
+  onToggleSave,
+  onToggleCompare,
+  onViewDetails,
+}: {
+  model: UniversityCardModel;
+  saved: boolean;
+  compared: boolean;
+  onToggleSave: () => void;
+  onToggleCompare: () => void;
+  onViewDetails: () => void;
+}) {
+  return (
+    <Card className="flex h-full flex-col gap-3 p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="truncate text-base font-semibold text-neutral-900" title={model.name}>
+            {model.name}
+          </h3>
+          <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500">
+            <MapPin className="size-3.5 shrink-0" /> <span className="truncate">{model.location}</span>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleSave}
+          aria-pressed={saved}
+          aria-label={saved ? `Remove ${model.name} from saved universities` : `Save ${model.name}`}
+          className={`shrink-0 rounded-full border p-1.5 transition ${
+            saved
+              ? 'border-rose-200 bg-rose-50 text-rose-600'
+              : 'border-neutral-200 text-neutral-400 hover:border-rose-300 hover:text-rose-500'
+          }`}
+        >
+          <Heart className={`size-3.5 ${saved ? 'fill-current' : ''}`} />
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone={matchBadgeTone(model.match.tone)}>{model.match.label}</Badge>
+        <Badge tone="neutral">{model.match.eligibility}</Badge>
+      </div>
+
+      <div>
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Relevant courses</p>
+        {model.courses.length > 0 ? (
+          <ul className="mt-1 space-y-1">
+            {model.courses.map((course) => (
+              <li key={`${course.name}-${course.level}`} className="flex items-start gap-1.5 text-xs text-neutral-700">
+                <GraduationCap className="mt-0.5 size-3.5 shrink-0 text-indigo-500" />
+                <span className="min-w-0">
+                  <span className="font-medium">{course.name}</span>
+                  {(course.level || course.duration) && (
+                    <span className="text-neutral-400"> · {[course.level, course.duration].filter(Boolean).join(' · ')}</span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-xs text-neutral-500">{NOT_LISTED} — the API did not list individual courses.</p>
+        )}
+      </div>
+
+      <div className="rounded-xl bg-neutral-50 px-3 py-2">
+        <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+          <Wallet className="size-3.5" /> Tuition
+        </p>
+        <p className="mt-0.5 text-sm font-semibold text-neutral-800">{model.tuition.listed}</p>
+        {model.tuition.inr && <p className="text-xs text-neutral-500">{model.tuition.inr}</p>}
+      </div>
+
+      <div className="text-xs text-neutral-600">
+        <p className="font-medium text-neutral-700">Budget fit: {model.match.budget}</p>
+        {model.match.reasons.length > 0 && (
+          <ul className="mt-1 space-y-0.5">
+            {model.match.reasons.map((reason) => (
+              <li key={reason} className="flex items-start gap-1.5 text-[11px] leading-relaxed text-neutral-500">
+                <span className="mt-1 size-1 shrink-0 rounded-full bg-neutral-300" />
+                <span>{reason}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="mt-auto flex flex-wrap gap-2 pt-1">
+        <Button onClick={onViewDetails} className="px-4 py-2 text-xs">
+          View details <ArrowRight className="size-3.5" />
+        </Button>
+        <Button variant="secondary" onClick={onToggleCompare} className="px-4 py-2 text-xs">
+          {compared ? 'Remove from compare' : 'Compare'}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function UniversitySkeleton() {
+  return (
+    <div className="grid gap-3 md:grid-cols-2" aria-hidden="true">
+      {[0, 1, 2, 3].map((index) => (
+        <div key={index} className="animate-pulse rounded-2xl border border-neutral-200 bg-white p-4">
+          <div className="h-4 w-2/3 rounded bg-neutral-100" />
+          <div className="mt-2 h-3 w-1/2 rounded bg-neutral-100" />
+          <div className="mt-4 h-3 w-full rounded bg-neutral-100" />
+          <div className="mt-2 h-3 w-5/6 rounded bg-neutral-100" />
+          <div className="mt-4 h-10 w-full rounded bg-neutral-100" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
+  const { scholarship, tier, tierLabel, reasons, deadlineState } = model;
+  const link = String(scholarship.link || '').trim();
+  const hasLink = Boolean(link);
+  return (
+    <Card className="flex h-full flex-col gap-3 p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold text-neutral-900">{scholarship.name}</h3>
+          <p className="mt-0.5 text-xs text-neutral-500">{scholarship.provider || 'Provider not listed'}</p>
+        </div>
+        <Badge tone={tier === 'strong' ? 'emerald' : tier === 'possible' ? 'indigo' : 'neutral'}>{tierLabel}</Badge>
+      </div>
+
+      <div className="rounded-xl bg-neutral-50 px-3 py-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Funding amount</p>
+        <p className="mt-0.5 text-sm font-semibold text-indigo-700">{scholarship.amount || NOT_LISTED}</p>
+      </div>
+
+      <div>
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Eligibility</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-neutral-600">{scholarship.eligibility || NOT_LISTED}</p>
+      </div>
+
+      <p className="flex items-center gap-1.5 text-xs text-neutral-600">
+        <CalendarClock className="size-3.5 shrink-0 text-neutral-400" />
+        <span>
+          Deadline: <span className="font-medium">{scholarship.deadline || 'See official page'}</span>
+        </span>
+        {deadlineState === 'expired' && <Badge tone="amber">Passed?</Badge>}
+        {deadlineState === 'closing_soon' && <Badge tone="amber">Closing soon</Badge>}
+      </p>
+
+      {reasons.length > 0 && (
+        <ul className="space-y-0.5">
+          {reasons.map((reason) => (
+            <li key={reason} className="flex items-start gap-1.5 text-[11px] leading-relaxed text-neutral-500">
+              <span className="mt-1 size-1 shrink-0 rounded-full bg-neutral-300" />
+              <span>{reason}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-auto pt-1">
+        {hasLink ? (
+          <a
+            href={link}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            Official application page <ArrowUpRight className="size-3.5" />
+          </a>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 px-4 py-2 text-xs font-medium text-neutral-500">
+            Official link not listed
+          </span>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+export function CounsellingResults({
+  profile,
+  role,
+  mode,
+  summary,
+  saved,
+  onToggleSave,
+  compareIds,
+  onToggleCompare,
+  onClearCompare,
+  compareColleges,
+  onStartSignup,
+  onEditAnswer,
+  onRecommendationsLoaded,
+  onOpenCompare,
+  onOpenColleges,
+  onOpenScholarships,
+}: {
+  profile: StudentProfile;
+  role: AudienceRole;
+  mode: 'guest' | 'account';
+  summary: CounsellingSummarySection[];
+  saved: Set<string>;
+  onToggleSave: (college: College) => void;
+  compareIds: string[];
+  onToggleCompare: (college: College) => void;
+  onClearCompare: () => void;
+  compareColleges: Record<string, College>;
+  onStartSignup?: () => void;
+  onEditAnswer: (stepId: string) => void;
+  onRecommendationsLoaded?: (ids: string[]) => void;
+  onOpenCompare?: () => void;
+  onOpenColleges?: () => void;
+  onOpenScholarships?: () => void;
+}) {
+  const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}`;
+  const [request, setRequest] = useState<{ key: string; page: number }>({ key: queryKey, page: 1 });
+  const [reloadTick, setReloadTick] = useState(0);
+  const [university, setUniversity] = useState<UniversityViewState>(EMPTY_UNIVERSITY_STATE);
+  const [fxRates, setFxRates] = useState<Record<string, number> | null>(null);
+  const [fxNote, setFxNote] = useState('');
+  const [detailsCollege, setDetailsCollege] = useState<College | null>(null);
+  const [showComparison, setShowComparison] = useState(false);
+  const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
+  const [showAllScholarships, setShowAllScholarships] = useState(false);
+
+  // A new profile (after an edit) restarts the university list at page one.
+  useEffect(() => {
+    setRequest((previous) => (previous.key === queryKey ? previous : { key: queryKey, page: 1 }));
+  }, [queryKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadLiveFxRates().then((fx) => {
+      if (cancelled) return;
+      if (fx?.available) {
+        setFxRates(fx.rates);
+        setFxNote('');
+      } else {
+        setFxRates(null);
+        setFxNote('Live exchange rates are unavailable, so INR estimates are hidden.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (request.key !== queryKey) return;
+    let cancelled = false;
+    const page = request.page;
+    setUniversity((previous) => ({
+      ...previous,
+      loading: page === 1,
+      loadingMore: page > 1,
+      error: '',
+      code: '',
+    }));
+    api.portal.universityResults({
+      destination: profile.destination || '',
+      location: profile.location || '',
+      level: profile.level || '',
+      course: profile.course || '',
+      page,
+      pageSize: UNIVERSITY_PAGE_SIZE,
+    }).then((response: PortalUniversityResultsResponse) => {
+      if (cancelled) return;
+      if (!response || response.success === false || response.enabled === false || response.available === false || !Array.isArray(response.items)) {
+        setUniversity((previous) => ({
+          ...previous,
+          loading: false,
+          loadingMore: false,
+          items: page === 1 ? [] : previous.items,
+          error: response?.error || 'Live university recommendations are unavailable right now. Retry to load MeetUniversity data.',
+          code: response?.code || '',
+          total: page === 1 ? 0 : previous.total,
+        }));
+        return;
+      }
+      setUniversity((previous) => {
+        const merged = page === 1
+          ? response.items!
+          : [...previous.items, ...response.items!].filter(
+              (college, index, list) => list.findIndex((item) => item.id === college.id) === index,
+            );
+        return {
+          loading: false,
+          loadingMore: false,
+          items: merged,
+          total: Number(response.total) || merged.length,
+          totalPages: Number(response.totalPages) || 0,
+          page: Number(response.page) || page,
+          source: response.source || 'MeetUniversity',
+          updatedAt: response.updatedAt || '',
+          error: '',
+          code: '',
+        };
+      });
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      setUniversity((previous) => ({
+        ...previous,
+        loading: false,
+        loadingMore: false,
+        items: page === 1 ? [] : previous.items,
+        error: error instanceof Error && error.message
+          ? error.message
+          : 'Live university recommendations are unavailable right now. Retry to load MeetUniversity data.',
+      }));
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, reloadTick]);
+
+  useEffect(() => {
+    void performScholarshipLoad(false, setScholarshipView);
+  }, []);
+
+  const universityCards = useMemo(
+    () => buildUniversityCards(university.items, profile, fxRates),
+    [university.items, profile, fxRates],
+  );
+  const scholarshipCards = useMemo(
+    () => rankCatalogueScholarships(scholarshipView.result.scholarships, profile),
+    [scholarshipView.result.scholarships, profile],
+  );
+
+  useEffect(() => {
+    if (!onRecommendationsLoaded) return;
+    onRecommendationsLoaded(university.items.map((college) => college.id));
+  }, [university.items, onRecommendationsLoaded]);
+
+  const comparisonColleges = compareIds
+    .map((id) => compareColleges[id])
+    .filter((college): college is College => Boolean(college));
+
+  if (detailsCollege) {
+    return (
+      <div className="mx-auto max-w-5xl">
+        <CollegeDetails
+          college={detailsCollege}
+          profile={profile}
+          onBack={() => setDetailsCollege(null)}
+          onCompare={(college) => onToggleCompare(college)}
+        />
+      </div>
+    );
+  }
+
+  if (showComparison && comparisonColleges.length >= 2) {
+    return (
+      <ComparisonDashboard
+        colleges={comparisonColleges}
+        onBack={() => setShowComparison(false)}
+        onRemove={(id) => {
+          const college = comparisonColleges.find((item) => item.id === id);
+          if (college) onToggleCompare(college);
+          if (comparisonColleges.length <= 2) setShowComparison(false);
+        }}
+        onOpenDetails={(college) => setDetailsCollege(college)}
+      />
+    );
+  }
+
+  const retryUniversities = () => {
+    if (request.page !== 1 || request.key !== queryKey) setRequest({ key: queryKey, page: 1 });
+    else setReloadTick((value) => value + 1);
+  };
+
+  const scholarshipResult = scholarshipView.result;
+  const visibleScholarships = showAllScholarships
+    ? scholarshipCards
+    : scholarshipCards.slice(0, SCHOLARSHIP_PREVIEW_COUNT);
+  const canLoadMore = university.items.length > 0 && university.totalPages > 0
+    && university.page < university.totalPages;
+
+  return (
+    <div className="space-y-6">
+      {/* Requirements summary */}
+      <section aria-labelledby="counselling-summary-heading" className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600">Your requirements</p>
+            <h2 id="counselling-summary-heading" className="font-serif text-2xl text-neutral-900">
+              The plan Juno matched against
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => onEditAnswer('flow:destination')}
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
+          >
+            <Pencil className="size-3" /> Change answers
+          </button>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {summary.map((section) => (
+            <Card key={section.title} className="p-4">
+              <h3 className="text-sm font-semibold text-neutral-800">{section.title}</h3>
+              <dl className="mt-2 space-y-1.5">
+                {section.rows.length === 0 && <p className="text-xs text-neutral-400">Not collected yet.</p>}
+                {section.rows.map((row) => (
+                  <div key={row.label} className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                      <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                    </div>
+                    {row.stepId && (
+                      <button
+                        type="button"
+                        onClick={() => onEditAnswer(row.stepId!)}
+                        aria-label={`Edit ${row.label}`}
+                        className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-50 hover:text-indigo-600"
+                      >
+                        <Pencil className="size-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </dl>
+            </Card>
+          ))}
+        </div>
+      </section>
+
+      {/* University recommendations */}
+      <section aria-labelledby="university-recommendations-heading" className="space-y-3">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 id="university-recommendations-heading" className="flex items-center gap-2 text-lg font-semibold text-neutral-800">
+              <GraduationCap className="size-5 text-indigo-600" /> University recommendations
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Live {university.source || 'MeetUniversity'} records for {profile.level || 'your level'} ·{' '}
+              {profile.course || 'your course'}
+              {university.total > 0 && ` · ${university.total} matched`}
+            </p>
+          </div>
+          {fxNote && <p className="text-[11px] text-amber-700">{fxNote}</p>}
+        </div>
+
+        {university.loading && university.items.length === 0 ? (
+          <UniversitySkeleton />
+        ) : university.error && university.items.length === 0 ? (
+          <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">
+            <AlertTriangle className="size-5 shrink-0" />
+            <span className="flex-1">
+              {university.code === 'portal_not_configured'
+                ? 'MeetUniversity is not configured on this Ask Juno deployment, so live universities cannot load.'
+                : university.error}
+            </span>
+            <button
+              type="button"
+              onClick={retryUniversities}
+              className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 sm:self-auto"
+            >
+              <RefreshCw className="size-3.5" /> Retry
+            </button>
+          </div>
+        ) : universityCards.length === 0 ? (
+          <EmptyState
+            icon={<GraduationCap className="size-8" />}
+            title="No universities matched this profile yet"
+            description="MeetUniversity did not return a university for this destination, level, course and country combination. Try a nearby country or a broader course."
+            action={(
+              <Button
+                variant="secondary"
+                onClick={() => onEditAnswer(profile.destination === 'India' ? 'flow:level' : 'flow:countries')}
+              >
+                Adjust my preferences
+              </Button>
+            )}
+          />
+        ) : (
+          <>
+            {university.error && (
+              <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span className="flex-1">Loading more universities failed. {university.error}</span>
+                <button type="button" onClick={retryUniversities} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
+            )}
+            <div className="grid gap-3 md:grid-cols-2">
+              {universityCards.map((model) => (
+                <UniversityCard
+                  key={model.college.id}
+                  model={model}
+                  saved={saved.has(model.college.id)}
+                  compared={compareIds.includes(model.college.id)}
+                  onToggleSave={() => onToggleSave(model.college)}
+                  onToggleCompare={() => onToggleCompare(model.college)}
+                  onViewDetails={() => setDetailsCollege(model.college)}
+                />
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-neutral-500">
+                Showing {universityCards.length} of {university.total || universityCards.length} matched live record
+                {(university.total || universityCards.length) === 1 ? '' : 's'}
+                {university.updatedAt && ` · updated ${new Date(university.updatedAt).toLocaleString()}`}
+              </p>
+              <div className="flex items-center gap-2">
+                {canLoadMore && (
+                  <Button
+                    variant="secondary"
+                    disabled={university.loadingMore}
+                    onClick={() => setRequest({ key: queryKey, page: request.page + 1 })}
+                    className="gap-1.5"
+                  >
+                    {university.loadingMore ? 'Loading…' : 'Load more universities'}
+                  </Button>
+                )}
+                {compareIds.length > 0 && (
+                  <Button
+                    onClick={() => {
+                      if (onOpenCompare) onOpenCompare();
+                      else setShowComparison(true);
+                    }}
+                    disabled={compareIds.length < 2}
+                    className="gap-1.5"
+                  >
+                    Compare selected ({compareIds.length})
+                  </Button>
+                )}
+              </div>
+            </div>
+            {compareIds.length > 0 && (
+              <p className="flex items-center gap-2 text-[11px] text-neutral-400">
+                <span>{compareIds.length} of 3 selected for comparison.</span>
+                <button type="button" onClick={onClearCompare} className="font-medium text-neutral-500 underline hover:text-indigo-600">
+                  Clear selection
+                </button>
+              </p>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Scholarship recommendations */}
+      <section aria-labelledby="scholarship-recommendations-heading" className="space-y-3">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 id="scholarship-recommendations-heading" className="flex items-center gap-2 text-lg font-semibold text-neutral-800">
+              <Sparkles className="size-5 text-indigo-600" /> Scholarship recommendations
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Live awards from the Scholarship Engine, matched to your destination, level and academic profile.
+              {profile.needsScholarship ? '' : ' You marked that you are self-funded, so these are optional.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void performScholarshipLoad(true, setScholarshipView)}
+            className="inline-flex items-center gap-1.5 self-start text-xs font-medium text-neutral-500 hover:text-indigo-600"
+          >
+            <RefreshCw className="size-3.5" /> Refresh
+          </button>
+        </div>
+
+        {scholarshipView.loading ? (
+          <div className="grid gap-3 md:grid-cols-2" aria-hidden="true">
+            {[0, 1].map((index) => (
+              <div key={index} className="animate-pulse rounded-2xl border border-neutral-200 bg-white p-4">
+                <div className="h-4 w-1/2 rounded bg-neutral-100" />
+                <div className="mt-3 h-3 w-3/4 rounded bg-neutral-100" />
+                <div className="mt-3 h-3 w-full rounded bg-neutral-100" />
+                <div className="mt-4 h-9 w-40 rounded-full bg-neutral-100" />
+              </div>
+            ))}
+          </div>
+        ) : scholarshipResult.error ? (
+          <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">
+            <AlertTriangle className="size-5 shrink-0" />
+            <span className="flex-1">{scholarshipResult.error}</span>
+            <button
+              type="button"
+              onClick={() => void performScholarshipLoad(true, setScholarshipView)}
+              className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 sm:self-auto"
+            >
+              <RefreshCw className="size-3.5" /> Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            {scholarshipResult.notice && (
+              <div role="status" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span>{scholarshipResult.notice}</span>
+              </div>
+            )}
+            {scholarshipCards.length === 0 ? (
+              <EmptyState
+                icon={<Sparkles className="size-8" />}
+                title="No scholarships matched yet"
+                description="The Scholarship Engine returned no award for this destination, level and profile combination. Try refreshing or widening your destination."
+                action={(
+                  <Button variant="secondary" onClick={() => void performScholarshipLoad(true, setScholarshipView)}>
+                    Retry scholarships
+                  </Button>
+                )}
+              />
+            ) : (
+              <>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {visibleScholarships.map((model) => (
+                    <ScholarshipCard key={`${model.scholarship.id}-${model.scholarship.name}`} model={model} />
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-neutral-500">
+                    Showing {visibleScholarships.length} of {scholarshipCards.length} matched scholarship
+                    {scholarshipCards.length === 1 ? '' : 's'}
+                  </p>
+                  {scholarshipCards.length > SCHOLARSHIP_PREVIEW_COUNT && (
+                    <Button variant="secondary" onClick={() => setShowAllScholarships((value) => !value)}>
+                      {showAllScholarships ? 'Show fewer' : `Show all ${scholarshipCards.length}`}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Save / next step */}
+      <Card className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-neutral-800">
+            {mode === 'guest' ? 'Keep this plan' : 'Continue your admission journey'}
+          </h2>
+          <p className="mt-0.5 text-xs text-neutral-500">
+            {mode === 'guest'
+              ? 'Create a free account to save your universities, compare them later and keep these recommendations.'
+              : `${saved.size} saved universit${saved.size === 1 ? 'y' : 'ies'} · ${compareIds.length} selected for comparison.`}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {mode === 'guest' && onStartSignup && (
+            <Button onClick={onStartSignup} className="gap-1.5">
+              Create my free account <ArrowRight className="size-4" />
+            </Button>
+          )}
+          {mode === 'account' && onOpenColleges && (
+            <Button variant="secondary" onClick={onOpenColleges}>
+              My saved colleges
+            </Button>
+          )}
+          {mode === 'account' && onOpenScholarships && (
+            <Button variant="secondary" onClick={onOpenScholarships}>
+              Scholarship tracker
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      <p className="text-[11px] leading-relaxed text-neutral-400">
+        University information comes from MeetUniversity and scholarship information from the Scholarship Engine. Fields
+        the providers do not publish are shown as {NOT_LISTED}. Awards are not an eligibility decision — always confirm
+        details with {role === 'parent' ? 'your student’s chosen' : 'your chosen'} institution before applying.
+      </p>
+    </div>
+  );
+}

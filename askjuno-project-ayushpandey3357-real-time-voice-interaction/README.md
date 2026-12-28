@@ -7,24 +7,41 @@ permanently. Built by upgrading the original modular Ask Juno app — preserving
 all existing features, database integrations, API connections and the
 conversational workflow.
 
-## Guest-First Onboarding Flow
+## Guest-First Conversational Journey
 
 ```
-Landing → Guest Journey (chat + explore) → Recommendations → Signup → Dashboard
+Landing → Juno conversation (guest) → Live university + scholarship results
+        → Signup / Login → Dashboard
 ```
 
-Students do **not** need to sign up or log in before starting. The full journey:
+Students do **not** need to sign up or log in before starting. One clean,
+adaptive conversation (`ConversationalCounsellor`) replaces the former separate
+Study Information, Study Preferences and Further Details questionnaire pages.
+Juno asks **one question at a time**, chooses the next question from the previous
+answer, and keeps every earlier answer editable in the side panel.
 
-1. Study Destination → 2. Preferred Location → 3. Programme Level →
-4. Preferred Course → 5. Academic Scorecard → 6. Annual Tuition Budget →
-7. Accommodation Preferences → 8. College Recommendations →
-9. College Comparison → 10. Scholarships & Loans → 11. Student Details →
-12. Signup / Account Creation → 13. Student Dashboard
+The conversation collects, in a dynamically determined order:
 
-Guests can explore recommended colleges, view details, compare up to 3, and view
-fees/admission info — all before registration. A signup screen appears **after**
-recommendations. On signup, the complete guest session is migrated into the new
-account in a single database transaction.
+1. Whether a student or parent is exploring (and the parent/student names)
+2. Study destination (India / abroad / both) and preferred countries
+3. Programme level, course and specialisation
+4. Qualification, boards, academic scores and graduation/completion year
+5. English proficiency and entrance examinations where the programme needs them
+6. Annual tuition and overall budget (with live currency conversion)
+7. Accommodation preference, preferred intake and scholarship needs
+8. Priorities (affordability, rankings, placements, research, and so on)
+
+Every answer is persisted for guests in browser storage and for signed-in
+students in `AccountState`, so a refresh or navigation never loses progress and
+no question is asked twice. When the plan is complete Juno shows a requirement
+summary, then live **MeetUniversity** university cards and **Scholarship Engine**
+awards, matched against destination, level, course, scores and budget. Cards
+have loading, empty and error states and mark fields the APIs do not publish as
+`Not available`.
+
+Guests can open university details, save colleges, compare up to 3, and sign up
+only **after** seeing recommendations. Signup migrates the guest profile,
+conversation, saved colleges and comparisons into the new account.
 
 ## Tech Stack
 
@@ -140,7 +157,10 @@ constraints, indexes, and created/updated timestamps.
 | `Sidebar.tsx` | Sidebar navigation (9 items) |
 | `AuthScreen.tsx` | Login / register / forgot / reset password |
 | `Dashboard.tsx` | Overview — welcome, stats, journey, recs, activity |
-| `Counsellor.tsx` | AI counsellor chat (persists every step to DB) |
+| `ConversationalCounsellor.tsx` | One-question-at-a-time counselling chat for guests and signed-in students |
+| `CounsellingAnswerPanel.tsx` | Chips, multi-select, text and budget controls for the active question |
+| `CounsellingResults.tsx` | Requirement summary, MeetUniversity university cards, scholarship cards, details and compare |
+| `Counsellor.tsx` | Legacy AI counsellor chat (no longer wired into the app shell) |
 | `Profile.tsx` | Edit personal, academic, preferences, financial, accommodation |
 | `MyColleges.tsx` | Saved + recommended colleges |
 | `Compare.tsx` | College comparison (up to 3) |
@@ -150,9 +170,12 @@ constraints, indexes, and created/updated timestamps.
 | `Documents.tsx` | Document uploads + CSV report generation |
 | `Settings.tsx` | Account & security info |
 
-The database is the **single source of truth**. The chat auto-saves to the DB
-after every step; on re-login the student sees a "Welcome back" prompt and can
-continue from the last incomplete step without re-answering.
+The database is the **single source of truth** for signed-in students. The
+counselling chat persists its profile, conversation and shortlist to
+`AccountState` (plus the normalized profile/preferences/journey tables) after
+every change; on re-login the student resumes at the last unanswered question
+without re-answering. Guest progress stays on the device until signup or login
+merges it into the account.
 
 ### Voice Conversations
 
@@ -285,5 +308,6 @@ The integration adds these authenticated Ask Juno routes:
   the frontend discovery screen.
 - **PostgreSQL**: Switch provider + `DATABASE_URL` for production; run
   `npx prisma migrate deploy`.
-#   a s k j u n o - p r o j e c t  
+#   a s k j u n o - p r o j e c t 
+ 
  

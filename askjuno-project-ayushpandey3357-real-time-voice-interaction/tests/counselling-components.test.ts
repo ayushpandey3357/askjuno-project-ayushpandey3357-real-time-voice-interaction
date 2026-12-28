@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+import {
+  applyCounsellingAnswer,
+  buildCounsellingPlan,
+  counsellingSummary,
+  emptyCounsellingProfile,
+  getNextCounsellingStep,
+  prepareCounsellingProfile,
+  saveCounsellingState,
+  type CounsellingContext,
+  type CounsellingStep,
+  type StorageLike,
+} from '../src/lib/counsellingFlow.ts';
+import { UNKNOWN_REQUIREMENTS } from '../src/lib/onboardingEngine.ts';
+import type { StudentProfile } from '../src/types.ts';
+
+// Node strips TypeScript but does not transform JSX. Use Vite's SSR loader,
+// already used by the existing component tests, to render the real components.
+const vite = await createServer({
+  configFile: false,
+  appType: 'custom',
+  logLevel: 'silent',
+  server: { middlewareMode: true },
+});
+
+test.after(async () => {
+  await vite.close();
+});
+
+function memoryStorage(): StorageLike {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => { data.set(key, value); },
+    removeItem: (key) => { data.delete(key); },
+  };
+}
+
+const CONTEXT: CounsellingContext = {
+  role: 'student',
+  countries: ['United States', 'United Kingdom', 'Canada', 'Germany'],
+  requirements: UNKNOWN_REQUIREMENTS,
+  fxRates: { INR: 1, USD: 83.5, CAD: 61 },
+};
+
+function answer(profile: StudentProfile, stepId: string, input: { value: string; values?: string[]; currency?: string; skipped?: boolean }): StudentProfile {
+  const result = applyCounsellingAnswer(profile, stepId, input, CONTEXT);
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  return result.ok ? result.profile : profile;
+}
+
+function profileAt(stepId: string): { profile: StudentProfile; step: CounsellingStep } {
+  let profile = emptyCounsellingProfile();
+  for (let guard = 0; guard < 100; guard += 1) {
+    const step = getNextCounsellingStep(profile, CONTEXT);
+    assert.ok(step, `expected to reach ${stepId}`);
+    if (step!.id === stepId) return { profile, step: step! };
+    if (step!.optional) {
+      profile = answer(profile, step!.id, { value: '', skipped: true });
+      continue;
+    }
+    if (step!.kind === 'number') {
+      profile = answer(profile, step!.id, { value: '500000', currency: 'INR' });
+      continue;
+    }
+    if (step!.kind === 'multi') {
+      const values = (step!.options ?? []).map((option) => option.value).slice(0, 1);
+      profile = answer(profile, step!.id, { values, value: values.join(', ') });
+      continue;
+    }
+    if (step!.kind === 'single') {
+      const value = step!.id === 'flow:destination'
+        ? 'Abroad'
+        : step!.options?.[0]?.value ?? '';
+      profile = answer(profile, step!.id, { value });
+      continue;
+    }
+    profile = answer(profile, step!.id, { value: step!.format === 'year' ? '2025' : step!.format === 'score' ? '82%' : 'Sample answer' });
+  }
+  throw new Error(`did not reach ${stepId}`);
+}
+
+test('the chat renders the active question, its selectable options and progress', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+
+  const profile: StudentProfile = { ...emptyCounsellingProfile(), studentName: 'Asha Rao' };
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile,
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      { id: 2, role: 'juno', text: 'Where would you like to study?', step: 'flow:destination' },
+    ],
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  // The voice assistant feature-detects the Web Speech API during render; a
+  // bare window object makes that check false in this server-side rendering test.
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    assert.match(html, /Your admission plan, one question at a time/);
+    assert.match(html, /Where would you like to study\?/);
+    assert.match(html, /Both India and abroad/);
+    assert.match(html, /Your plan so far/);
+    assert.match(html, /% complete/);
+    assert.match(html, /Answers save automatically/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
+test('the answer panel offers the right control for each question type', async () => {
+  const { AnswerPanel } = await vite.ssrLoadModule('/src/components/CounsellingAnswerPanel.tsx');
+
+  const baseProps = {
+    error: '',
+    countryStatus: 'ready' as const,
+    currency: 'INR',
+    onCurrencyChange: () => {},
+    fxStatus: 'ready' as const,
+    onRetryFx: () => {},
+    onRetryCountries: () => {},
+    onAnswer: () => true,
+  };
+
+  const countries = profileAt('flow:countries');
+  const countriesHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: countries.step,
+    profile: countries.profile,
+  }));
+  assert.match(countriesHtml, /Open to suggestions/);
+  assert.match(countriesHtml, /Canada/);
+  assert.match(countriesHtml, /Continue/);
+
+  const budget = profileAt('flow:tuition-budget');
+  const budgetHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: budget.step,
+    profile: budget.profile,
+  }));
+  assert.match(budgetHtml, /Currency/);
+  assert.match(budgetHtml, /Enter an amount|per year/i);
+
+  const textProfile = prepareCounsellingProfile({ ...budget.profile, studentName: '' });
+  const nameStep = buildCounsellingPlan(textProfile, CONTEXT).find((step) => step.id === 'flow:student-name')!;
+  const nameHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: nameStep,
+    profile: textProfile,
+  }));
+  assert.match(nameHtml, /Your name/);
+  assert.match(nameHtml, /Submit answer/);
+});
+
+test('the results page renders the summary and both loading sections before data arrives', async () => {
+  const { CounsellingResults } = await vite.ssrLoadModule('/src/components/CounsellingResults.tsx');
+  const profile = prepareCounsellingProfile({
+    destination: 'Abroad',
+    location: 'Canada',
+    preferredCountries: ['Canada'],
+    studentName: 'Asha Rao',
+    level: "Master's",
+    course: 'Computer Science',
+    budget: 2000000,
+    budgetCurrency: 'INR',
+    needsScholarship: true,
+    scholarshipAnswered: true,
+    preferredIntake: 'Next academic year',
+    onboardingAnswers: {},
+  });
+  const summary = counsellingSummary(profile, CONTEXT);
+  const html = renderToStaticMarkup(createElement(CounsellingResults, {
+    profile,
+    role: 'student',
+    mode: 'guest',
+    summary,
+    saved: new Set<string>(),
+    onToggleSave: () => {},
+    compareIds: [],
+    onToggleCompare: () => {},
+    onClearCompare: () => {},
+    compareColleges: {},
+    onStartSignup: () => {},
+    onEditAnswer: () => {},
+  }));
+
+  assert.match(html, /The plan Juno matched against/);
+  assert.match(html, /University recommendations/);
+  assert.match(html, /Scholarship recommendations/);
+  assert.match(html, /Live MeetUniversity records/);
+  assert.match(html, /Live awards from the Scholarship Engine/);
+  assert.match(html, /Create my free account/);
+  assert.match(html, /annual tuition budget|Annual tuition budget/i);
+});

@@ -21,8 +21,7 @@ import { getJourneyProgressSummary } from './lib/journeyProgress';
 import { EMPTY_PROFILE_FIT_ANSWERS } from './lib/valueFirst';
 import { Landing } from './components/Landing';
 import { AuthScreen, hasAuthLink } from './components/AuthScreen';
-import { GuestCounsellor } from './components/GuestCounsellor';
-import { QuestionnaireFlow } from './components/QuestionnaireFlow';
+import { ConversationalCounsellor } from './components/ConversationalCounsellor';
 import { SignupScreen } from './components/SignupScreen';
 import { Dashboard } from './components/Dashboard';
 import { Profile } from './components/Profile';
@@ -32,7 +31,6 @@ import { ScholarshipsScreen } from './components/ScholarshipsScreen';
 import { Applications } from './components/Applications';
 import { Documents } from './components/Documents';
 import { Settings } from './components/Settings';
-import { Counsellor } from './components/Counsellor';
 import { DashboardDrawer } from './components/DashboardDrawer';
 import { JunoMark } from './components/JunoMark';
 import type { StudentProfile } from './types';
@@ -86,8 +84,6 @@ function AppShell() {
   const [view, setView] = useState<View>(() => (hasAuthLink() ? 'auth' : 'landing'));
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [initialPrompt, setInitialPrompt] = useState('');
-  const [guestExperience, setGuestExperience] = useState<'questionnaire' | 'chat'>('questionnaire');
   const [audienceRole, setAudienceRole] = useState<AudienceRole>(() =>
     parseAudienceRole(localStorage.getItem(ROLE_STORAGE_KEY)) ??
     roleFromGuestData(localStorage.getItem('askjuno_account_data')) ??
@@ -100,7 +96,6 @@ function AppShell() {
   const [signupProfile, setSignupProfile] = useState<StudentProfile | null>(null);
   const [guestSearchesUsed, setGuestSearchesUsed] = useState(0);
   const [guestSearchLimitOpen, setGuestSearchLimitOpen] = useState(false);
-  const [counsellingGate, setCounsellingGate] = useState<{ profile: StudentProfile; role: AudienceRole } | null>(null);
   const [counsellingResume, setCounsellingResume] = useState<PendingCounselling | null>(null);
   const [pendingSearchLoading, setPendingSearchLoading] = useState(false);
   const [pendingSearchResults, setPendingSearchResults] = useState<any>(null);
@@ -110,7 +105,6 @@ function AppShell() {
   useEffect(() => {
     if (user) {
       setGuestSearchLimitOpen(false);
-      setCounsellingGate(null);
       return;
     }
     let cancelled = false;
@@ -149,15 +143,12 @@ function AppShell() {
     setDashboardOpen(false);
     setRoleWasSelected(false);
     setSignupProfile(null);
-    setCounsellingGate(null);
     setCounsellingResume(null);
     setView('landing');
   };
 
   const openGuestConversation = () => {
     setDashboardOpen(false);
-    setInitialPrompt('');
-    setGuestExperience('chat');
     setView('guest');
   };
 
@@ -274,20 +265,17 @@ function AppShell() {
           <MobileNav active={activeView} onNavigate={navigate} visibleKeys={visibleKeys} onLogout={isLocalDemo ? handleLogout : undefined} />
           <div className="min-h-full p-4 sm:p-6 lg:p-8">
             {activeView === 'dashboard' && <Dashboard onNavigate={navigate} />}
-            {activeView === 'counsellor' && (isLocalDemo
-              ? <GuestCounsellor
-                  initialPrompt=""
-                  existingAccount
-                  role={activeRole}
-                  onRoleChange={changeAudienceRole}
-                  onSignupReady={() => setView('dashboard')}
-                />
-              : <Counsellor
-                  onNavigate={navigate}
-                  role={activeRole}
-                  resumeCounselling={counsellingResume ?? undefined}
-                  onResumeCounsellingHandled={() => setCounsellingResume(null)}
-                />)}
+            {activeView === 'counsellor' && (
+              <ConversationalCounsellor
+                mode="account"
+                role={activeRole}
+                onRoleChange={changeAudienceRole}
+                onOpenCompare={isLocalDemo ? undefined : () => setView('compare')}
+                onNavigate={isLocalDemo ? undefined : navigate}
+                resumeProfile={counsellingResume?.profile}
+                onResumeHandled={() => setCounsellingResume(null)}
+              />
+            )}
             {!isLocalDemo && activeView === 'profile' && <Profile />}
             {!isLocalDemo && activeView === 'colleges' && <MyColleges onNavigate={navigate} />}
             {!isLocalDemo && activeView === 'compare' && <Compare onNavigate={navigate} />}
@@ -307,24 +295,12 @@ function AppShell() {
     setRoleWasSelected(true);
     setAudienceRole(role);
     localStorage.setItem(ROLE_STORAGE_KEY, role);
-    setInitialPrompt('');
-    setGuestExperience('questionnaire');
     setView('guest');
   };
 
   const onSignupReady = (profile: StudentProfile, _sessionId: string) => {
     setSignupProfile(profile);
     setView('signup');
-  };
-
-  const onCounsellingAuthRequired = (state: {
-    profile: StudentProfile;
-    role: AudienceRole;
-  }) => {
-    setCounsellingGate({ profile: state.profile, role: state.role });
-    setSignupProfile(state.profile);
-    setRoleWasSelected(true);
-    setAudienceRole(state.role);
   };
 
   const onLoggedIn = () => {
@@ -344,7 +320,6 @@ function AppShell() {
       setCounsellingResume(pendingCounselling);
       clearPendingCounselling();
       clearCounsellingGateFlag();
-      setCounsellingGate(null);
       setSignupProfile(null);
       setView('counsellor');
       return;
@@ -432,35 +407,6 @@ function AppShell() {
         </div>
       )}
 
-      {view === 'guest' && counsellingGate && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="counselling-auth-title">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 id="counselling-auth-title" className="text-lg font-semibold text-neutral-900">
-              Continue your admission journey
-            </h2>
-            <p className="mt-2 text-sm text-neutral-600">
-              Create a free account or log in to continue your personalised admission journey.
-            </p>
-            <div className="mt-5 flex gap-3">
-              <button
-                type="button"
-                onClick={() => { setView('auth'); }}
-                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
-              >
-                Login
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSignupProfile(counsellingGate.profile); setView('signup'); }}
-                className="flex-1 rounded-xl border border-neutral-300 px-4 py-2.5 text-sm font-semibold text-neutral-800 hover:bg-neutral-50"
-              >
-                Create Account
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {backendOffline && (
         <div role="status" className="mx-auto mt-4 flex max-w-5xl flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
           <span>
@@ -491,24 +437,15 @@ function AppShell() {
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-5xl px-5 py-6 pt-16">
-        {view === 'guest' && (guestExperience === 'chat' ? (
-          <GuestCounsellor
-            initialPrompt={initialPrompt}
+      <main className={`mx-auto w-full px-5 py-6 pt-16 ${view === 'guest' ? 'max-w-7xl' : 'max-w-5xl'}`}>
+        {view === 'guest' && (
+          <ConversationalCounsellor
+            mode="guest"
             role={activeRole}
             onRoleChange={changeAudienceRole}
             onSignupReady={onSignupReady}
-            onCounsellingAuthRequired={onCounsellingAuthRequired}
           />
-        ) : (
-          <QuestionnaireFlow
-            role={activeRole}
-            onRoleChange={changeAudienceRole}
-            onSignupReady={onSignupReady}
-            onBackToStart={() => setView('landing')}
-            onOpenChat={() => setGuestExperience('chat')}
-          />
-        ))}
+        )}
 
         {view === 'signup' && signupProfile && (
           <SignupScreen profile={signupProfile} role={activeRole} onLoggedIn={onLoggedIn} />

@@ -284,6 +284,8 @@ export interface StudentProfile {
   destination: Destination | '';
   destinationRoute?: DestinationRoute;
   location: string;
+  /** Countries chosen in the conversational counselling flow. */
+  preferredCountries?: string[];
   budgetSkipped?: boolean;
   specialization?: string;
   specializationSkipped?: boolean;
@@ -302,8 +304,13 @@ export interface StudentProfile {
   budgetInput?: number | '';
   budgetMode?: 'annual' | 'total';
   totalBudget: number | '';
+  totalBudgetSkipped?: boolean;
+  /** Preferred admission intake, collected in the conversational flow. */
+  preferredIntake?: string;
   hostelBudget: number | ''; // monthly accommodation budget
   needsScholarship: boolean;
+  /** True once the conversational flow has asked about scholarship support. */
+  scholarshipAnswered?: boolean;
   marks: number | '';
   marksUploaded: boolean;
   scorecardSkipped?: boolean;

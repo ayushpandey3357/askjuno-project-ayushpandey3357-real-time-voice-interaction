@@ -4,6 +4,7 @@ const PROFILE_FIELDS = new Set([
   'qualificationSkipped', 'careerInterest', 'careerInterestSkipped',
   'parentName', 'parentRelationship', 'level', 'programmeName', 'course', 'budget',
   'budgetCurrency', 'budgetInput', 'budgetMode', 'totalBudget', 'hostelBudget', 'needsScholarship',
+  'preferredCountries', 'preferredIntake', 'totalBudgetSkipped', 'scholarshipAnswered',
   'marks', 'marksUploaded', 'scorecardSkipped', 'extractedMarks',
   'marksVerified', 'accommodation', 'accommodationSkipped', 'examName', 'passingYear',
   'entranceScore', 'studentName', 'studentEmail', 'phone', 'services',
@@ -42,7 +43,7 @@ function cleanProfile(value) {
   const profile = {};
   for (const [key, field] of Object.entries(value)) {
     if (!PROFILE_FIELDS.has(key)) continue;
-    if (key === 'services' || key === 'unlockedBenefits' || key === 'countryPriorities') {
+    if (key === 'services' || key === 'unlockedBenefits' || key === 'countryPriorities' || key === 'preferredCountries') {
       profile[key] = Array.isArray(field)
         ? field.filter((item) => typeof item === 'string').slice(0, 30)
         : [];

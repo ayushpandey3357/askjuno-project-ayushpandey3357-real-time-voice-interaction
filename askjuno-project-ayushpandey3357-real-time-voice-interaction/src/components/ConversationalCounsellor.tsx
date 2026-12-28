@@ -1,0 +1,1043 @@
+// ============================================================================
+// ASK JUNO — conversational counselling experience
+// ============================================================================
+// One clean chat that replaces the separate Study Information, Study
+// Preferences and Further Details pages. Juno asks one question at a time,
+// adapts the next question to previous answers, keeps every answer editable,
+// preserves progress for guests and signed-in students, and opens the final
+// university + scholarship recommendations when the plan is complete.
+//
+// Voice input uses the existing browser speech components and the same answer
+// handlers as typed input, so nothing about the voice feature changes.
+// ============================================================================
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  GraduationCap,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  Wallet,
+} from 'lucide-react';
+import { AnswerPanel } from './CounsellingAnswerPanel';
+import { CounsellingResults } from './CounsellingResults';
+import { VoiceAssistant } from './VoiceAssistant';
+import { Badge, Button, Card } from './ui';
+import { useAuth } from '../lib/auth';
+import { api } from '../lib/api';
+import { emptyAccountState } from '../lib/accountState';
+import { getLiveFxRates, loadLiveFxRates } from '../lib/fx';
+import {
+  extractProgrammeRequirements,
+  UNKNOWN_REQUIREMENTS,
+  type ProgrammeRequirements,
+} from '../lib/onboardingEngine';
+import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
+import { buildChatPreferencesUpdate, buildChatProfileUpdate } from '../lib/profilePersistence';
+import { getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
+import { normalizeCountryLookupItems } from '../lib/questionnaire';
+import type { AccountState, College, ConversationEntry, ConversationRichCard, StudentProfile } from '../types';
+import {
+  buildCounsellingPlan,
+  clearCounsellingState,
+  counsellingSummary,
+  createCounsellingSessionId,
+  emptyCounsellingProfile,
+  findCounsellingStep,
+  getCounsellingProgress,
+  getNextCounsellingStep,
+  isCounsellingComplete,
+  mirrorGuestCounsellingState,
+  prepareCounsellingProfile,
+  readCounsellingState,
+  readStoredCounsellingProfile,
+  readStoredGuestConversation,
+  saveCounsellingState,
+  writeLocalDemoCounsellingState,
+  type CounsellingAnswerInput,
+  type CounsellingContext,
+  type CounsellingPersistedState,
+  type CounsellingStep,
+} from '../lib/counsellingFlow';
+import type { AudienceRole } from '../lib/roles';
+
+const SUMMARY_STEP = 'flow:summary';
+const WELCOME_STEP = 'flow:welcome';
+
+interface StoredGuestCollections {
+  savedCollegeIds: string[];
+  comparedCollegeIds: string[];
+  recommendationIds: string[];
+}
+
+function readGuestCollections(): StoredGuestCollections {
+  try {
+    const raw = localStorage.getItem('askjuno_guest_data');
+    if (!raw) return { savedCollegeIds: [], comparedCollegeIds: [], recommendationIds: [] };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const ids = (value: unknown) =>
+      Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+    return {
+      savedCollegeIds: ids(parsed.savedCollegeIds),
+      comparedCollegeIds: ids(parsed.comparedCollegeIds).slice(0, 3),
+      recommendationIds: ids(parsed.recommendationIds),
+    };
+  } catch {
+    return { savedCollegeIds: [], comparedCollegeIds: [], recommendationIds: [] };
+  }
+}
+
+function nextMessageId(messages: ConversationEntry[]): number {
+  return messages.reduce((max, message) => Math.max(max, message.id), 0) + 1;
+}
+
+function welcomeMessage(role: AudienceRole, profile: StudentProfile): ConversationEntry {
+  const returning = Boolean(profile.destination || profile.studentName);
+  const text = returning
+    ? `Welcome back${profile.studentName ? `, ${profile.studentName.split(' ')[0]}` : ''}. I've kept every answer you shared. Let's pick up where you left off — you can change any earlier answer at any time.`
+    : role === 'parent'
+      ? "Hi, I'm Juno. I'll help you and your student find universities and scholarships that fit — one question at a time. You can change any answer later."
+      : "Hi, I'm Juno. I'll build your admission plan one question at a time — universities, scholarships and next steps in one conversation. You can change any answer later.";
+  return { id: 1, role: 'juno', text, step: WELCOME_STEP };
+}
+
+function summaryCard(profile: StudentProfile, ctx: CounsellingContext): ConversationRichCard {
+  const sections = counsellingSummary(profile, ctx);
+  const items = sections
+    .flatMap((section) => section.rows)
+    .filter((row) => row.value && row.value !== 'Not provided')
+    .slice(0, 12)
+    .map((row) => ({ label: row.label, value: row.value }));
+  return {
+    kind: 'profile-fit-report',
+    title: 'Your requirements summary',
+    subtitle: 'Ask Juno matches live MeetUniversity records and Scholarship Engine awards against this profile.',
+    items,
+    note: 'Missing fields stay marked as unavailable. Edit any answer and the recommendations refresh.',
+  };
+}
+
+function summaryMessage(profile: StudentProfile, ctx: CounsellingContext): Omit<ConversationEntry, 'id'> {
+  return {
+    role: 'juno',
+    step: SUMMARY_STEP,
+    text: "That's everything I need. I've summarised your requirements and pulled live university and scholarship recommendations below.",
+    richCard: summaryCard(profile, ctx),
+  };
+}
+
+function questionMessage(step: CounsellingStep): Omit<ConversationEntry, 'id'> {
+  return {
+    role: 'juno',
+    text: step.question,
+    step: step.id,
+    chips: step.options?.map((option) => ({ label: option.label, value: option.value })),
+    multi: step.kind === 'multi',
+    input: step.kind === 'text' || step.kind === 'number'
+      ? {
+          type: step.kind === 'number' ? 'number' : 'text',
+          placeholder: step.placeholder || 'Type your answer',
+          submitLabel: 'Continue',
+        }
+      : undefined,
+  };
+}
+
+function progressLabel(percent: number, answered: number, total: number): string {
+  return `${percent}% complete · ${answered} of ${total} questions`;
+}
+
+export function ConversationalCounsellor({
+  mode,
+  role,
+  onRoleChange,
+  onSignupReady,
+  onOpenCompare,
+  onNavigate,
+  resumeProfile,
+  onResumeHandled,
+}: {
+  mode: 'guest' | 'account';
+  role: AudienceRole;
+  onRoleChange: (role: AudienceRole) => void;
+  onSignupReady?: (profile: StudentProfile, sessionId: string) => void;
+  onOpenCompare?: () => void;
+  onNavigate?: (key: 'colleges' | 'scholarships' | 'compare') => void;
+  resumeProfile?: StudentProfile;
+  onResumeHandled?: () => void;
+}) {
+  const { user, accountState, saveAccountState } = useAuth();
+  const isLocalDemo = Boolean(user?.id.startsWith('local-demo-'));
+  const bootRef = useRef(false);
+  const [boot] = useState(() => {
+    const stored = readCounsellingState();
+    const collections = readGuestCollections();
+    if (mode === 'account') {
+      const baseProfile = prepareCounsellingProfile(
+        resumeProfile ?? accountState?.profile ?? stored?.profile ?? readStoredCounsellingProfile(),
+      );
+      const conversation = Array.isArray(accountState?.conversation) && accountState.conversation.length > 0
+        ? accountState.conversation
+        : stored?.mode === 'account'
+          ? (stored.conversation as ConversationEntry[])
+          : [];
+      return {
+        profile: baseProfile,
+        messages: conversation,
+        saved: new Set(accountState?.savedCollegeIds ?? stored?.savedCollegeIds ?? []),
+        compareIds: accountState?.comparedCollegeIds ?? stored?.comparedCollegeIds ?? [],
+        recommendationIds: accountState?.recommendationIds ?? stored?.recommendationIds ?? collections.recommendationIds,
+        completed: stored?.mode === 'account' ? stored.completed : false,
+      };
+    }
+    if (stored?.mode === 'guest' && stored.conversation.length > 0) {
+      return {
+        profile: stored.profile,
+        messages: stored.conversation as ConversationEntry[],
+        saved: new Set(stored.savedCollegeIds),
+        compareIds: stored.comparedCollegeIds,
+        recommendationIds: stored.recommendationIds,
+        completed: stored.completed,
+      };
+    }
+    const rawProfile = stored?.profile ?? readStoredCounsellingProfile();
+    return {
+      profile: prepareCounsellingProfile(rawProfile),
+      messages: readStoredGuestConversation() as ConversationEntry[],
+      saved: new Set(stored?.savedCollegeIds ?? collections.savedCollegeIds),
+      compareIds: stored?.comparedCollegeIds ?? collections.comparedCollegeIds,
+      recommendationIds: stored?.recommendationIds ?? collections.recommendationIds,
+      completed: false,
+    };
+  });
+
+  const [profile, setProfile] = useState<StudentProfile>(boot.profile);
+  const [messages, setMessages] = useState<ConversationEntry[]>(boot.messages);
+  const [saved, setSaved] = useState<Set<string>>(boot.saved);
+  const [compareIds, setCompareIds] = useState<string[]>(boot.compareIds);
+  const [compareColleges, setCompareColleges] = useState<Record<string, College>>({});
+  const [recommendationIds, setRecommendationIds] = useState<string[]>(boot.recommendationIds);
+  const [completed, setCompleted] = useState(boot.completed);
+  const [editingStepId, setEditingStepId] = useState<string | null>(null);
+  const [answerError, setAnswerError] = useState('');
+  const [storageError, setStorageError] = useState('');
+  const [accountSaveError, setAccountSaveError] = useState('');
+  const [countryStatus, setCountryStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [countryReload, setCountryReload] = useState(0);
+  const [countries, setCountries] = useState<string[]>([]);
+  const [requirements, setRequirements] = useState<ProgrammeRequirements>(UNKNOWN_REQUIREMENTS);
+  const [fxRates, setFxRates] = useState<Record<string, number> | null>(() => getLiveFxRates());
+  const [fxStatus, setFxStatus] = useState<'loading' | 'ready' | 'unavailable'>(() => (getLiveFxRates() ? 'ready' : 'loading'));
+  const [budgetCurrency, setBudgetCurrency] = useState(() => boot.profile.budgetCurrency || 'INR');
+  const [showReview, setShowReview] = useState(false);
+  const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
+  const chatRef = useRef<HTMLDivElement | null>(null);
+  const accountSnapshotRef = useRef<AccountState | null>(null);
+  const latestStateRef = useRef<CounsellingPersistedState | null>(null);
+  const accountStateRef = useRef(accountState);
+  accountStateRef.current = accountState;
+
+  const ctx = useMemo<CounsellingContext>(() => ({
+    role,
+    countries,
+    requirements,
+    fxRates,
+  }), [role, countries, requirements, fxRates]);
+
+  const plan = useMemo(() => buildCounsellingPlan(profile, ctx), [profile, ctx]);
+  const progress = useMemo(() => getCounsellingProgress(profile, ctx), [profile, ctx]);
+  const summary = useMemo(() => counsellingSummary(profile, ctx), [profile, ctx]);
+  const nextStep = useMemo(() => plan.find((step) => !step.isAnswered(profile)) ?? null, [plan, profile]);
+  const activeStep = useMemo(() => {
+    if (editingStepId) {
+      const editing = plan.find((step) => step.id === editingStepId);
+      if (editing) return editing;
+    }
+    return nextStep;
+  }, [editingStepId, plan, nextStep]);
+
+  const activeQuestion = useMemo(() => {
+    if (!activeStep) return null;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role === 'juno' && message.step === activeStep.id) return message;
+    }
+    return null;
+  }, [activeStep, messages]);
+
+  const appendIfMissing = useCallback((step: CounsellingStep) => {
+    setMessages((previous) => {
+      if (previous.some((message) => message.role === 'juno' && message.step === step.id)) return previous;
+      return [...previous, { ...questionMessage(step), id: nextMessageId(previous) }];
+    });
+  }, []);
+
+  // ---- Live country list (MeetUniversity lookup, existing endpoint) ----
+  useEffect(() => {
+    let cancelled = false;
+    setCountryStatus('loading');
+    api.portal.lookup('countries')
+      .then((response) => {
+        if (cancelled) return;
+        const list = normalizeCountryLookupItems(Array.isArray(response?.items) ? response.items : []);
+        if (response?.enabled === false || response?.available === false || list.length === 0) {
+          setCountries([]);
+          setCountryStatus('unavailable');
+          return;
+        }
+        setCountries(list);
+        setCountryStatus('ready');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCountries([]);
+        setCountryStatus('unavailable');
+      });
+    return () => { cancelled = true; };
+  }, [countryReload]);
+
+  // ---- Live programme requirements for the academic pathway ----
+  useEffect(() => {
+    if (!profile.level || !profile.course) {
+      setRequirements(UNKNOWN_REQUIREMENTS);
+      return;
+    }
+    let cancelled = false;
+    api.portal.programmeRequirements({
+      destination: profile.destination || '',
+      location: profile.location || '',
+      level: profile.level,
+      course: profile.course,
+    }).then((response) => {
+      if (cancelled) return;
+      const flags = response?.requirements;
+      if (response?.enabled === false || response?.available === false || !flags) {
+        setRequirements(UNKNOWN_REQUIREMENTS);
+        return;
+      }
+      const extracted = extractProgrammeRequirements([], response.source || 'MeetUniversity');
+      setRequirements({
+        ...extracted,
+        ...flags,
+        source: response.source || extracted.source,
+      });
+    }).catch(() => {
+      if (!cancelled) setRequirements(UNKNOWN_REQUIREMENTS);
+    });
+    return () => { cancelled = true; };
+  }, [profile.level, profile.course, profile.destination, profile.location]);
+
+  // ---- Live FX rates for non-INR budgets ----
+  useEffect(() => {
+    let cancelled = false;
+    void loadLiveFxRates().then((fx) => {
+      if (cancelled) return;
+      if (fx?.available) {
+        setFxRates(fx.rates);
+        setFxStatus('ready');
+      } else {
+        setFxRates(null);
+        setFxStatus('unavailable');
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // ---- Boot: greet and ask the first unanswered question ----
+  useEffect(() => {
+    if (bootRef.current) return;
+    bootRef.current = true;
+    const bootCtx: CounsellingContext = {
+      role,
+      countries: [],
+      requirements,
+      fxRates,
+    };
+    const firstStep = getNextCounsellingStep(profile, bootCtx);
+    setMessages((previous) => {
+      if (previous.length === 0) {
+        const intro = welcomeMessage(role, profile);
+        return firstStep
+          ? [intro, { ...questionMessage(firstStep), id: 2 }]
+          : [intro, { ...summaryMessage(profile, bootCtx), id: 2 }];
+      }
+      if (!firstStep) {
+        return previous.some((message) => message.step === SUMMARY_STEP)
+          ? previous
+          : [...previous, { ...summaryMessage(profile, bootCtx), id: nextMessageId(previous) }];
+      }
+      return previous.some((message) => message.role === 'juno' && message.step === firstStep.id)
+        ? previous
+        : [...previous, { ...questionMessage(firstStep), id: nextMessageId(previous) }];
+    });
+    if (isCounsellingComplete(profile, bootCtx)) setCompleted(true);
+    if (resumeProfile) onResumeHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Ask the active question if it has no message yet (role switch, new branch).
+  useEffect(() => {
+    if (!bootRef.current || !activeStep || activeQuestion) return;
+    appendIfMissing(activeStep);
+  }, [activeStep, activeQuestion, appendIfMissing]);
+
+  // Completion: mark done and keep one summary message in the transcript.
+  useEffect(() => {
+    if (!bootRef.current) return;
+    if (activeStep) {
+      setCompleted(false);
+      return;
+    }
+    setCompleted(true);
+    setMessages((previous) => previous.some((message) => message.step === SUMMARY_STEP)
+      ? previous
+      : [...previous, { ...summaryMessage(profile, ctx), id: nextMessageId(previous) }]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStep, profile, ctx]);
+
+  // Scroll to the newest turn.
+  useEffect(() => {
+    const node = chatRef.current;
+    if (node) node.scrollTo?.({ top: node.scrollHeight, behavior: 'smooth' });
+  }, [messages.length]);
+
+  // ---- Persistence snapshot ----
+  const buildState = useCallback((): CounsellingPersistedState => ({
+    version: 2,
+    mode,
+    role,
+    profile,
+    conversation: messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      ...(message.step ? { step: message.step } : {}),
+    })),
+    completed,
+    savedCollegeIds: [...saved],
+    comparedCollegeIds: compareIds.slice(0, 3),
+    recommendationIds,
+    updatedAt: Date.now(),
+  }), [mode, role, profile, messages, completed, saved, compareIds, recommendationIds]);
+
+  useEffect(() => {
+    latestStateRef.current = buildState();
+  }, [buildState]);
+
+  // Guest persistence (localStorage only, no schema change).
+  useEffect(() => {
+    if (mode !== 'guest') return;
+    const timer = setTimeout(() => {
+      try {
+        const state = buildState();
+        saveCounsellingState(state);
+        mirrorGuestCounsellingState(state);
+        setStorageError('');
+      } catch {
+        setStorageError('Your browser could not save the latest answers. Check local storage availability and try again.');
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [mode, buildState]);
+
+  // Account persistence: account snapshot + journey + normalised profile tables.
+  const persistAccount = useCallback(async () => {
+    if (mode !== 'account' || !user) return;
+    const base = accountStateRef.current ?? emptyAccountState(role);
+    const snapshot: AccountState = {
+      ...base,
+      role,
+      profile,
+      conversation: messages,
+      savedCollegeIds: [...saved],
+      comparedCollegeIds: compareIds,
+      recommendationIds,
+    };
+    accountSnapshotRef.current = snapshot;
+    if (isLocalDemo) {
+      writeLocalDemoCounsellingState(buildState());
+      setAccountSaveError('');
+      return;
+    }
+    try {
+      await saveAccountState(snapshot);
+      setAccountSaveError('');
+    } catch {
+      setAccountSaveError('Your account changes could not be saved. Check your connection and retry.');
+      return;
+    }
+    void api.journey.save({
+      currentStep: getNextJourneyStep(profile),
+      completedSteps: getCompletedJourneySteps(profile).join(','),
+      journeyStatus: completed ? 'completed' : 'in_progress',
+    }).catch(() => {});
+    void api.profile.update(buildChatProfileUpdate(profile)).catch(() => {});
+    void api.profile.updatePreferences(buildChatPreferencesUpdate(profile)).catch(() => {});
+  }, [
+    mode, user, role, profile, messages, saved, compareIds, recommendationIds,
+    completed, isLocalDemo, saveAccountState, buildState,
+  ]);
+
+  useEffect(() => {
+    if (mode !== 'account' || !user || !bootRef.current) return;
+    const timer = setTimeout(() => { void persistAccount(); }, 800);
+    return () => clearTimeout(timer);
+  }, [mode, user, persistAccount]);
+
+  // Flush on unmount so navigating away never loses the latest answer.
+  useEffect(() => () => {
+    if (mode === 'guest') {
+      const state = latestStateRef.current;
+      if (!state) return;
+      try {
+        saveCounsellingState(state);
+        mirrorGuestCounsellingState(state);
+      } catch {
+        /* the next visit keeps the previous saved snapshot */
+      }
+      return;
+    }
+    const snapshot = accountSnapshotRef.current;
+    if (snapshot && user && !isLocalDemo) void saveAccountState(snapshot).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- Answer handling (typed, chips and voice share this path) ----
+  const answer = useCallback((input: CounsellingAnswerInput): boolean => {
+    const step = activeStep;
+    if (!step) return false;
+    const result = step.apply(profile, input, ctx);
+    if (!result.ok) {
+      setAnswerError(result.error);
+      return false;
+    }
+    const display = step.answerText(result.profile) || input.value || (input.skipped ? 'Skip for now' : '');
+    setAnswerError('');
+    setEditingStepId(null);
+    setProfile(result.profile);
+    if (result.profile.budgetCurrency && step.currencyPicker) {
+      setBudgetCurrency(result.profile.budgetCurrency);
+    }
+    setMessages((previous) => [
+      ...previous,
+      { id: nextMessageId(previous), role: 'user', text: display || 'Skip for now', step: step.id },
+    ]);
+    return true;
+  }, [activeStep, profile, ctx]);
+
+  const onVoiceTranscript = useCallback((transcript: string): boolean => {
+    if (!activeStep) return false;
+    const options = activeStep.options ?? [];
+    if (activeStep.kind === 'single' && options.length > 0) {
+      const match = matchSpokenChoice(transcript, options);
+      if (match) return answer({ value: match.value });
+      if (activeStep.allowCustom) return answer({ value: transcript });
+      setAnswerError('I could not match that to one of the choices. Pick an option or type your answer.');
+      return false;
+    }
+    if (activeStep.kind === 'multi') {
+      const matches = matchSpokenChoices(transcript, options);
+      if (matches.length > 0) {
+        const values = matches.map((match) => match.value);
+        return answer({ values, value: values.join(', ') });
+      }
+      if (activeStep.allowCustom) return answer({ value: transcript });
+      setAnswerError('I could not match that to the choices shown. Select them below or type your answer.');
+      return false;
+    }
+    if (activeStep.kind === 'number') {
+      const numeric = transcript.match(/-?\d[\d,.]*/);
+      if (!numeric) {
+        setAnswerError('Please say or type an amount.');
+        return false;
+      }
+      return answer({ value: numeric[0], currency: budgetCurrency });
+    }
+    return answer({ value: transcript });
+  }, [activeStep, answer, budgetCurrency]);
+
+  const beginEdit = useCallback((stepId: string) => {
+    const step = findCounsellingStep(profile, stepId, ctx);
+    if (!step) {
+      setAnswerError('That answer is no longer part of your current plan. Finish the current question first.');
+      return;
+    }
+    setEditingStepId(stepId);
+    setAnswerError('');
+    setShowReview(false);
+    setMessages((previous) => [
+      ...previous,
+      {
+        id: nextMessageId(previous),
+        role: 'juno',
+        text: `No problem — let's update that. ${step.question}`,
+        step: step.id,
+        chips: step.options?.map((option) => ({ label: option.label, value: option.value })),
+        multi: step.kind === 'multi',
+        input: step.kind === 'text' || step.kind === 'number'
+          ? {
+              type: step.kind === 'number' ? 'number' : 'text',
+              placeholder: step.placeholder || 'Type your answer',
+              submitLabel: 'Continue',
+            }
+          : undefined,
+      },
+    ]);
+  }, [profile, ctx]);
+
+  const startOver = useCallback(() => {
+    if (!window.confirm('Clear your answers and start the conversation again? Your saved colleges stay saved.')) return;
+    const fresh = emptyCounsellingProfile();
+    const freshCtx: CounsellingContext = { role, countries, requirements, fxRates };
+    const firstStep = getNextCounsellingStep(fresh, freshCtx);
+    setProfile(fresh);
+    setEditingStepId(null);
+    setAnswerError('');
+    setCompleted(false);
+    setRecommendationIds([]);
+    setCompareIds([]);
+    setCompareColleges({});
+    clearCounsellingState();
+    setMessages([
+      welcomeMessage(role, fresh),
+      ...(firstStep ? [{ ...questionMessage(firstStep), id: 2 }] : []),
+    ]);
+  }, [role, countries, requirements, fxRates]);
+
+  const startSignup = () => {
+    if (!onSignupReady) return;
+    try {
+      const state = buildState();
+      saveCounsellingState(state);
+      mirrorGuestCounsellingState(state);
+      setStorageError('');
+    } catch {
+      setStorageError('Your answers could not be saved before signup. Check local storage and try again.');
+      return;
+    }
+    onSignupReady(profile, createCounsellingSessionId());
+  };
+
+  const toggleSave = async (college: College) => {
+    const id = college.id;
+    const next = new Set(saved);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSaved(next);
+    if (mode !== 'account' || !user || isLocalDemo) return;
+    try {
+      if (next.has(id)) {
+        await api.colleges.save(id);
+      } else {
+        const response = await api.colleges.saved();
+        const record = response.saved.find((item) => item.collegeId === id);
+        if (record) await api.colleges.remove(record.id);
+      }
+    } catch {
+      setAccountSaveError('Could not update your saved universities. Check your connection and retry.');
+    }
+  };
+
+  const toggleCompare = (college: College) => {
+    setCompareColleges((previous) => ({ ...previous, [college.id]: college }));
+    setCompareIds((previous) => {
+      if (previous.includes(college.id)) return previous.filter((id) => id !== college.id);
+      return previous.length >= 3 ? previous : [...previous, college.id];
+    });
+  };
+
+  const openCompare = () => {
+    if (!onOpenCompare) return;
+    const state = buildState();
+    const snapshot: AccountState = {
+      ...(accountStateRef.current ?? emptyAccountState(role)),
+      role,
+      profile,
+      conversation: messages,
+      savedCollegeIds: [...saved],
+      comparedCollegeIds: compareIds,
+      recommendationIds,
+    };
+    accountSnapshotRef.current = snapshot;
+    if (isLocalDemo) {
+      writeLocalDemoCounsellingState(state);
+      onOpenCompare();
+      return;
+    }
+    void saveAccountState(snapshot).catch(() => {}).finally(() => onOpenCompare());
+  };
+
+  const retryFx = async () => {
+    setFxStatus('loading');
+    const fx = await loadLiveFxRates();
+    if (fx?.available) {
+      setFxRates(fx.rates);
+      setFxStatus('ready');
+    } else {
+      setFxRates(null);
+      setFxStatus('unavailable');
+    }
+  };
+
+  const handleRecommendationsLoaded = useCallback((ids: string[]) => {
+    setRecommendationIds((previous) => (previous.length === ids.length && previous.every((id, index) => id === ids[index]) ? previous : ids));
+  }, []);
+
+  const isActiveQuestion = (message: ConversationEntry) =>
+    Boolean(activeStep && activeQuestion && message.id === activeQuestion.id);
+
+  const activeIndex = activeQuestion
+    ? messages.findIndex((message) => message.id === activeQuestion.id)
+    : -1;
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-5">
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
+            <Sparkles className="size-3.5" /> Ask Juno counselling
+          </p>
+          <h1 className="mt-1 font-serif text-3xl leading-tight text-neutral-900 sm:text-4xl">
+            Your admission plan, one question at a time
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm text-neutral-600">
+            Tell Juno about your studies, preferences and budget in one conversation. The next question adapts to your
+            last answer, and every answer stays editable.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={role === 'parent' ? 'amber' : 'indigo'}>
+            {role === 'parent' ? 'Parent perspective' : 'Student perspective'}
+          </Badge>
+          <button
+            type="button"
+            onClick={() => setPendingRole(role === 'student' ? 'parent' : 'student')}
+            className="rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
+          >
+            Switch to {role === 'student' ? 'parent' : 'student'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowReview((value) => !value)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600 lg:hidden"
+          >
+            <Pencil className="size-3" /> Review answers
+          </button>
+        </div>
+      </div>
+
+      {(storageError || accountSaveError) && (
+        <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            {storageError || accountSaveError}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setStorageError('');
+              setAccountSaveError('');
+              void persistAccount();
+            }}
+            className="shrink-0 text-xs font-semibold underline"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_310px]">
+        <div className="min-w-0 space-y-4">
+          {/* Progress */}
+          <Card className="p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-neutral-800">
+                  {completed ? 'Plan complete' : `Question ${Math.min(progress.answered + 1, progress.total)} of ${progress.total}`}
+                </p>
+                <p className="text-xs text-neutral-500">
+                  {completed
+                    ? 'Review your summary and recommendations below.'
+                    : 'Juno only asks what is needed for your plan.'}
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-indigo-600">{progressLabel(progress.percent, progress.answered, progress.total)}</span>
+            </div>
+            <div
+              className="mt-3 h-2 overflow-hidden rounded-full bg-neutral-100"
+              role="progressbar"
+              aria-valuenow={progress.percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Conversation progress"
+            >
+              <div
+                className="h-full rounded-full bg-indigo-600 transition-all duration-500"
+                style={{ width: `${progress.percent}%` }}
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-neutral-400">
+              <span>Study information</span>
+              <span>·</span>
+              <span>Study preferences</span>
+              <span>·</span>
+              <span>Further details</span>
+              <span>·</span>
+              <span>Recommendations</span>
+            </div>
+          </Card>
+
+          <VoiceAssistant
+            latestMessage={activeQuestion ? { id: activeQuestion.id, text: activeQuestion.text } : null}
+            onTranscript={onVoiceTranscript}
+          />
+
+          {/* Chat transcript */}
+          <div
+            ref={chatRef}
+            className="smooth-scroll flex max-h-[620px] min-h-[360px] flex-col gap-5 overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5"
+            aria-live="polite"
+          >
+            {messages.map((message, index) => {
+              const current = isActiveQuestion(message);
+              return (
+                <div
+                  key={message.id}
+                  className={`flex gap-3 animate-rise ${message.role === 'user' ? 'flex-row-reverse' : ''}`}
+                >
+                  <div
+                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-semibold ${
+                      message.role === 'juno' ? 'bg-indigo-600 text-white' : 'bg-neutral-200 text-neutral-600'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {message.role === 'juno' ? <Bot className="size-4" /> : 'You'}
+                  </div>
+                  <div className="flex max-w-[88%] min-w-0 flex-col gap-3">
+                    {message.text && (
+                      <div
+                        className={`whitespace-pre-line rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                          message.role === 'juno'
+                            ? 'rounded-tl-sm bg-indigo-50 text-neutral-800'
+                            : 'rounded-tr-sm bg-neutral-100 text-neutral-800'
+                        }`}
+                      >
+                        {message.text}
+                      </div>
+                    )}
+
+                    {message.richCard && (
+                      <SummaryEvidence card={message.richCard} />
+                    )}
+
+                    {current && activeStep && (
+                      <AnswerPanel
+                        key={`${activeStep.id}-${message.id}`}
+                        step={activeStep}
+                        profile={profile}
+                        error={answerError}
+                        countryStatus={countryStatus}
+                        currency={budgetCurrency}
+                        onCurrencyChange={setBudgetCurrency}
+                        fxStatus={fxStatus}
+                        onRetryFx={() => void retryFx()}
+                        onRetryCountries={() => setCountryReload((value) => value + 1)}
+                        onAnswer={answer}
+                      />
+                    )}
+
+                    {!current && message.role === 'juno' && message.step === SUMMARY_STEP && index === messages.length - 1 && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600">
+                        <CheckCircle2 className="size-3.5" /> Plan ready
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Bottom actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={startOver}
+                className="inline-flex items-center gap-1 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
+              >
+                <RotateCcw className="size-3" /> Start over
+              </button>
+              {activeIndex >= 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-neutral-100 px-3 py-1.5 text-[11px] text-neutral-500">
+                  Answers save automatically
+                </span>
+              )}
+            </div>
+            {completed && onSignupReady && (
+              <Button onClick={startSignup} className="gap-1.5">
+                Save my plan <ArrowRight className="size-4" />
+              </Button>
+            )}
+          </div>
+
+          {completed && activeStep === null && (
+            <div id="counselling-results" className="scroll-mt-20">
+              <CounsellingResults
+                profile={profile}
+                role={role}
+                mode={mode}
+                summary={summary}
+                saved={saved}
+                onToggleSave={(college) => void toggleSave(college)}
+                compareIds={compareIds}
+                onToggleCompare={toggleCompare}
+                onClearCompare={() => setCompareIds([])}
+                compareColleges={compareColleges}
+                onStartSignup={mode === 'guest' ? startSignup : undefined}
+                onEditAnswer={beginEdit}
+                onRecommendationsLoaded={handleRecommendationsLoaded}
+                onOpenCompare={onOpenCompare ? openCompare : undefined}
+                onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
+                onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Review panel */}
+        <aside className={`${showReview ? 'block' : 'hidden'} lg:sticky lg:top-4 lg:block`}>
+          <Card className="p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
+                <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReview(false)}
+                className="rounded-full px-2 py-1 text-xs text-neutral-400 hover:text-neutral-600 lg:hidden"
+                aria-label="Close review"
+              >
+                <ChevronDown className="size-4" />
+              </button>
+            </div>
+            <div className="mt-3 space-y-4">
+              {summary.map((section) => (
+                <section key={section.title}>
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">{section.title}</h3>
+                  <dl className="mt-1.5 space-y-1.5">
+                    {section.rows.length === 0 && (
+                      <p className="text-xs text-neutral-400">Not collected yet.</p>
+                    )}
+                    {section.rows.map((row) => (
+                      <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg px-1 py-0.5 hover:bg-neutral-50">
+                        <div className="min-w-0">
+                          <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                          <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                        </div>
+                        {row.stepId && (
+                          <button
+                            type="button"
+                            onClick={() => beginEdit(row.stepId!)}
+                            className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-white hover:text-indigo-600"
+                            aria-label={`Edit ${row.label}`}
+                          >
+                            <Pencil className="size-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              ))}
+            </div>
+            <div className="mt-4 rounded-xl bg-indigo-50/70 p-3 text-[11px] leading-relaxed text-indigo-900">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <Wallet className="size-3.5" /> How matching works
+              </p>
+              <p className="mt-1">
+                Universities come from MeetUniversity and scholarships from the Scholarship Engine. Ask Juno compares
+                their published fields with your profile and shows missing information as unavailable.
+              </p>
+            </div>
+            {completed && (
+              <a
+                href="#counselling-results"
+                className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <GraduationCap className="size-3.5" /> View recommendations
+              </a>
+            )}
+          </Card>
+        </aside>
+      </div>
+
+      {/* Role switch confirmation */}
+      {pendingRole && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-neutral-900/40 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="counselling-role-title"
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <h2 id="counselling-role-title" className="text-lg font-semibold text-neutral-800">
+              Switch to the {pendingRole} perspective?
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-neutral-600">
+              Your student's admissions profile and saved universities stay in place. Juno only asks for the extra
+              details needed from this perspective.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingRole(null)}
+                className="rounded-full border border-neutral-300 px-4 py-2 text-sm font-medium text-neutral-700"
+              >
+                Keep current role
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRoleChange(pendingRole);
+                  setPendingRole(null);
+                }}
+                className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Continue as {pendingRole === 'parent' ? 'Parent' : 'Student'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SummaryEvidence({ card }: { card: ConversationRichCard }) {
+  return (
+    <div className="rounded-2xl border border-indigo-100 bg-white p-4 shadow-xs">
+      <h3 className="text-sm font-semibold text-neutral-800">{card.title}</h3>
+      {card.subtitle && <p className="mt-0.5 text-xs text-neutral-500">{card.subtitle}</p>}
+      {card.items && card.items.length > 0 && (
+        <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+          {card.items.map((item) => (
+            <div key={item.label} className="rounded-xl border border-neutral-100 bg-neutral-50/70 px-3 py-2">
+              <dt className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400">{item.label}</dt>
+              <dd className="mt-0.5 break-words text-xs text-neutral-800">{item.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {card.note && (
+        <p className="mt-2 rounded-lg bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900">{card.note}</p>
+      )}
+    </div>
+  );
+}
