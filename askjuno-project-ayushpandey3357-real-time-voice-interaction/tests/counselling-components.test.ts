@@ -230,7 +230,7 @@ test('the results page renders the summary and both loading sections before data
   assert.match(html, /University recommendations/);
   assert.match(html, /Scholarship recommendations/);
   assert.match(html, /Live MeetUniversity records/);
-  assert.match(html, /Live awards from the scholarship feed/);
+  assert.match(html, /live catalogue is ranked/i);
   assert.match(html, /Create my free account/);
   assert.match(html, /annual tuition budget|Annual tuition budget/i);
 });

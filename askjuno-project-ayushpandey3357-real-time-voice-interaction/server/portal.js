@@ -21,6 +21,14 @@ const TIMEOUT_MS = Number(process.env.MEETUNIVERSITY_TIMEOUT_MS) || 15000;
 const CACHE_TTL_MS = Number(process.env.MEETUNIVERSITY_CACHE_TTL_MS) || 5 * 60 * 1000;
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 5;
+// Discovery reads a wider slice of the same /courses endpoint. The provider
+// caps pages per request set; we keep this configurable and report when the
+// upstream total is larger than what was fetched.
+const DISCOVERY_MAX_PAGES = Math.min(
+  40,
+  Math.max(1, Number(process.env.MEETUNIVERSITY_DISCOVERY_MAX_PAGES) || 10),
+);
+const COURSE_FETCH_CONCURRENCY = 4;
 const INDIA_COUNTRY = 'India';
 const UNIVERSITY_COURSE_CONCURRENCY = 4;
 const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
@@ -677,27 +685,91 @@ async function fetchAllUniversities() {
   }
 }
 
-async function fetchCoursesRawWithMeta(params) {
-  const rows = [];
+async function fetchCoursesRawWithMeta(params, options = {}) {
+  const requestedMax = Number(options.maxPages);
+  const maxPages = Math.min(
+    40,
+    Math.max(1, Math.floor(Number.isFinite(requestedMax) && requestedMax > 0 ? requestedMax : MAX_PAGES)),
+  );
+
+  const first = await authorizedGet('/courses', {
+    ...params,
+    limit: PAGE_LIMIT,
+    offset: 0,
+    sort: 'name',
+  });
+  const firstItems = Array.isArray(first?.items) ? first.items : [];
   let upstreamTotal = null;
-  let lastPageFull = false;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const data = await authorizedGet('/courses', {
-      ...params,
-      limit: PAGE_LIMIT,
-      offset: page * PAGE_LIMIT,
-      sort: 'name',
-    });
-    const items = Array.isArray(data?.items) ? data.items : [];
-    rows.push(...items);
-    const total = Number(data?.total);
-    if (Number.isFinite(total) && total >= 0) upstreamTotal = total;
-    lastPageFull = items.length >= PAGE_LIMIT;
-    if (items.length < PAGE_LIMIT) break;
-    if (Number.isFinite(total) && rows.length >= total) break;
+  const firstTotal = Number(first?.total);
+  if (Number.isFinite(firstTotal) && firstTotal >= 0) upstreamTotal = firstTotal;
+
+  const pageResults = new Map([[0, firstItems]]);
+  const pageErrors = [];
+  let lastPageFull = firstItems.length >= PAGE_LIMIT;
+  let requestedPages = 1;
+
+  const targetPages = upstreamTotal != null
+    ? Math.min(maxPages, Math.max(1, Math.ceil(upstreamTotal / PAGE_LIMIT)))
+    : (lastPageFull ? maxPages : 1);
+  const queue = [];
+  for (let page = 1; page < targetPages; page += 1) queue.push(page);
+
+  let exhausted = !lastPageFull;
+  const worker = async () => {
+    while (queue.length > 0 && !exhausted) {
+      const page = queue.shift();
+      requestedPages += 1;
+      try {
+        const data = await authorizedGet('/courses', {
+          ...params,
+          limit: PAGE_LIMIT,
+          offset: page * PAGE_LIMIT,
+          sort: 'name',
+        });
+        const items = Array.isArray(data?.items) ? data.items : [];
+        pageResults.set(page, items);
+        const total = Number(data?.total);
+        if (Number.isFinite(total) && total >= 0) upstreamTotal = total;
+        if (items.length < PAGE_LIMIT) exhausted = true;
+      } catch (error) {
+        pageErrors.push({ page: page + 1, message: String(error?.message || 'page failed') });
+      }
+    }
+  };
+  if (queue.length > 0) {
+    await Promise.all(
+      Array.from({ length: Math.min(COURSE_FETCH_CONCURRENCY, queue.length) }, () => worker()),
+    );
   }
-  const complete = upstreamTotal != null ? rows.length >= upstreamTotal : !lastPageFull;
-  return { rows, upstreamTotal, fetchedCourses: rows.length, complete };
+
+  // Keep page order stable even though pages are fetched concurrently.
+  // Duplicate course ids are removed later by dedupeCourseRows().
+  const fetched = [];
+  for (let page = 0; page < targetPages; page += 1) {
+    const items = pageResults.get(page);
+    if (Array.isArray(items)) fetched.push(...items);
+  }
+  const uniqueIds = new Set(
+    fetched
+      .map((row) => (row && row.id != null && String(row.id).trim() ? `id:${String(row.id).trim()}` : ''))
+      .filter(Boolean),
+  );
+  const complete = pageErrors.length === 0 && (
+    upstreamTotal != null
+      ? uniqueIds.size >= upstreamTotal
+      : !lastPageFull
+  );
+  return {
+    rows: fetched,
+    upstreamTotal,
+    fetchedCourses: fetched.length,
+    uniqueCourses: uniqueIds.size,
+    complete,
+    partial: pageErrors.length > 0,
+    pageErrors,
+    requestedPages,
+    maxPages,
+  };
 }
 
 async function fetchCoursesRaw(params) {
@@ -816,18 +888,35 @@ function courseMatchesSelection(course, profile) {
   return levelOk && courseOk;
 }
 
-async function loadPortalColleges(profile = {}) {
+async function loadPortalColleges(profile = {}, options = {}) {
+  const globalDiscovery = options.globalDiscovery === true;
   if (!meetUniversityEnabled()) {
-    return { colleges: [], meta: { upstreamTotal: null, fetchedCourses: 0, complete: false } };
+    return {
+      colleges: [],
+      meta: {
+        upstreamTotal: null,
+        fetchedCourses: 0,
+        complete: false,
+        globalDiscovery,
+        partial: false,
+        pageErrors: [],
+      },
+    };
   }
 
   // Country availability comes from the portal itself. Fetch the live list so
   // unsupported countries are never requested or shown. If the portal cannot
   // provide it, no international country is requested.
-  const supportedCountries = await fetchSupportedPortalCountries().catch(() => []);
+  // A global query has no country filter, so it does not need the country
+  // lookup; avoid an unrelated upstream call.
+  const supportedCountries = globalDiscovery
+    ? []
+    : await fetchSupportedPortalCountries().catch(() => []);
 
   const params = {
-    country: mapPortalCountryFilter(profile.destination, profile.location, supportedCountries),
+    country: globalDiscovery
+      ? ''
+      : mapPortalCountryFilter(profile.destination, profile.location, supportedCountries),
     level: LEVEL_TO_PORTAL[profile.level] || '',
     subject: (profile.course && profile.course !== 'Other') ? profile.course : '',
   };
@@ -836,15 +925,21 @@ async function loadPortalColleges(profile = {}) {
   if (profile.destination === 'India') {
     params.country = ['India'];
   }
+  // Global discovery deliberately drops the country restriction. The provider
+  // ignores /courses?country= anyway, so this is the complete global row set
+  // for the selected level and subject, not a preferred-country subset.
+  if (globalDiscovery && profile.destination !== 'India') {
+    params.country = '';
+  }
 
-  // Cache key covers every input that changes the result set: the portal query,
-  // the questionnaire destination, level and course. Raw location text is not
-  // stored in the key; it already shapes params.country.
+  // Cache key covers every input that changes the result set. In global mode
+  // the preferred-country/location text must not create duplicate catalogues.
   const key = JSON.stringify({
+    globalDiscovery,
     destination: profile.destination || '',
     level: profile.level || '',
     course: profile.course || '',
-    country: params.country || '',
+    country: globalDiscovery ? '' : (params.country || ''),
     portalLevel: params.level || '',
     subject: params.subject || '',
   });
@@ -853,8 +948,14 @@ async function loadPortalColleges(profile = {}) {
       .map((s) => toMuCountry(String(s).trim()))
       .filter(Boolean)
     : [];
-  const wantsIndia = selectedCountries.includes(INDIA_COUNTRY);
-  const indiaOnly = wantsIndia && selectedCountries.every((country) => country === INDIA_COUNTRY);
+  const wantsIndia = globalDiscovery
+    ? profile.destination === 'Both' || profile.destination === 'India'
+    : selectedCountries.includes(INDIA_COUNTRY);
+  const indiaOnly = wantsIndia && (
+    globalDiscovery
+      ? profile.destination === 'India'
+      : selectedCountries.every((country) => country === INDIA_COUNTRY)
+  );
 
   const cached = cacheGet(key);
   if (cached && Array.isArray(cached.colleges)) return cached;
@@ -868,15 +969,16 @@ async function loadPortalColleges(profile = {}) {
   // with the international result set.
   let coursePage;
   let indiaPage = null;
+  const courseOptions = { maxPages: globalDiscovery ? DISCOVERY_MAX_PAGES : MAX_PAGES };
   if (indiaOnly) {
     coursePage = await fetchIndiaCourses();
   } else if (wantsIndia) {
     [coursePage, indiaPage] = await Promise.all([
-      fetchCoursesRawWithMeta(params),
+      fetchCoursesRawWithMeta(params, courseOptions),
       fetchIndiaCourses(),
     ]);
   } else {
-    coursePage = await fetchCoursesRawWithMeta(params);
+    coursePage = await fetchCoursesRawWithMeta(params, courseOptions);
   }
   let rows = indiaPage ? dedupeCourseRows(coursePage.rows.concat(indiaPage.rows)) : dedupeCourseRows(coursePage.rows);
 
@@ -946,8 +1048,9 @@ async function loadPortalColleges(profile = {}) {
       .filter((college) => Array.isArray(college.courseDetails) && college.courseDetails.length > 0);
   }
 
-  // Filter by selected countries (course endpoint does not reliably filter).
-  if (selectedCountries.length > 0) {
+  // Filter by selected countries for the existing filtered results views.
+  // Global discovery keeps every supported country and ranks preferences later.
+  if (!globalDiscovery && selectedCountries.length > 0) {
     colleges = colleges.filter((college) => selectedCountries.includes(toMuCountry(college.country)));
   }
 
@@ -980,8 +1083,15 @@ async function loadPortalColleges(profile = {}) {
     upstreamTotal: coursePage.upstreamTotal,
     fetchedCourses: rows.length,
     complete: Boolean(coursePage.complete) && (!indiaPage || indiaPage.complete),
-    maxPages: MAX_PAGES,
+    maxPages: coursePage.maxPages ?? (globalDiscovery ? DISCOVERY_MAX_PAGES : MAX_PAGES),
     pageLimit: PAGE_LIMIT,
+    globalDiscovery,
+    partial: Boolean(coursePage.partial) || Boolean(indiaPage && indiaPage.partial),
+    pageErrors: [
+      ...(Array.isArray(coursePage.pageErrors) ? coursePage.pageErrors : []),
+      ...(indiaPage && Array.isArray(indiaPage.pageErrors) ? indiaPage.pageErrors : []),
+    ],
+    requestedPages: coursePage.requestedPages ?? 1,
   };
   const result = { colleges, meta };
   cacheSet(key, result);
@@ -1054,7 +1164,9 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
       dataset: { source: 'MeetUniversity', complete: false, upstreamTotal: null, fetchedCourses: 0 },
     };
   }
-  const { colleges, meta } = await loadPortalColleges(profile);
+  const { colleges, meta } = await loadPortalColleges(profile, {
+    globalDiscovery: options.globalDiscovery === true,
+  });
   const fxRates = options.fxRates && typeof options.fxRates === 'object' ? options.fxRates : null;
   const country = String(options.country || '').trim();
   const programmeRaw = String(options.programme || '').trim();
@@ -1134,6 +1246,10 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
       fetchedCourses: meta.fetchedCourses,
       maxPages: meta.maxPages,
       pageLimit: meta.pageLimit,
+      globalDiscovery: Boolean(meta.globalDiscovery),
+      partial: Boolean(meta.partial),
+      pageErrors: Array.isArray(meta.pageErrors) ? meta.pageErrors : [],
+      requestedPages: meta.requestedPages ?? 1,
     },
   };
 }

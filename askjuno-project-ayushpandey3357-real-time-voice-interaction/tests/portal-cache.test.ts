@@ -127,3 +127,28 @@ test('guest and authenticated requests with equal inputs share only public catal
     accountResult.items.map((college: any) => college.id),
   );
 });
+
+test('global discovery caches one catalogue across preferred locations and keeps every country', async () => {
+  const rows = [...ROWS, row(5, 504, 'American Business University', 'United States', 'MSc Management')];
+  const requests = mockPortal(rows);
+  const canada = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Canada', level: "Master's", course: 'Management' },
+    { globalDiscovery: true, page: 1, pageSize: 10 },
+  );
+  assert.ok(canada.items.some((college: any) => college.country === 'United States'));
+  const courseCalls = requests.filter((entry) => entry.includes('/courses')).length;
+
+  const usa = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'United States', level: "Master's", course: 'Management' },
+    { globalDiscovery: true, page: 1, pageSize: 10 },
+  );
+  assert.deepEqual(
+    usa.items.map((college: any) => college.id).sort(),
+    canada.items.map((college: any) => college.id).sort(),
+  );
+  assert.equal(
+    requests.filter((entry) => entry.includes('/courses')).length,
+    courseCalls,
+    'the preferred-country text does not create a second global catalogue',
+  );
+});

@@ -647,3 +647,95 @@ test('long course names that look identical after truncation collapse into one r
   assert.equal(names.length, 1);
   assert.equal(names[0].length, 120);
 });
+
+test('global discovery ignores preferred countries and reads every provider page', async () => {
+  const specs: RowSpec[] = Array.from({ length: 30 }, (_, index) => ({
+    id: 5000 + index,
+    university: `Global University ${String(index + 1).padStart(2, '0')}`,
+    country: ['Canada', 'Germany', 'Australia', 'United Kingdom', 'United States'][index % 5],
+    programme: 'MSc Computer Science',
+    subject: 'Computer Science',
+    fee: 12000,
+    currency: 'USD',
+  }));
+  const requests = mockPortal(specs);
+  const profile = {
+    destination: 'Abroad',
+    location: 'Canada',
+    level: "Master's",
+    course: 'Computer Science',
+  };
+
+  const first = await fetchPortalUniversityResults(profile, {
+    globalDiscovery: true,
+    page: 1,
+    pageSize: 50,
+  });
+
+  assert.equal(first.total, 30);
+  assert.equal(first.totalPages, 1);
+  assert.equal(first.items.length, 30);
+  assert.equal(first.dataset.globalDiscovery, true);
+  assert.equal(first.dataset.complete, true);
+  assert.deepEqual(
+    [...new Set(first.items.map((college: any) => college.country))].sort(),
+    ['Australia', 'Canada', 'Germany', 'United Kingdom', 'United States'],
+  );
+  // The preferred country is not sent as a /courses country filter.
+  assert.ok(requests.some((entry) => entry.includes('/courses')));
+  assert.ok(!requests.some((entry) => entry.includes('/courses') && /(?:^|&)country=/.test(entry)));
+});
+
+test('global discovery follows provider pagination instead of stopping at the first page', async () => {
+  const specs: RowSpec[] = Array.from({ length: 230 }, (_, index) => ({
+    id: 7000 + index,
+    university: `Paged University ${String(index + 1).padStart(3, '0')}`,
+    country: index % 2 === 0 ? 'Germany' : 'Canada',
+    programme: 'MSc Data Science',
+    subject: 'Computer Science',
+    fee: 12000,
+    currency: 'EUR',
+  }));
+  const requests = mockPortal(specs);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' },
+    { globalDiscovery: true, page: 1, pageSize: 50 },
+  );
+
+  assert.equal(result.total, 230);
+  assert.equal(result.totalPages, 5);
+  assert.equal(result.items.length, 50);
+  assert.equal(result.dataset.fetchedCourses, 230);
+  assert.equal(result.dataset.complete, true);
+  assert.ok(requests.some((entry) => entry.includes('offset=0')));
+  assert.ok(requests.some((entry) => entry.includes('offset=200')));
+
+  const last = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' },
+    { globalDiscovery: true, page: 5, pageSize: 50 },
+  );
+  assert.equal(last.items.length, 30);
+});
+
+test('global discovery reports a partial dataset when the provider total exceeds its page cap', async () => {
+  const specs: RowSpec[] = Array.from({ length: 250 }, (_, index) => ({
+    id: 9000 + index,
+    university: `Capped University ${String(index + 1).padStart(3, '0')}`,
+    country: index % 2 === 0 ? 'Canada' : 'Germany',
+    programme: 'MSc Computer Science',
+    subject: 'Computer Science',
+    fee: 10000,
+    currency: 'USD',
+  }));
+  mockPortal(specs, { reportedTotal: 2500 });
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' },
+    { globalDiscovery: true, page: 1, pageSize: 50 },
+  );
+
+  assert.equal(result.dataset.globalDiscovery, true);
+  assert.equal(result.dataset.complete, false);
+  assert.equal(result.dataset.upstreamTotal, 2500);
+  assert.equal(result.dataset.maxPages, 10);
+  assert.equal(result.dataset.fetchedCourses, 250);
+});

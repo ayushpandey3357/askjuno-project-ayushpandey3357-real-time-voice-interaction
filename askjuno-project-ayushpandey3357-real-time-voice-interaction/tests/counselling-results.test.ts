@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   NOT_LISTED,
   buildUniversityCard,
+  buildUniversityCards,
   matchCatalogueScholarship,
+  rankUniversityRecommendations,
   parseScholarshipDeadline,
   rankCatalogueScholarships,
 } from '../src/lib/counsellingResults.ts';
@@ -200,4 +202,129 @@ test('a missing official link is flagged instead of linked', () => {
     new Date('2026-12-28T00:00:00.000Z'),
   );
   assert.ok(match.reasons.some((reason) => /official application link/i.test(reason)));
+});
+
+test('global university ranking returns three disjoint best, preferred and global sections', () => {
+  const countries = ['Canada', 'Germany', 'Australia', 'United Kingdom'];
+  const colleges = Array.from({ length: 16 }, (_, index) => university({
+    id: `portal-${index + 1}`,
+    name: `University ${String(index + 1).padStart(2, '0')}`,
+    country: countries[index % countries.length],
+    annualFees: 20000 + index * 500,
+    courseDetails: [{
+      name: 'MSc Computer Science',
+      level: "Master's" as const,
+      duration: '2 years',
+      fee: 20000 + index * 500,
+      currency: 'CAD',
+    }],
+  }));
+  const profile: StudentProfile = {
+    ...PROFILE,
+    location: '',
+    preferredCountries: ['Canada', 'Germany', 'Australia', 'United Kingdom'],
+  };
+  const cards = buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []);
+  const sections = rankUniversityRecommendations(cards, profile);
+
+  assert.equal(sections.ranked.length, 16);
+  assert.equal(sections.preferredCountries.length, 4);
+  assert.equal(sections.countries.length, 4);
+  assert.ok(sections.bestMatches.length <= 8);
+  const ids = [
+    ...sections.bestMatches.map((card) => card.college.id),
+    ...sections.preferred.map((card) => card.college.id),
+    ...sections.global.map((card) => card.college.id),
+  ];
+  assert.equal(new Set(ids).size, ids.length, 'no university is duplicated across sections');
+  assert.equal(ids.length, 16, 'every loaded university appears in exactly one section');
+  assert.ok(sections.preferred.every((card) => card.countryPreferred));
+  assert.ok(sections.global.every((card) => !card.countryPreferred));
+});
+
+test('one preferred country and no preferred-country restriction stay distinct', () => {
+  const colleges = Array.from({ length: 12 }, (_, index) => university({
+    id: `portal-${index + 1}`,
+    name: `University ${String(index + 1).padStart(2, '0')}`,
+    country: ['Canada', 'Germany', 'Australia'][index % 3],
+  }));
+  const cards = buildUniversityCards(colleges, PROFILE, { CAD: 61, INR: 1 }, []);
+
+  const one = rankUniversityRecommendations(cards, { ...PROFILE, preferredCountries: ['Canada'], location: '' });
+  assert.deepEqual(one.preferredCountries, ['canada']);
+  assert.ok(one.bestMatches.some((card) => card.countryPreferred));
+  assert.ok(one.preferred.every((card) => card.college.country === 'Canada'));
+
+  const noPreferenceProfile: StudentProfile = {
+    ...PROFILE,
+    preferredCountries: [],
+    location: '',
+  };
+  const none = rankUniversityRecommendations(
+    buildUniversityCards(colleges, noPreferenceProfile, { CAD: 61, INR: 1 }, []),
+    noPreferenceProfile,
+  );
+  assert.deepEqual(none.preferredCountries, []);
+  assert.equal(none.preferred.length, 0);
+  assert.ok(none.global.every((card) => !card.countryPreferred));
+  assert.equal(
+    none.bestMatches.length + none.global.length,
+    12,
+    'with no preference every university is either a best match or a global option',
+  );
+});
+
+test('preferred-country evidence raises the preference-fit score', () => {
+  const college = university({ country: 'Canada', courseDetails: [] });
+  const base = {
+    ...PROFILE,
+    location: '',
+    preferredCountries: [] as string[],
+    preferredIntake: '',
+  };
+  const noPreference = buildUniversityCard(college, base, null, []);
+  const preferred = buildUniversityCard(college, { ...base, preferredCountries: ['Canada'] }, null, []);
+  assert.ok(preferred.score > noPreference.score);
+  assert.equal(preferred.countryPreferred, true);
+});
+
+test('scholarship ranking considers published academic-score minimums', () => {
+  const now = new Date('2026-12-28T00:00:00.000Z');
+  const meets = matchCatalogueScholarship(
+    scholarship({
+      id: 'marks-meets',
+      name: 'Merit Award',
+      eligibility: 'Master’s in computer science; minimum 60% marks; open to Indian nationals.',
+    }),
+    { ...PROFILE, destination: 'India', marks: 78 },
+    now,
+  );
+  assert.ok(meets.reasons.some((reason) => /78% academic score meets the 60%/i.test(reason)));
+
+  const below = matchCatalogueScholarship(
+    scholarship({
+      id: 'marks-below',
+      name: 'High Merit Award',
+      eligibility: 'Master’s in computer science; minimum 85% marks; open to Indian nationals.',
+    }),
+    { ...PROFILE, destination: 'India', marks: 78 },
+    now,
+  );
+  assert.ok(below.reasons.some((reason) => /85% minimum.*78%/i.test(reason)));
+});
+
+test('the scholarship catalogue is deduplicated before ranking', () => {
+  const now = new Date('2026-12-28T00:00:00.000Z');
+  const duplicate = scholarship({
+    id: 'dupe-1',
+    name: 'Same Award',
+    eligibility: 'Open to international master’s students in computer science.',
+    forAbroad: true,
+  });
+  const ranked = rankCatalogueScholarships(
+    [duplicate, { ...duplicate }, { ...duplicate, id: 'dupe-2', name: 'Same Award' }],
+    PROFILE,
+    now,
+  );
+  assert.equal(ranked.length, 1);
 });

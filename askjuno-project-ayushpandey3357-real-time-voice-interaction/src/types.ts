@@ -246,6 +246,10 @@ export interface PortalUniversityResultsResponse {
     fetchedCourses: number;
     maxPages?: number;
     pageLimit?: number;
+    globalDiscovery?: boolean;
+    partial?: boolean;
+    pageErrors?: { page: number; message: string }[];
+    requestedPages?: number;
   };
   error?: string;
   code?: string;

@@ -400,6 +400,17 @@ function financialAssessment(college: College, profile: StudentProfile, fxRates?
   };
 }
 
+export interface CollegeRankingSignals {
+  /** Countries the student chose, in addition to the location text. */
+  preferredCountries?: string[];
+  /** Live scholarships that explicitly name this college's country. */
+  scholarshipCountForCountry?: number;
+  /** Whether the live scholarship catalogue was loaded for this request. */
+  scholarshipCatalogueLoaded?: boolean;
+  /** Awards that do not name a destination; used as a general caveat only. */
+  scholarshipsWithoutDestination?: number;
+}
+
 /**
  * Score one college with reasons and caveats from API data only.
  */
@@ -407,6 +418,7 @@ export function scoreCollege(
   college: College,
   profile: StudentProfile,
   fxRates?: Record<string, number> | null,
+  signals: CollegeRankingSignals = {},
 ): Recommendation {
   const reasons: string[] = [];
   const gaps: string[] = [];
@@ -465,11 +477,66 @@ export function scoreCollege(
     gaps.push(`Ranking: ${INFORMATION_UNAVAILABLE}`);
   }
 
-  // 5. Panel gap list: be explicit about fields the API does not return.
+  // 5. Academic eligibility strength (max 12). Meeting a published criterion
+  // is stronger evidence than a listing with no requirements; it is not an
+  // admission probability.
+  if (eligibilityStatus === 'eligible') {
+    score += 12;
+    reasons.push('The published API requirements available for a matching programme are met.');
+  } else if (eligibilityStatus === 'potentially_eligible') {
+    score += 6;
+    reasons.push('Some published requirements are met; others are not listed by the API.');
+  } else if (eligibilityStatus === 'does_not_meet_published_requirements') {
+    gaps.push('One or more published API requirements are not met; this is ranked lower, not hidden.');
+  }
+
+  // 6. Preferred countries chosen in the counselling flow (max 10). Location
+  // text and preferredCountry chips usually agree, but old profiles may have
+  // only one of them.
+  const preferred = (Array.isArray(signals.preferredCountries) && signals.preferredCountries.length > 0
+    ? signals.preferredCountries
+    : Array.isArray(profile.preferredCountries) ? profile.preferredCountries : [])
+    .map((country) => String(country || '').trim())
+    .filter(Boolean);
+  const preferredMatch = preferred.some((country) => collegeMatchesLocation(college, country));
+  if (preferredMatch) {
+    score += 10;
+    reasons.push(`In your preferred country (${college.country || 'destination'}).`);
+  } else if (preferred.length > 0) {
+    reasons.push('Outside your preferred countries; included as a global option.');
+  }
+
+  // 7. Intake availability from the API (max 4). Missing intake data is shown
+  // as unknown, not treated as no intake.
+  const intakes = Array.isArray(college.intakes) ? college.intakes.filter(Boolean) : [];
+  if (intakes.length > 0) {
+    score += 4;
+    reasons.push(`Intake listed by the API: ${intakes.slice(0, 3).join(', ')}.`);
+  } else {
+    gaps.push(`Intake availability: ${INFORMATION_UNAVAILABLE}`);
+  }
+
+  // 8. Scholarship opportunity signal (max 8). Only awards that explicitly
+  // name this destination are attributed to the university.
+  if (signals.scholarshipCatalogueLoaded) {
+    const count = Math.max(0, Number(signals.scholarshipCountForCountry) || 0);
+    if (count > 0) {
+      score += Math.min(8, 2 + count);
+      reasons.push(`${count} live scholarship${count === 1 ? '' : 's'} name ${college.country || 'this destination'}; check eligibility separately.`);
+    } else {
+      gaps.push(`No live scholarship in the current catalogue explicitly names ${college.country || 'this destination'}; global awards may still apply.`);
+    }
+  }
+
+  // 9. Panel gap list: be explicit about fields the API does not return.
   gaps.push(`Living costs: ${INFORMATION_UNAVAILABLE}`);
   gaps.push(`Admission requirements: ${INFORMATION_UNAVAILABLE}`);
   gaps.push(`Application deadlines: ${INFORMATION_UNAVAILABLE}`);
-  gaps.push(`Scholarships: ${INFORMATION_UNAVAILABLE}`);
+  if (!signals.scholarshipCatalogueLoaded) {
+    gaps.push(`Scholarships: ${INFORMATION_UNAVAILABLE}`);
+  } else if (signals.scholarshipsWithoutDestination && signals.scholarshipsWithoutDestination > 0) {
+    gaps.push(`${signals.scholarshipsWithoutDestination} live award(s) do not name a destination; confirm whether they apply.`);
+  }
   if (eligibilityStatus === 'missing_eligibility_information' || eligibilityStatus === 'potentially_eligible') {
     gaps.push('Eligibility cannot be confirmed because one or more published requirements were not returned by the API.');
   }

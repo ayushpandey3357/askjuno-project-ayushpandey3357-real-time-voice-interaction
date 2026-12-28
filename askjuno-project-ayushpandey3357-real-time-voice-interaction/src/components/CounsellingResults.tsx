@@ -27,12 +27,12 @@ import {
 import { Badge, Button, Card, EmptyState } from './ui';
 import { CollegeDetails } from './CollegeDetails';
 import { ComparisonDashboard } from './ComparisonDashboard';
-import { api } from '../lib/api';
 import { loadLiveFxRates } from '../lib/fx';
 import {
   NOT_LISTED,
   buildUniversityCards,
   rankCatalogueScholarships,
+  rankUniversityRecommendations,
   type ScholarshipCardModel,
   type UniversityCardModel,
 } from '../lib/counsellingResults';
@@ -43,35 +43,43 @@ import {
 } from '../lib/scholarshipService';
 import type { CounsellingSummarySection } from '../lib/counsellingFlow';
 import type { AudienceRole } from '../lib/roles';
-import type { College, PortalUniversityResultsResponse, StudentProfile } from '../types';
+import type { College, StudentProfile } from '../types';
+import {
+  loadUniversityDiscovery,
+  type UniversityDiscoveryResult,
+} from '../lib/universityDiscovery';
 
-const UNIVERSITY_PAGE_SIZE = 6;
+const UNIVERSITY_SECTION_PREVIEW = 6;
 const SCHOLARSHIP_PREVIEW_COUNT = 6;
 
 interface UniversityViewState {
   loading: boolean;
-  loadingMore: boolean;
   items: College[];
   total: number;
   totalPages: number;
-  page: number;
+  pagesLoaded: number;
   source: string;
   updatedAt: string;
   error: string;
   code: string;
+  partial: boolean;
+  truncated: boolean;
+  dataset: UniversityDiscoveryResult['dataset'] | null;
 }
 
 const EMPTY_UNIVERSITY_STATE: UniversityViewState = {
   loading: true,
-  loadingMore: false,
   items: [],
   total: 0,
   totalPages: 0,
-  page: 1,
+  pagesLoaded: 0,
   source: 'MeetUniversity',
   updatedAt: '',
   error: '',
   code: '',
+  partial: false,
+  truncated: false,
+  dataset: null,
 };
 
 function matchBadgeTone(tone: 'emerald' | 'indigo' | 'amber' | 'neutral'): 'emerald' | 'indigo' | 'amber' | 'neutral' {
@@ -122,6 +130,12 @@ function UniversityCard({
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone={matchBadgeTone(model.match.tone)}>{model.match.label}</Badge>
         <Badge tone="neutral">{model.match.eligibility}</Badge>
+        {model.countryPreferred && <Badge tone="emerald">Preferred country</Badge>}
+        {model.scholarshipCountForCountry > 0 && (
+          <Badge tone="indigo">
+            {model.scholarshipCountForCountry} destination scholarship{model.scholarshipCountForCountry === 1 ? '' : 's'}
+          </Badge>
+        )}
       </div>
 
       <div>
@@ -303,7 +317,6 @@ export function CounsellingResults({
   onOpenScholarships?: () => void;
 }) {
   const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}`;
-  const [request, setRequest] = useState<{ key: string; page: number }>({ key: queryKey, page: 1 });
   const [reloadTick, setReloadTick] = useState(0);
   const [university, setUniversity] = useState<UniversityViewState>(EMPTY_UNIVERSITY_STATE);
   const [fxRates, setFxRates] = useState<Record<string, number> | null>(null);
@@ -313,13 +326,10 @@ export function CounsellingResults({
   const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
   const [showAllScholarships, setShowAllScholarships] = useState(false);
   const [showNearMisses, setShowNearMisses] = useState(false);
+  const [showAllPreferred, setShowAllPreferred] = useState(false);
+  const [showAllGlobal, setShowAllGlobal] = useState(false);
   // One stable clock for the ranking calculation on this render pass.
   const [catalogueNow] = useState(() => new Date());
-
-  // A new profile (after an edit) restarts the university list at page one.
-  useEffect(() => {
-    setRequest((previous) => (previous.key === queryKey ? previous : { key: queryKey, page: 1 }));
-  }, [queryKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -336,72 +346,53 @@ export function CounsellingResults({
     return () => { cancelled = true; };
   }, []);
 
+  // A new profile starts a new global catalogue. Old cards are cleared so the
+  // loading/error state cannot be mistaken for the previous profile.
   useEffect(() => {
-    if (request.key !== queryKey) return;
+    setUniversity(EMPTY_UNIVERSITY_STATE);
+    setReloadTick(0);
+  }, [queryKey]);
+
+  useEffect(() => {
     let cancelled = false;
-    const page = request.page;
     setUniversity((previous) => ({
       ...previous,
-      loading: page === 1,
-      loadingMore: page > 1,
+      loading: true,
       error: '',
       code: '',
     }));
-    api.portal.universityResults({
-      destination: profile.destination || '',
-      location: profile.location || '',
-      level: profile.level || '',
-      course: profile.course || '',
-      page,
-      pageSize: UNIVERSITY_PAGE_SIZE,
-    }).then((response: PortalUniversityResultsResponse) => {
+    loadUniversityDiscovery(profile, { force: reloadTick > 0 }).then((result) => {
       if (cancelled) return;
-      if (!response || response.success === false || response.enabled === false || response.available === false || !Array.isArray(response.items)) {
-        setUniversity((previous) => ({
-          ...previous,
-          loading: false,
-          loadingMore: false,
-          items: page === 1 ? [] : previous.items,
-          error: response?.error || 'Live university recommendations are unavailable right now. Retry to load MeetUniversity data.',
-          code: response?.code || '',
-          total: page === 1 ? 0 : previous.total,
-        }));
-        return;
-      }
-      setUniversity((previous) => {
-        const merged = page === 1
-          ? response.items!
-          : [...previous.items, ...response.items!].filter(
-              (college, index, list) => list.findIndex((item) => item.id === college.id) === index,
-            );
-        return {
-          loading: false,
-          loadingMore: false,
-          items: merged,
-          total: Number(response.total) || merged.length,
-          totalPages: Number(response.totalPages) || 0,
-          page: Number(response.page) || page,
-          source: response.source || 'MeetUniversity',
-          updatedAt: response.updatedAt || '',
-          error: '',
-          code: '',
-        };
+      setUniversity({
+        loading: false,
+        items: result.items,
+        total: result.total,
+        totalPages: result.totalPages,
+        pagesLoaded: result.pagesLoaded,
+        source: result.source || 'MeetUniversity',
+        updatedAt: result.updatedAt,
+        error: result.error,
+        code: '',
+        partial: result.partial,
+        truncated: result.truncated,
+        dataset: result.dataset,
       });
     }).catch((error: unknown) => {
       if (cancelled) return;
+      const message = error instanceof Error && error.message
+        ? error.message
+        : 'Live university recommendations are unavailable right now. Retry to load MeetUniversity data.';
       setUniversity((previous) => ({
         ...previous,
         loading: false,
-        loadingMore: false,
-        items: page === 1 ? [] : previous.items,
-        error: error instanceof Error && error.message
-          ? error.message
-          : 'Live university recommendations are unavailable right now. Retry to load MeetUniversity data.',
+        items: previous.items,
+        error: message,
+        code: message.toLowerCase().includes('not configured') ? 'portal_not_configured' : '',
       }));
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, reloadTick]);
+  }, [queryKey, reloadTick]);
 
   useEffect(() => {
     // Force a fresh catalogue when the results open. The module cache may hold
@@ -411,8 +402,17 @@ export function CounsellingResults({
   }, []);
 
   const universityCards = useMemo(
-    () => buildUniversityCards(university.items, profile, fxRates),
-    [university.items, profile, fxRates],
+    () => buildUniversityCards(
+      university.items,
+      profile,
+      fxRates,
+      scholarshipView.result.scholarships,
+    ),
+    [university.items, profile, fxRates, scholarshipView.result.scholarships],
+  );
+  const universitySections = useMemo(
+    () => rankUniversityRecommendations(universityCards, profile),
+    [universityCards, profile],
   );
   const scholarshipCards = useMemo(
     () => rankCatalogueScholarships(scholarshipView.result.scholarships, profile, catalogueNow),
@@ -469,17 +469,63 @@ export function CounsellingResults({
     );
   }
 
-  const retryUniversities = () => {
-    if (request.page !== 1 || request.key !== queryKey) setRequest({ key: queryKey, page: 1 });
-    else setReloadTick((value) => value + 1);
-  };
+  const retryUniversities = () => setReloadTick((value) => value + 1);
 
   const scholarshipResult = scholarshipView.result;
   const visibleScholarships = showAllScholarships
     ? scholarshipList
     : scholarshipList.slice(0, SCHOLARSHIP_PREVIEW_COUNT);
-  const canLoadMore = university.items.length > 0 && university.totalPages > 0
-    && university.page < university.totalPages;
+
+  const renderUniversityCards = (cards: UniversityCardModel[]) => (
+    <div className="grid gap-3 md:grid-cols-2">
+      {cards.map((model) => (
+        <UniversityCard
+          key={model.college.id}
+          model={model}
+          saved={saved.has(model.college.id)}
+          compared={compareIds.includes(model.college.id)}
+          onToggleSave={() => onToggleSave(model.college)}
+          onToggleCompare={() => onToggleCompare(model.college)}
+          onViewDetails={() => setDetailsCollege(model.college)}
+        />
+      ))}
+    </div>
+  );
+
+  const preferredCards = universitySections.preferred;
+  const globalCards = universitySections.global;
+  const renderAlreadyShown = (cards: UniversityCardModel[], label: string) => (
+    <div className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2">
+      <p className="text-xs text-neutral-500">{label}</p>
+      <ul className="mt-1 space-y-1">
+        {cards.map((card) => (
+          <li key={card.college.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-700">
+            <button
+              type="button"
+              onClick={() => setDetailsCollege(card.college)}
+              className="font-medium text-indigo-600 underline decoration-indigo-200 underline-offset-2 hover:text-indigo-700"
+            >
+              {card.name}
+            </button>
+            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+              In Best Matches
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+  const bestPreferredCards = universitySections.bestMatches.filter((card) => card.countryPreferred);
+  const bestGlobalCards = universitySections.bestMatches.filter((card) => !card.countryPreferred);
+  const visiblePreferred = showAllPreferred
+    ? preferredCards
+    : preferredCards.slice(0, UNIVERSITY_SECTION_PREVIEW);
+  const visibleGlobal = showAllGlobal
+    ? globalCards
+    : globalCards.slice(0, UNIVERSITY_SECTION_PREVIEW);
+  const completenessNote = university.dataset?.complete === false || university.partial || university.truncated
+    ? 'The provider catalogue is not complete for this query; counts and rankings cover only the loaded records.'
+    : '';
 
   return (
     <div className="space-y-6">
@@ -530,8 +576,8 @@ export function CounsellingResults({
         </div>
       </section>
 
-      {/* University recommendations */}
-      <section aria-labelledby="university-recommendations-heading" className="space-y-3">
+      {/* University recommendations — three disjoint sections */}
+      <section aria-labelledby="university-recommendations-heading" className="space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 id="university-recommendations-heading" className="flex items-center gap-2 text-lg font-semibold text-neutral-800">
@@ -540,7 +586,7 @@ export function CounsellingResults({
             <p className="text-xs text-neutral-500">
               Live {university.source || 'MeetUniversity'} records for {profile.level || 'your level'} ·{' '}
               {profile.course || 'your course'}
-              {university.total > 0 && ` · ${university.total} matched`}
+              {universitySections.ranked.length > 0 && ` · ${universitySections.ranked.length} unique across ${universitySections.countries.length} countr${universitySections.countries.length === 1 ? 'y' : 'ies'}`}
             </p>
           </div>
           {fxNote && <p className="text-[11px] text-amber-700">{fxNote}</p>}
@@ -568,7 +614,7 @@ export function CounsellingResults({
           <EmptyState
             icon={<GraduationCap className="size-8" />}
             title="No universities matched this profile yet"
-            description="MeetUniversity did not return a university for this destination, level, course and country combination. Try a nearby country or a broader course."
+            description="MeetUniversity did not return a university for this destination, level and course combination. Try a broader course or a different level."
             action={(
               <Button
                 variant="secondary"
@@ -583,42 +629,143 @@ export function CounsellingResults({
             {university.error && (
               <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <AlertTriangle className="size-4 shrink-0" />
-                <span className="flex-1">Loading more universities failed. {university.error}</span>
+                <span className="flex-1">Some university pages could not be loaded. {university.error}</span>
                 <button type="button" onClick={retryUniversities} className="font-semibold underline">
                   Retry
                 </button>
               </div>
             )}
-            <div className="grid gap-3 md:grid-cols-2">
-              {universityCards.map((model) => (
-                <UniversityCard
-                  key={model.college.id}
-                  model={model}
-                  saved={saved.has(model.college.id)}
-                  compared={compareIds.includes(model.college.id)}
-                  onToggleSave={() => onToggleSave(model.college)}
-                  onToggleCompare={() => onToggleCompare(model.college)}
-                  onViewDetails={() => setDetailsCollege(model.college)}
-                />
-              ))}
+            {completenessNote && (
+              <div role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                <span>
+                  {completenessNote}
+                  {university.total > 0 && ` The proxy reported ${university.total} matching universit${university.total === 1 ? 'y' : 'ies'}; ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded.`}
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-800">Best Matches Worldwide</h3>
+                  <p className="text-[11px] text-neutral-500">
+                    Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.
+                  </p>
+                </div>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                  {universitySections.bestMatches.length} shown
+                </span>
+              </div>
+              {renderUniversityCards(universitySections.bestMatches)}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-800">Universities in Your Preferred Countries</h3>
+                  <p className="text-[11px] text-neutral-500">
+                    {universitySections.preferredCountries.length > 0
+                      ? `Matches in ${universitySections.preferredCountries.map((country) => country.toUpperCase()).join(', ')}, shown separately from the worldwide list.`
+                      : 'No preferred countries were selected, so there is no separate preferred-country list.'}
+                  </p>
+                </div>
+                {preferredCards.length > 0 && (
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
+                  </span>
+                )}
+              </div>
+              {preferredCards.length === 0 ? (
+                bestPreferredCards.length > 0 ? (
+                  renderAlreadyShown(
+                    bestPreferredCards,
+                    'Your preferred-country matches are already highlighted in Best Matches above.',
+                  )
+                ) : (
+                  <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
+                    {universitySections.preferredCountries.length > 0
+                      ? 'No loaded university matches your preferred countries for this level and course; the global options below cover every other country.'
+                      : 'Add preferred countries to see a dedicated list; all loaded universities are ranked above and below.'}
+                  </p>
+                )
+              ) : (
+                <>
+                  <p className="text-[11px] text-neutral-400">Additional preferred-country matches, excluding records already in Best Matches.</p>
+                  {renderUniversityCards(visiblePreferred)}
+                  {preferredCards.length > UNIVERSITY_SECTION_PREVIEW && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPreferred((value) => !value)}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                    >
+                      {showAllPreferred ? 'Show fewer' : `Show all ${preferredCards.length} preferred-country matches`}
+                    </button>
+                  )}
+                  {bestPreferredCards.length > 0 && (
+                    <p className="text-[11px] text-neutral-400">
+                      {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-800">More Global Options</h3>
+                  <p className="text-[11px] text-neutral-500">
+                    Additional universities outside your preferred countries, excluding records already in Best Matches.
+                  </p>
+                </div>
+                {globalCards.length > 0 && (
+                  <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-semibold text-neutral-600">
+                    {globalCards.length} option{globalCards.length === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              {globalCards.length === 0 ? (
+                bestGlobalCards.length > 0 ? (
+                  renderAlreadyShown(
+                    bestGlobalCards,
+                    'All loaded global records are already highlighted in Best Matches above.',
+                  )
+                ) : (
+                  <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
+                    No additional global records are available for this profile.
+                  </p>
+                )
+              ) : (
+                <>
+                  {renderUniversityCards(visibleGlobal)}
+                  {globalCards.length > UNIVERSITY_SECTION_PREVIEW && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllGlobal((value) => !value)}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                    >
+                      {showAllGlobal ? 'Show fewer' : `Show all ${globalCards.length} global options`}
+                    </button>
+                  )}
+                  {bestGlobalCards.length > 0 && (
+                    <p className="text-[11px] text-neutral-400">
+                      {bestGlobalCards.length} more global option{bestGlobalCards.length === 1 ? '' : 's'} in Best Matches above.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
               <p className="text-xs text-neutral-500">
-                Showing {universityCards.length} of {university.total || universityCards.length} matched live record
-                {(university.total || universityCards.length) === 1 ? '' : 's'}
+                Loaded {universityCards.length} unique live record{universityCards.length === 1 ? '' : 's'}
+                {university.total > universityCards.length && ` of ${university.total} reported`}
+                {university.pagesLoaded > 0 && ` · ${university.pagesLoaded} page${university.pagesLoaded === 1 ? '' : 's'} fetched`}
                 {university.updatedAt && ` · updated ${new Date(university.updatedAt).toLocaleString()}`}
               </p>
               <div className="flex items-center gap-2">
-                {canLoadMore && (
-                  <Button
-                    variant="secondary"
-                    disabled={university.loadingMore}
-                    onClick={() => setRequest({ key: queryKey, page: request.page + 1 })}
-                    className="gap-1.5"
-                  >
-                    {university.loadingMore ? 'Loading…' : 'Load more universities'}
-                  </Button>
-                )}
+                {university.loading && <span className="text-xs text-neutral-400">Refreshing catalogue…</span>}
                 {compareIds.length > 0 && (
                   <Button
                     onClick={() => {
@@ -653,7 +800,7 @@ export function CounsellingResults({
               <Sparkles className="size-5 text-indigo-600" /> Scholarship recommendations
             </h2>
             <p className="text-xs text-neutral-500">
-              Live awards from the scholarship feed, matched to your destination, level and academic profile.
+              The live catalogue is ranked against your destination, level, academic profile, field and deadline. Awards are excluded only for a definitive destination or level mismatch, or a passed deadline; preferred countries affect ranking, not inclusion.
               {profile.needsScholarship ? '' : ' You marked that you are self-funded, so these are optional.'}
             </p>
           </div>

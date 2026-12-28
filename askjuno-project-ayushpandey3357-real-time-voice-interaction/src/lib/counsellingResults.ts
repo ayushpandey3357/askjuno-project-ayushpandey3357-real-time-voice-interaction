@@ -40,7 +40,14 @@ export interface UniversityCardModel {
   courses: UniversityCourseModel[];
   tuition: { listed: string; inr: string };
   match: UniversityMatchModel;
+  /** Numeric ranking score from published API fields only. */
+  score: number;
+  eligibilityStatus: string;
+  countryPreferred: boolean;
+  scholarshipCountForCountry: number;
 }
+
+export const UNIVERSITY_BEST_MATCH_LIMIT = 8;
 
 function courseMatchesLevel(course: CollegeCourse, level: string): boolean {
   if (!level) return true;
@@ -120,16 +127,64 @@ function matchTone(collegeRec: ReturnType<typeof scoreCollege>): MatchTone {
   return 'indigo';
 }
 
+function preferredCountryValues(profile: StudentProfile): string[] {
+  const chosen = Array.isArray(profile.preferredCountries)
+    ? profile.preferredCountries.map((country) => String(country || '').trim()).filter(Boolean)
+    : [];
+  const fallback = String(profile.location || '')
+    .split(',')
+    .map((country) => country.trim())
+    .filter((country) => Boolean(country) && !/^open to suggestions$/i.test(country) && !/^other/i.test(country));
+  const values = chosen.length > 0 ? chosen : fallback;
+  return [...new Set(values.map((country) => canonicalScholarshipCountry(country)).filter(Boolean))];
+}
+
+function collegeCountryValue(college: College): string {
+  return canonicalScholarshipCountry(college.country);
+}
+
+function scholarshipSignalsForCollege(
+  college: College,
+  scholarships: Scholarship[] | undefined,
+): { loaded: boolean; count: number; withoutDestination: number } {
+  if (!Array.isArray(scholarships)) {
+    return { loaded: false, count: 0, withoutDestination: 0 };
+  }
+  const target = collegeCountryValue(college);
+  let count = 0;
+  let withoutDestination = 0;
+  for (const scholarship of scholarships) {
+    const destination = canonicalScholarshipCountry(scholarship.countrySlug)
+      || (!scholarship.forAbroad ? 'india' : '');
+    if (!destination) {
+      withoutDestination += 1;
+    } else if (target && destination === target) {
+      count += 1;
+    }
+  }
+  return { loaded: true, count, withoutDestination };
+}
+
 export function buildUniversityCard(
   college: College,
   profile: StudentProfile,
   fxRates: Record<string, number> | null = null,
+  scholarships?: Scholarship[],
 ): UniversityCardModel {
   const courses = relevantCourses(college, profile);
   const primary = courses[0];
   const fee = primary?.fee != null ? primary.fee : college.annualFees;
   const currency = primary?.currency || college.currency;
-  const rec = scoreCollege(college, profile, fxRates);
+  const preferredCountries = preferredCountryValues(profile);
+  const country = collegeCountryValue(college);
+  const countryPreferred = Boolean(country) && preferredCountries.includes(country);
+  const scholarshipSignals = scholarshipSignalsForCollege(college, scholarships);
+  const rec = scoreCollege(college, profile, fxRates, {
+    preferredCountries,
+    scholarshipCountForCountry: scholarshipSignals.count,
+    scholarshipCatalogueLoaded: scholarshipSignals.loaded,
+    scholarshipsWithoutDestination: scholarshipSignals.withoutDestination,
+  });
   const location = [college.city, college.state, college.country]
     .map((part) => String(part || '').trim())
     .filter(Boolean)
@@ -158,6 +213,10 @@ export function buildUniversityCard(
       budget: rec.budgetStatusLabel,
       reasons,
     },
+    score: rec.score,
+    eligibilityStatus: rec.eligibilityStatus,
+    countryPreferred,
+    scholarshipCountForCountry: scholarshipSignals.count,
   };
 }
 
@@ -165,10 +224,84 @@ export function buildUniversityCards(
   colleges: College[],
   profile: StudentProfile,
   fxRates: Record<string, number> | null = null,
+  scholarships?: Scholarship[],
 ): UniversityCardModel[] {
   return (Array.isArray(colleges) ? colleges : []).map((college) =>
-    buildUniversityCard(college, profile, fxRates),
+    buildUniversityCard(college, profile, fxRates, scholarships),
   );
+}
+
+export interface UniversityRecommendationSections {
+  /** Highest-ranked records across every supported country. */
+  bestMatches: UniversityCardModel[];
+  /** Preferred-country records not already in Best Matches. */
+  preferred: UniversityCardModel[];
+  /** Additional global records not already shown above. */
+  global: UniversityCardModel[];
+  /** Every ranked record, used for totals and tests. */
+  ranked: UniversityCardModel[];
+  preferredCountries: string[];
+  countries: string[];
+}
+
+/**
+ * Rank universities from published fields and split them into three disjoint
+ * sections. A university appears exactly once across best, preferred and global.
+ */
+export function rankUniversityRecommendations(
+  cards: UniversityCardModel[],
+  profile: StudentProfile,
+): UniversityRecommendationSections {
+  const eligibilityRank: Record<string, number> = {
+    eligible: 0,
+    potentially_eligible: 1,
+    missing_eligibility_information: 2,
+    does_not_meet_published_requirements: 3,
+    not_eligible: 4,
+  };
+  const unique = new Map<string, UniversityCardModel>();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const key = String(card?.college?.id || `${card?.name}|${card?.college?.country}`);
+    if (!key || unique.has(key)) continue;
+    unique.set(key, card);
+  }
+  const ranked = [...unique.values()].sort((left, right) => {
+    const byScore = right.score - left.score;
+    if (byScore !== 0) return byScore;
+    const byEligibility = (eligibilityRank[left.eligibilityStatus] ?? 9)
+      - (eligibilityRank[right.eligibilityStatus] ?? 9);
+    if (byEligibility !== 0) return byEligibility;
+    const byPreferred = Number(right.countryPreferred) - Number(left.countryPreferred);
+    if (byPreferred !== 0) return byPreferred;
+    const leftTuition = left.tuition.listed !== NOT_LISTED;
+    const rightTuition = right.tuition.listed !== NOT_LISTED;
+    if (leftTuition !== rightTuition) return Number(rightTuition) - Number(leftTuition);
+    return left.name.localeCompare(right.name);
+  });
+
+  // Keep a ranked highlight list while guaranteeing that the grouped lists
+  // still have room to show the rest of a small catalogue. No record is dropped:
+  // best + preferred + global covers every unique university exactly once.
+  const bestLimit = ranked.length <= 1
+    ? ranked.length
+    : Math.max(1, Math.min(UNIVERSITY_BEST_MATCH_LIMIT, Math.ceil(ranked.length / 2)));
+  const bestMatches = ranked.slice(0, bestLimit);
+  const shown = new Set(bestMatches.map((card) => card.college.id));
+  const preferred = ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
+  for (const card of preferred) shown.add(card.college.id);
+  const global = ranked.filter((card) => !card.countryPreferred && !shown.has(card.college.id));
+  const countries = [...new Set(
+    ranked.map((card) => String(card.college.country || '').trim()).filter(Boolean),
+  )].sort((a, b) => a.localeCompare(b));
+
+  return {
+    bestMatches,
+    preferred,
+    global,
+    ranked,
+    preferredCountries: preferredCountryValues(profile),
+    countries,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +654,18 @@ export function matchCatalogueScholarship(
     reasons.push('Eligibility refers to Indian or international applicants — confirm you qualify.');
   }
 
+  // Academic-profile evidence, when the provider publishes a minimum mark.
+  const marks = Number(profile.marks) || 0;
+  const minimumMarks = Number((eligibility.match(/(\d{2,3})\s*(?:%|percent|marks?)/i) || [])[1]);
+  if (marks > 0 && Number.isFinite(minimumMarks) && minimumMarks > 0) {
+    if (marks >= minimumMarks) {
+      score += 1;
+      reasons.push(`Your ${marks}% academic score meets the ${minimumMarks}% minimum mentioned in the listing.`);
+    } else {
+      reasons.push(`The listing mentions a ${minimumMarks}% minimum; your profile shows ${marks}%. Confirm with the provider.`);
+    }
+  }
+
   const { date, state } = parseScholarshipDeadline(scholarship.deadline, now);
   if (state === 'expired') {
     reasons.push(`The listed deadline (${scholarship.deadline}) has passed. Confirm whether a new round is open.`);
@@ -594,8 +739,20 @@ export function rankCatalogueScholarships(
   const usable = (Array.isArray(scholarships) ? scholarships : []).filter(
     (scholarship) => !isScholarshipPlaceholder(scholarship),
   );
+  const deduped: Scholarship[] = [];
+  const seen = new Set<string>();
+  for (const scholarship of usable) {
+    const name = String(scholarship.name || '').trim().toLowerCase();
+    const provider = String(scholarship.provider || '').trim().toLowerCase();
+    const key = name
+      ? `${name}|${provider}`
+      : String(scholarship.id || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(scholarship);
+  }
 
-  return usable
+  return deduped
     .map((scholarship) => matchCatalogueScholarship(scholarship, profile, now))
     .filter((model) => {
       if (!options.includeExpired && model.deadlineState === 'expired') return false;

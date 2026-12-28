@@ -30,7 +30,9 @@ const TIMEOUT_MS = Number(process.env.SCHOLARSHIP_ENGINE_TIMEOUT_MS) || 8000;
 export const SCHOLARSHIPS_CACHE_TTL_MS =
   Number(process.env.SCHOLARSHIP_ENGINE_CACHE_TTL_MS) || 6 * 60 * 60 * 1000;
 // Cap the walk so a large catalogue cannot hold the first request open.
-const MAX_COUNTRIES = Number(process.env.SCHOLARSHIP_ENGINE_MAX_COUNTRIES) || 60;
+// The engine lists every destination country. Read all of them (bounded by a
+// high safety cap and configurable through the existing env var).
+const MAX_COUNTRIES = Math.min(300, Math.max(1, Number(process.env.SCHOLARSHIP_ENGINE_MAX_COUNTRIES) || 250));
 const CONCURRENCY = 4;
 
 // ---------------------------------------------------------------------------
@@ -48,7 +50,10 @@ const FIND_API_KEY = (process.env.FINDSCHOLARSHIP_API_KEY || '').trim();
 const FIND_TIMEOUT_MS = Number(process.env.FINDSCHOLARSHIP_TIMEOUT_MS) || 10000;
 export const FIND_SCHOLARSHIP_TTL_MS =
   Number(process.env.FINDSCHOLARSHIP_CACHE_TTL_MS) || 24 * 60 * 60 * 1000;
-const FIND_MAX_PAGES = Number(process.env.FINDSCHOLARSHIP_MAX_PAGES) || 4;
+// FindScholarship returns 50 rows per page. Read up to 1,000 open awards and
+// let the configured page cap remain an explicit, reportable limit.
+const FIND_MAX_PAGES = Math.min(40, Math.max(1, Number(process.env.FINDSCHOLARSHIP_MAX_PAGES) || 20));
+const FIND_PAGE_CONCURRENCY = 4;
 const FIND_SOURCE = 'FindScholarship.org';
 
 export function findScholarshipEnabled() {
@@ -301,7 +306,7 @@ export function mapEngineRecords(records, source = 'Scholarship Engine') {
 // Fetch (cached)
 // ---------------------------------------------------------------------------
 let cache = { at: 0, rows: [] };
-let findCache = { at: 0, rows: [] };
+let findCache = { at: 0, rows: [], dataset: null };
 let auth = { token: '' };
 
 async function requestFindScholarshipRecords() {
@@ -309,8 +314,7 @@ async function requestFindScholarshipRecords() {
   const headers = { Accept: 'application/json' };
   if (FIND_API_KEY) headers.Authorization = `Bearer ${FIND_API_KEY}`;
 
-  const records = [];
-  for (let page = 0; page < FIND_MAX_PAGES; page++) {
+  const fetchPage = async (page) => {
     const qs = new URLSearchParams({
       status: 'open',
       closingWithinDays: '365',
@@ -323,13 +327,64 @@ async function requestFindScholarshipRecords() {
       signal: AbortSignal.timeout(FIND_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`findscholarship ${endpoint} returned ${res.status}`);
-    const data = await res.json().catch(() => null);
-    const items = Array.isArray(data?.items) ? data.items : [];
-    records.push(...items);
-    const totalPages = Number(data?.totalPages) || 0;
-    if (items.length === 0 || page + 1 >= totalPages) break;
+    return (await res.json().catch(() => null)) || {};
+  };
+
+  const first = await fetchPage(0);
+  const firstItems = Array.isArray(first.items) ? first.items : [];
+  const pages = new Map([[0, firstItems]]);
+  const reportedPages = Math.max(0, Number(first.totalPages) || 0);
+  const targetPages = Math.min(
+    FIND_MAX_PAGES,
+    reportedPages > 0 ? Math.max(1, reportedPages) : (firstItems.length >= 50 ? FIND_MAX_PAGES : 1),
+  );
+  const queue = [];
+  for (let page = 1; page < targetPages; page += 1) queue.push(page);
+  let pageFailures = 0;
+  const worker = async () => {
+    while (queue.length > 0) {
+      const page = queue.shift();
+      if (page == null) return;
+      try {
+        const data = await fetchPage(page);
+        const items = Array.isArray(data.items) ? data.items : [];
+        pages.set(page, items);
+        if (items.length === 0) return;
+      } catch (error) {
+        pageFailures += 1;
+        console.warn(`[scholarships] findscholarship page ${page + 1} failed: ${error.message}`);
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(FIND_PAGE_CONCURRENCY, queue.length) }, () => worker()),
+  );
+  if (pageFailures > 0) {
+    console.warn(`[scholarships] findscholarship returned a partial catalogue (${pageFailures} page(s) failed).`);
   }
-  return records;
+  const records = [];
+  for (let page = 0; page < targetPages; page += 1) {
+    const items = pages.get(page);
+    if (Array.isArray(items)) records.push(...items);
+  }
+  if (reportedPages > FIND_MAX_PAGES) {
+    console.warn(`[scholarships] findscholarship reported ${reportedPages} pages; capped at ${FIND_MAX_PAGES}.`);
+  }
+  const knownComplete = reportedPages > 0
+    ? targetPages >= reportedPages
+    : firstItems.length < 50;
+  return {
+    records,
+    dataset: {
+      source: FIND_SOURCE,
+      complete: pageFailures === 0 && knownComplete,
+      reportedPages,
+      fetchedPages: targetPages,
+      maxPages: FIND_MAX_PAGES,
+      pageSize: 50,
+      pageErrors: pageFailures,
+    },
+  };
 }
 
 /**
@@ -342,16 +397,17 @@ async function fetchFindScholarshipResult() {
   }
 
   if (findCache.rows.length > 0 && Date.now() - findCache.at < FIND_SCHOLARSHIP_TTL_MS) {
-    return { rows: findCache.rows, configured: true, available: true, error: null };
+    return { rows: findCache.rows, configured: true, available: true, error: null, dataset: findCache.dataset };
   }
 
   try {
-    const rows = mapFindScholarshipRecords(await requestFindScholarshipRecords());
-    if (rows.length > 0) findCache = { at: Date.now(), rows };
-    return { rows, configured: true, available: true, error: null };
+    const page = await requestFindScholarshipRecords();
+    const rows = mapFindScholarshipRecords(page.records);
+    if (rows.length > 0) findCache = { at: Date.now(), rows, dataset: page.dataset };
+    return { rows, configured: true, available: true, error: null, dataset: page.dataset };
   } catch (error) {
     console.warn(`[scholarships] findscholarship feed unavailable: ${error.message}`);
-    return { rows: findCache.rows, configured: true, available: false, error };
+    return { rows: findCache.rows, configured: true, available: false, error, dataset: findCache.dataset };
   }
 }
 
@@ -459,6 +515,7 @@ export async function fetchLiveScholarships() {
         providerConfigured: true,
         providerAvailable: result.available,
         providerError: result.error ? result.error.message : null,
+        dataset: result.dataset || null,
       };
     }
     if (!result.available) findError = result.error;
@@ -470,18 +527,19 @@ export async function fetchLiveScholarships() {
       providerConfigured,
       providerAvailable: providerConfigured ? !findError : false,
       providerError: findError ? findError.message : null,
+      dataset: null,
     };
   }
   providerConfigured = true;
 
   if (cache.rows.length > 0 && Date.now() - cache.at < SCHOLARSHIPS_CACHE_TTL_MS) {
-    return { rows: cache.rows, providerConfigured: true, providerAvailable: true, providerError: null };
+    return { rows: cache.rows, providerConfigured: true, providerAvailable: true, providerError: null, dataset: null };
   }
 
   try {
     const rows = mapEngineRecords(await requestRecords());
     if (rows.length > 0) cache = { at: Date.now(), rows };
-    return { rows, providerConfigured: true, providerAvailable: true, providerError: null };
+    return { rows, providerConfigured: true, providerAvailable: true, providerError: null, dataset: null };
   } catch (error) {
     console.warn(`[scholarships] live feed unavailable: ${error.message}`);
     return {
@@ -489,6 +547,7 @@ export async function fetchLiveScholarships() {
       providerConfigured: true,
       providerAvailable: false,
       providerError: findError ? `${findError.message}; ${error.message}` : error.message,
+      dataset: null,
     };
   }
 }
@@ -496,6 +555,6 @@ export async function fetchLiveScholarships() {
 /** Test-only: clear the in-memory cache and token. */
 export function clearScholarshipsCache() {
   cache = { at: 0, rows: [] };
-  findCache = { at: 0, rows: [] };
+  findCache = { at: 0, rows: [], dataset: null };
   auth = { token: '' };
 }

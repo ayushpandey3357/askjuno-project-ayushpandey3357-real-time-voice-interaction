@@ -131,6 +131,17 @@ function resultFromResponse(res: ScholarshipListResponse): ScholarshipListResult
   if (rows.length === 0) {
     return { scholarships: [], error: '', notice: '', status: 'empty' };
   }
+  if (res.dataset?.complete === false) {
+    const fetched = Number(res.dataset.fetchedPages) || 0;
+    const reported = Number(res.dataset.reportedPages) || 0;
+    const limit = Number(res.dataset.maxPages) || 0;
+    return {
+      scholarships: rows,
+      error: '',
+      notice: `The scholarship provider returned a partial catalogue: ${fetched}${reported ? ` of ${reported}` : ''} pages were read${limit ? ` (page limit ${limit})` : ''}. Some awards may be missing; refresh later or check the provider directly.`,
+      status: 'ready',
+    };
+  }
   return { scholarships: rows, error: '', notice: '', status: 'ready' };
 }
 

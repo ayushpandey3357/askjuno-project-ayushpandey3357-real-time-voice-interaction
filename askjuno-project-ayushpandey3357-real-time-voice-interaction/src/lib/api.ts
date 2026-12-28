@@ -344,6 +344,7 @@ export const api = {
       sort?: string;
       page?: number;
       pageSize?: number;
+      scope?: string;
     }) => {
       const qs = new URLSearchParams();
       for (const [key, value] of Object.entries(params)) {
@@ -549,6 +550,15 @@ export interface ScholarshipListResponse {
   providerAvailable?: boolean;
   degraded?: boolean;
   code?: string;
+  dataset?: {
+    source?: string;
+    complete?: boolean;
+    reportedPages?: number;
+    fetchedPages?: number;
+    maxPages?: number;
+    pageSize?: number;
+    pageErrors?: number;
+  } | null;
 }
 
 export interface ScholarshipTrack {

@@ -265,6 +265,11 @@ export function UniversityResultsPage({
           sort: filters.sort,
           page,
           pageSize,
+          // Discovery is always global. The preferred-country selection ranks
+          // and labels results elsewhere; it must not hide another country from
+          // this table. An explicit country filter narrows the global set after
+          // the proxy has read it.
+          scope: 'global',
         });
         if (cancelled) return;
         if (!res || res.success === false || res.enabled === false || res.available === false || !Array.isArray(res.items)) {
@@ -400,6 +405,7 @@ export function UniversityResultsPage({
             <h2 id="discovery-heading" className="text-lg font-semibold text-neutral-800">University discovery</h2>
             <p className="text-xs text-neutral-500">
               Live records from MeetUniversity for {profile.level || 'your selected level'} · {profile.course || 'your selected course'}
+              {' '}· {filters.country ? `filtered to ${filters.country}` : 'all supported countries'}
             </p>
           </div>
           {data && !loading && !error && (

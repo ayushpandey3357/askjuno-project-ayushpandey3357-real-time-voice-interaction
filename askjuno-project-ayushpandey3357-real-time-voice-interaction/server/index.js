@@ -942,6 +942,7 @@ app.get('/api/portal/university-results', wrap(async (req, res) => {
     sort: clean(req.query.sort, 30),
     page: Number(req.query.page) || 1,
     pageSize: Number(req.query.pageSize) || 10,
+    globalDiscovery: clean(req.query.scope, 20) === 'global',
   };
   try {
     let fx = null;
@@ -1267,7 +1268,7 @@ app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
 // Rows are added and updated in bulk: the database is remote and one row per
 // query would make the first request after a restart very slow.
 let liveScholarshipsNextSyncAt = 0;
-let liveScholarshipsFeed = { providerConfigured: false, providerAvailable: false, providerError: null };
+let liveScholarshipsFeed = { providerConfigured: false, providerAvailable: false, providerError: null, dataset: null };
 const SCHOLARSHIPS_SYNC_TTL_MS = findScholarshipEnabled() ? FIND_SCHOLARSHIP_TTL_MS : SCHOLARSHIPS_CACHE_TTL_MS;
 const SCHOLARSHIPS_PROVIDER_RETRY_MS = 60_000;
 
@@ -1280,6 +1281,7 @@ async function syncLiveScholarships() {
     providerConfigured: Boolean(feed?.providerConfigured),
     providerAvailable: Boolean(feed?.providerAvailable),
     providerError: feed?.providerError || null,
+    dataset: feed?.dataset || null,
   };
   const degraded = liveScholarshipsFeed.providerConfigured && !liveScholarshipsFeed.providerAvailable;
   if (degraded) {
@@ -1401,6 +1403,7 @@ app.get('/api/scholarships', guestSearchGuard((req) => Boolean(typeof req.query.
       available: false,
       providerConfigured,
       providerAvailable,
+      dataset: feed.dataset || null,
       scholarships: [],
     });
   }
@@ -1411,6 +1414,7 @@ app.get('/api/scholarships', guestSearchGuard((req) => Boolean(typeof req.query.
     providerConfigured,
     providerAvailable,
     degraded,
+    dataset: feed.dataset || null,
     scholarships: result,
   });
 }));
