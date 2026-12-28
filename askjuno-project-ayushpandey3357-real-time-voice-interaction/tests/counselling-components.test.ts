@@ -172,6 +172,7 @@ test('the answer panel offers the right control for each question type', async (
   assert.match(countriesHtml, /Open to suggestions/);
   assert.match(countriesHtml, /Canada/);
   assert.match(countriesHtml, /Continue/);
+  assert.match(countriesHtml, /Type another country/);
 
   const budget = profileAt('flow:tuition-budget');
   const budgetHtml = renderToStaticMarkup(createElement(AnswerPanel, {

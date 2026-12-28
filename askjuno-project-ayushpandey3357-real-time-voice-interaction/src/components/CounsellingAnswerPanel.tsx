@@ -305,11 +305,52 @@ export function AnswerPanel({
             </button>
           )}
         </div>
-        {isCountryStep && countryStatus === 'ready' && (
-          <p className="text-[11px] text-neutral-400">
-            Not seeing a country? Type it in the next message using the free-text box that appears when no live countries
-            load, or choose open to suggestions.
-          </p>
+        {step.allowCustom && !customMode && (
+          <button
+            type="button"
+            onClick={() => setCustomMode(true)}
+            className="self-start rounded-full border border-dashed border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
+          >
+            {isCountryStep ? 'Type another country' : 'Other'}
+          </button>
+        )}
+        {step.allowCustom && customMode && (
+          <div className="space-y-2">
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const values = text.split(',').map((part) => part.trim()).filter(Boolean);
+                if (values.length > 0) submit({ values, value: values.join(', ') });
+              }}
+              className="flex items-center gap-2 rounded-2xl border border-neutral-300 bg-white p-2 focus-within:ring-2 focus-within:ring-indigo-300"
+            >
+              <input
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder={isCountryStep ? 'Type countries, separated by commas' : step.placeholder || 'Type your answer'}
+                aria-label={step.question}
+                className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-neutral-400"
+              />
+              <button
+                type="submit"
+                disabled={!text.trim()}
+                className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white disabled:opacity-40"
+                aria-label="Submit answer"
+              >
+                <ArrowRight className="size-4" />
+              </button>
+            </form>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomMode(false);
+                setText('');
+              }}
+              className="text-xs font-medium text-neutral-500 underline"
+            >
+              Back to the options
+            </button>
+          </div>
         )}
         {errorBlock}
       </div>

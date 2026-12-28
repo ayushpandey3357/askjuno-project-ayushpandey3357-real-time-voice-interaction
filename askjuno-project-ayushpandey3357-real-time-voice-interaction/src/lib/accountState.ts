@@ -110,6 +110,7 @@ export function clearGuestAccountData(): void {
     'askjuno_demo_user',
     'askjuno_guest_session',
     'askjuno_questionnaire_state',
+    'askjuno_counselling_state',
     GUEST_CONVERSATION_KEY,
     REPORT_HISTORY_KEY,
     'askjuno_compare',
