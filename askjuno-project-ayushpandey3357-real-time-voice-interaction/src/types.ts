@@ -242,7 +242,9 @@ export interface PortalUniversityResultsResponse {
   dataset?: {
     source: string;
     complete: boolean;
+    queryComplete?: boolean;
     upstreamTotal: number | null;
+    providerTotal?: number | null;
     fetchedCourses: number;
     maxPages?: number;
     pageLimit?: number;

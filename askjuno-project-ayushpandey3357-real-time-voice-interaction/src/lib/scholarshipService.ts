@@ -116,6 +116,30 @@ function degradedFromCache(): ScholarshipListResult | null {
   return result;
 }
 
+function datasetPageErrors(dataset: ScholarshipListResponse['dataset']): unknown[] {
+  const value = dataset?.pageErrors;
+  if (Array.isArray(value)) return value;
+  // Older API builds sent a count here. Treat it as an opaque failure marker
+  // so an incomplete catalogue is still reported as partial.
+  return Number(value) > 0 ? [value] : [];
+}
+
+function partialCatalogueNotice(res: ScholarshipListResponse): string {
+  const fetched = Number(res.dataset?.fetchedPages) || 0;
+  const reported = Number(res.dataset?.reportedPages) || 0;
+  const limit = Number(res.dataset?.maxPages) || 0;
+  const failures = datasetPageErrors(res.dataset).length;
+  const pageCount = reported || fetched;
+  const pagesRead = `${fetched}${reported ? ` of ${reported}` : ''} page${pageCount === 1 ? '' : 's'}`;
+  const verb = pageCount === 1 ? 'was' : 'were';
+  const failureNote = failures
+    ? ` ${failures} page${failures === 1 ? '' : 's'} failed to load.`
+    : limit
+      ? ` The provider limit was ${limit} pages.`
+      : '';
+  return `The scholarship provider returned a partial catalogue: ${pagesRead} ${verb} read.${failureNote} Some awards may be missing; refresh later or check the provider directly.`;
+}
+
 function resultFromResponse(res: ScholarshipListResponse): ScholarshipListResult {
   const rows = Array.isArray(res.scholarships)
     ? res.scholarships.map(mapScholarshipRecord)
@@ -128,17 +152,28 @@ function resultFromResponse(res: ScholarshipListResponse): ScholarshipListResult
       status: 'degraded',
     };
   }
+  const incomplete = res.dataset?.complete === false
+    || datasetPageErrors(res.dataset).length > 0
+    || (Number(res.dataset?.reportedPages) > 0
+      && Number(res.dataset?.fetchedPages) < Number(res.dataset?.reportedPages));
+  if (rows.length === 0 && incomplete) {
+    // Zero rows from an incomplete crawl are a provider failure, not proof
+    // that no scholarship matches. Never render the empty-state copy here.
+    return {
+      scholarships: [],
+      error: SCHOLARSHIPS_PROVIDER_UNAVAILABLE_MESSAGE,
+      notice: partialCatalogueNotice(res),
+      status: 'provider_unavailable',
+    };
+  }
   if (rows.length === 0) {
     return { scholarships: [], error: '', notice: '', status: 'empty' };
   }
-  if (res.dataset?.complete === false) {
-    const fetched = Number(res.dataset.fetchedPages) || 0;
-    const reported = Number(res.dataset.reportedPages) || 0;
-    const limit = Number(res.dataset.maxPages) || 0;
+  if (incomplete) {
     return {
       scholarships: rows,
       error: '',
-      notice: `The scholarship provider returned a partial catalogue: ${fetched}${reported ? ` of ${reported}` : ''} pages were read${limit ? ` (page limit ${limit})` : ''}. Some awards may be missing; refresh later or check the provider directly.`,
+      notice: partialCatalogueNotice(res),
       status: 'ready',
     };
   }

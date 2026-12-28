@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NOT_LISTED,
+  bestMatchesHeading,
   buildUniversityCard,
   buildUniversityCards,
   matchCatalogueScholarship,
@@ -327,4 +328,10 @@ test('the scholarship catalogue is deduplicated before ranking', () => {
     now,
   );
   assert.equal(ranked.length, 1);
+});
+
+test('the best-matches heading is qualified when the catalogue is incomplete', () => {
+  assert.equal(bestMatchesHeading(false), 'Best Matches Worldwide');
+  assert.equal(bestMatchesHeading(true), 'Best Matches from Loaded Records');
+  assert.doesNotMatch(bestMatchesHeading(true), /Worldwide/);
 });

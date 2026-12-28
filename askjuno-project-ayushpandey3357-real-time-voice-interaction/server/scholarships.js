@@ -340,7 +340,7 @@ async function requestFindScholarshipRecords() {
   );
   const queue = [];
   for (let page = 1; page < targetPages; page += 1) queue.push(page);
-  let pageFailures = 0;
+  const pageErrors = [];
   const worker = async () => {
     while (queue.length > 0) {
       const page = queue.shift();
@@ -351,7 +351,7 @@ async function requestFindScholarshipRecords() {
         pages.set(page, items);
         if (items.length === 0) return;
       } catch (error) {
-        pageFailures += 1;
+        pageErrors.push({ page: page + 1, message: error.message });
         console.warn(`[scholarships] findscholarship page ${page + 1} failed: ${error.message}`);
       }
     }
@@ -359,8 +359,8 @@ async function requestFindScholarshipRecords() {
   await Promise.all(
     Array.from({ length: Math.min(FIND_PAGE_CONCURRENCY, queue.length) }, () => worker()),
   );
-  if (pageFailures > 0) {
-    console.warn(`[scholarships] findscholarship returned a partial catalogue (${pageFailures} page(s) failed).`);
+  if (pageErrors.length > 0) {
+    console.warn(`[scholarships] findscholarship returned a partial catalogue (${pageErrors.length} page(s) failed).`);
   }
   const records = [];
   for (let page = 0; page < targetPages; page += 1) {
@@ -377,12 +377,13 @@ async function requestFindScholarshipRecords() {
     records,
     dataset: {
       source: FIND_SOURCE,
-      complete: pageFailures === 0 && knownComplete,
+      complete: pageErrors.length === 0 && knownComplete,
       reportedPages,
-      fetchedPages: targetPages,
+      // Pages that actually returned data, never the target we hoped to read.
+      fetchedPages: pages.size,
       maxPages: FIND_MAX_PAGES,
       pageSize: 50,
-      pageErrors: pageFailures,
+      pageErrors: [...pageErrors].sort((left, right) => left.page - right.page),
     },
   };
 }
@@ -504,6 +505,7 @@ async function requestRecords() {
 export async function fetchLiveScholarships() {
   let providerConfigured = false;
   let findError = null;
+  let findPartialDataset = null;
 
   // FindScholarship.org first; the Scholarship Engine is the fallback.
   if (findScholarshipEnabled()) {
@@ -519,27 +521,48 @@ export async function fetchLiveScholarships() {
       };
     }
     if (!result.available) findError = result.error;
+    // A zero-row crawl that did not read every reported page is an incomplete
+    // provider result, not a legitimate empty catalogue. Keep its dataset so
+    // the API and UI can say so.
+    if (result.dataset && result.dataset.complete === false) {
+      findPartialDataset = result.dataset;
+    }
   }
 
   if (!scholarshipsProviderEnabled()) {
     return {
       rows: [],
       providerConfigured,
-      providerAvailable: providerConfigured ? !findError : false,
-      providerError: findError ? findError.message : null,
-      dataset: null,
+      providerAvailable: providerConfigured ? (!findError && !findPartialDataset) : false,
+      providerError: findError
+        ? findError.message
+        : (findPartialDataset ? 'FindScholarship returned a partial catalogue.' : null),
+      dataset: findPartialDataset,
     };
   }
   providerConfigured = true;
 
   if (cache.rows.length > 0 && Date.now() - cache.at < SCHOLARSHIPS_CACHE_TTL_MS) {
-    return { rows: cache.rows, providerConfigured: true, providerAvailable: true, providerError: null, dataset: null };
+    return {
+      rows: cache.rows,
+      providerConfigured: true,
+      providerAvailable: true,
+      providerError: null,
+      dataset: findPartialDataset,
+    };
   }
 
   try {
     const rows = mapEngineRecords(await requestRecords());
     if (rows.length > 0) cache = { at: Date.now(), rows };
-    return { rows, providerConfigured: true, providerAvailable: true, providerError: null, dataset: null };
+    const providerAvailable = !(findPartialDataset && rows.length === 0);
+    return {
+      rows,
+      providerConfigured: true,
+      providerAvailable,
+      providerError: providerAvailable ? null : 'FindScholarship returned a partial catalogue.',
+      dataset: findPartialDataset,
+    };
   } catch (error) {
     console.warn(`[scholarships] live feed unavailable: ${error.message}`);
     return {
@@ -547,7 +570,7 @@ export async function fetchLiveScholarships() {
       providerConfigured: true,
       providerAvailable: false,
       providerError: findError ? `${findError.message}; ${error.message}` : error.message,
-      dataset: null,
+      dataset: findPartialDataset,
     };
   }
 }

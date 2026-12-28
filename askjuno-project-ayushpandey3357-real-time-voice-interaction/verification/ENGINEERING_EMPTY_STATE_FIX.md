@@ -79,8 +79,7 @@ Browser E2E against the same fixture after the fix:
   "No universities matched this profile yet" state.
 - Dataset remained honestly partial (`complete: false`, `upstreamTotal: 900`).
 
-Captured artefacts: `verification/engineering-fix/fixture-api-calls.json` and
-`verification/engineering-fix/fixture-results-page.txt`.
+Captured artefact: `verification/engineering-fix/fixture-api-calls.json`.
 
 ### Regression tests
 

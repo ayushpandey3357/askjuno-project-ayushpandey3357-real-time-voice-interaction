@@ -771,3 +771,11 @@ export function rankCatalogueScholarships(
       return left.scholarship.name.localeCompare(right.scholarship.name);
     });
 }
+
+/**
+ * The recommendation heading must not imply worldwide coverage when the
+ * provider catalogue was not fully read.
+ */
+export function bestMatchesHeading(catalogueIncomplete: boolean): string {
+  return catalogueIncomplete ? 'Best Matches from Loaded Records' : 'Best Matches Worldwide';
+}

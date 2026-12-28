@@ -30,6 +30,7 @@ import { ComparisonDashboard } from './ComparisonDashboard';
 import { loadLiveFxRates } from '../lib/fx';
 import {
   NOT_LISTED,
+  bestMatchesHeading,
   buildUniversityCards,
   rankCatalogueScholarships,
   rankUniversityRecommendations,
@@ -530,13 +531,15 @@ export function CounsellingResults({
     && dataset?.requestedPages
     && dataset.requestedPages >= dataset.maxPages,
   );
+  const providerTotal = dataset?.providerTotal ?? dataset?.upstreamTotal;
   const providerCoverageNote = dataset?.complete === false
-    ? `MeetUniversity reported ${dataset.upstreamTotal != null ? `${dataset.upstreamTotal} course ${dataset.upstreamTotal === 1 ? 'record' : 'records'}` : 'more course records'}, but ${dataset.fetchedCourses} ${dataset.fetchedCourses === 1 ? 'was' : 'were'} fetched${dataset.requestedPages ? ` across ${dataset.requestedPages} page ${dataset.requestedPages === 1 ? 'request' : 'requests'}` : ''}${dataset.maxPages ? ` (${limitReached ? `${dataset.maxPages}-page cap reached` : `configured cap ${dataset.maxPages} pages`} × ${dataset.pageLimit ?? 200} courses)` : ''}.`
+    ? `MeetUniversity reports ${providerTotal != null ? `${providerTotal} course ${providerTotal === 1 ? 'record' : 'records'} provider-wide` : 'more course records in its catalogue'}; ${dataset.fetchedCourses} matching ${dataset.fetchedCourses === 1 ? 'record was' : 'records were'} fetched${dataset.requestedPages ? ` across ${dataset.requestedPages} page ${dataset.requestedPages === 1 ? 'request' : 'requests'}` : ''}${dataset.maxPages ? ` (${limitReached ? `${dataset.maxPages}-page cap reached` : `configured cap ${dataset.maxPages} pages`} × ${dataset.pageLimit ?? 200} courses)` : ''}.`
     : '';
   const pageFailureNote = pageFailures.length > 0
     ? `${pageFailures.length} provider ${pageFailures.length === 1 ? 'page' : 'pages'} failed (${pageFailures.map((failure) => `page ${failure.page}`).join(', ')}), so those records are missing.`
     : '';
-  const completenessNote = dataset?.complete === false || university.partial || university.truncated
+  const catalogueIncomplete = dataset?.complete === false || university.partial || university.truncated;
+  const completenessNote = catalogueIncomplete
     ? 'The provider catalogue is not complete for this query; counts and rankings cover only the loaded records.'
     : '';
 
@@ -663,9 +666,13 @@ export function CounsellingResults({
             <div className="space-y-2">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-neutral-800">Best Matches Worldwide</h3>
+                  <h3 className="text-sm font-semibold text-neutral-800">
+                    {bestMatchesHeading(catalogueIncomplete)}
+                  </h3>
                   <p className="text-[11px] text-neutral-500">
-                    Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.
+                    {catalogueIncomplete
+                      ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
+                      : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">

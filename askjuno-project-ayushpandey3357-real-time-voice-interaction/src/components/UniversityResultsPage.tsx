@@ -560,10 +560,12 @@ export function UniversityResultsPage({
             {dataset && (
               <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2 text-[11px] leading-relaxed text-neutral-500">
                 Source: {dataset.source || 'MeetUniversity'} · Data updated {data.updatedAt ? new Date(data.updatedAt).toLocaleString() : NOT_AVAILABLE}
-                {' '}· Live course rows read: {dataset.fetchedCourses}
-                {dataset.upstreamTotal != null ? ` of ${dataset.upstreamTotal} reported by MeetUniversity` : ' (MeetUniversity did not report a total)'}.
+                {' '}· Live unique course records read: {dataset.fetchedCourses}.
+                {(dataset.providerTotal ?? dataset.upstreamTotal) != null
+                  ? ` MeetUniversity reports ${dataset.providerTotal ?? dataset.upstreamTotal} course records across its catalogue.`
+                  : ' MeetUniversity did not report a catalogue total.'}
                 {dataset.complete === false
-                  ? ' The server page limit was reached, so this is a limited subset and matched totals may be incomplete.'
+                  ? ' This query was not fully read (page cap or provider page failures), so matched totals may be incomplete.'
                   : ' The complete matching result set from the API pages was used for this table.'}
               </div>
             )}

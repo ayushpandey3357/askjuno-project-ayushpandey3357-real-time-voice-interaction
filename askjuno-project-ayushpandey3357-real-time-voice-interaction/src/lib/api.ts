@@ -557,7 +557,7 @@ export interface ScholarshipListResponse {
     fetchedPages?: number;
     maxPages?: number;
     pageSize?: number;
-    pageErrors?: number;
+    pageErrors?: { page: number; message: string }[];
   } | null;
 }
 

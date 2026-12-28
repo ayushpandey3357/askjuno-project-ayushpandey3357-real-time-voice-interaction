@@ -239,3 +239,77 @@ test('provider outage after a successful load falls back to cached scholarships 
   assert.equal(second.scholarships.length, 1);
   assert.equal(second.scholarships[0].id, 'sch-1');
 });
+
+test('zero rows from an incomplete scholarship crawl are a provider error, not an empty state', async () => {
+  mockFetch(200, {
+    success: true,
+    available: true,
+    providerConfigured: true,
+    providerAvailable: true,
+    degraded: false,
+    scholarships: [],
+    dataset: {
+      source: 'FindScholarship.org',
+      complete: false,
+      reportedPages: 3,
+      fetchedPages: 2,
+      maxPages: 10,
+      pageSize: 50,
+      pageErrors: [{ page: 2, message: 'provider page failed' }],
+    },
+  });
+  const result = await loadScholarshipList();
+  assert.equal(result.status, 'provider_unavailable');
+  assert.equal(result.error, SCHOLARSHIPS_PROVIDER_UNAVAILABLE_MESSAGE);
+  assert.notEqual(result.error, SCHOLARSHIPS_EMPTY_MESSAGE);
+  assert.match(result.notice, /partial catalogue/i);
+  assert.match(result.notice, /2 of 3 pages/);
+  assert.match(result.notice, /1 page failed/);
+  assert.deepEqual(result.scholarships, []);
+});
+
+test('a legacy numeric pageErrors count still marks an empty crawl as partial', async () => {
+  mockFetch(200, {
+    success: true,
+    available: true,
+    providerConfigured: true,
+    providerAvailable: true,
+    degraded: false,
+    scholarships: [],
+    dataset: {
+      complete: false,
+      reportedPages: 5,
+      fetchedPages: 4,
+      maxPages: 10,
+      pageErrors: 1,
+    },
+  });
+  const result = await loadScholarshipList();
+  assert.equal(result.status, 'provider_unavailable');
+  assert.equal(result.error, SCHOLARSHIPS_PROVIDER_UNAVAILABLE_MESSAGE);
+  assert.match(result.notice, /partial catalogue/i);
+});
+
+test('rows from an incomplete crawl are shown with a partial-catalogue notice', async () => {
+  mockFetch(200, {
+    success: true,
+    available: true,
+    providerConfigured: true,
+    providerAvailable: true,
+    degraded: false,
+    scholarships: [record],
+    dataset: {
+      complete: false,
+      reportedPages: 2,
+      fetchedPages: 1,
+      maxPages: 10,
+      pageErrors: [{ page: 2, message: 'provider page failed' }],
+    },
+  });
+  const result = await loadScholarshipList();
+  assert.equal(result.status, 'ready');
+  assert.equal(result.error, '');
+  assert.equal(result.scholarships.length, 1);
+  assert.match(result.notice, /partial catalogue/i);
+  assert.match(result.notice, /1 of 2 pages/);
+});

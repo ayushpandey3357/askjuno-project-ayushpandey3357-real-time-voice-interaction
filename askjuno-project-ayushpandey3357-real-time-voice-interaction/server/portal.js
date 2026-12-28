@@ -29,6 +29,9 @@ const DISCOVERY_MAX_PAGES = Math.min(
   Math.max(1, Number(process.env.MEETUNIVERSITY_DISCOVERY_MAX_PAGES) || 10),
 );
 const COURSE_FETCH_CONCURRENCY = 4;
+// Keep list payloads small. The selected programme is ranked first, so this cap
+// never hides the course the student asked about.
+const COURSE_DETAILS_PER_CARD = 12;
 const INDIA_COUNTRY = 'India';
 const UNIVERSITY_COURSE_CONCURRENCY = 4;
 const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
@@ -635,6 +638,9 @@ export function mapPortalCourses(items, { courseLimit = 40 } = {}) {
 // Fetching
 // ---------------------------------------------------------------------------
 const cache = new Map();
+// Coalesce concurrent cold loads of the same catalogue. The completed-result
+// cache above cannot help while the first provider request is still in flight.
+const catalogueInflight = new Map();
 
 function cacheGet(key) {
   const hit = cache.get(key);
@@ -754,17 +760,23 @@ async function fetchCoursesRawWithMeta(params, options = {}) {
       .map((row) => (row && row.id != null && String(row.id).trim() ? `id:${String(row.id).trim()}` : ''))
       .filter(Boolean),
   );
-  const complete = pageErrors.length === 0 && (
-    upstreamTotal != null
-      ? uniqueIds.size >= upstreamTotal
-      : !lastPageFull
-  );
+  // MeetUniversity's `total` is a provider-wide count, not necessarily the
+  // number of rows for a subject/level query. It must not decide whether this
+  // query is complete. A short/empty page means the provider has no more rows
+  // for the query; reaching the reported total is also sufficient when the
+  // provider does scope the total to the query.
+  const reachedReportedTotal = upstreamTotal != null && uniqueIds.size >= upstreamTotal;
+  const queryComplete = pageErrors.length === 0 && (exhausted || reachedReportedTotal);
   return {
     rows: fetched,
+    // Kept for existing callers; `providerTotal` below is the explicit name.
     upstreamTotal,
+    providerTotal: upstreamTotal,
     fetchedCourses: fetched.length,
     uniqueCourses: uniqueIds.size,
-    complete,
+    complete: queryComplete,
+    queryComplete,
+    exhausted,
     partial: pageErrors.length > 0,
     pageErrors,
     requestedPages,
@@ -810,11 +822,14 @@ async function fetchCoursesForUniversities(universityIds) {
   await Promise.all(
     Array.from({ length: Math.min(UNIVERSITY_COURSE_CONCURRENCY, queue.length) }, () => worker()),
   );
+  const complete = rows.length >= expected;
   return {
     rows,
     upstreamTotal: expected,
+    providerTotal: expected,
     fetchedCourses: rows.length,
-    complete: rows.length >= expected,
+    complete,
+    queryComplete: complete,
   };
 }
 
@@ -858,6 +873,34 @@ async function fetchIndiaCourses() {
   return indiaCoursesPromise;
 }
 
+function courseSelectionScore(course, profile, preferredProgramme = '') {
+  const text = `${course?.name || ''} ${course?.subject || ''}`.toLowerCase();
+  const programme = String(preferredProgramme || '').trim().toLowerCase();
+  const specialization = String(profile?.specialization || '').trim().toLowerCase();
+  const selectedCourse = String(profile?.course || '').trim().toLowerCase();
+  const selectedLevel = String(profile?.level || '').trim();
+  let score = 0;
+  if (programme && text.includes(programme)) score += 1000;
+  if (specialization && text.includes(specialization)) score += 100;
+  if (selectedCourse && selectedCourse !== 'other' && text.includes(selectedCourse)) score += 10;
+  if (selectedLevel && course?.level === selectedLevel) score += 1;
+  return score;
+}
+
+function limitCourseDetails(colleges, profile, preferredProgramme = '') {
+  return (Array.isArray(colleges) ? colleges : []).map((college) => {
+    const details = Array.isArray(college?.courseDetails) ? college.courseDetails : [];
+    if (details.length <= COURSE_DETAILS_PER_CARD) return college;
+    const ranked = [...details].sort((left, right) => {
+      const bySelection = courseSelectionScore(right, profile, preferredProgramme)
+        - courseSelectionScore(left, profile, preferredProgramme);
+      if (bySelection !== 0) return bySelection;
+      return String(left.name || '').localeCompare(String(right.name || ''));
+    });
+    return { ...college, courseDetails: ranked.slice(0, COURSE_DETAILS_PER_CARD) };
+  });
+}
+
 function courseMatchesSelection(course, profile) {
   const level = String(profile?.level || '').trim();
   const selectedCourse = String(profile?.course || '').trim();
@@ -890,13 +933,38 @@ function courseMatchesSelection(course, profile) {
 
 async function loadPortalColleges(profile = {}, options = {}) {
   const globalDiscovery = options.globalDiscovery === true;
+  // This key only needs to identify the catalogue request, not every filter.
+  // Preferred-country text is excluded in global mode because ranking happens
+  // on the client and must share one catalogue.
+  const inflightKey = JSON.stringify({
+    globalDiscovery,
+    destination: profile.destination || '',
+    level: profile.level || '',
+    course: profile.course || '',
+    location: globalDiscovery ? '' : (profile.location || ''),
+  });
+  const pending = catalogueInflight.get(inflightKey);
+  if (pending) return pending;
+  const promise = loadPortalCollegesUncached(profile, options);
+  catalogueInflight.set(inflightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (catalogueInflight.get(inflightKey) === promise) catalogueInflight.delete(inflightKey);
+  }
+}
+
+async function loadPortalCollegesUncached(profile = {}, options = {}) {
+  const globalDiscovery = options.globalDiscovery === true;
   if (!meetUniversityEnabled()) {
     return {
       colleges: [],
       meta: {
         upstreamTotal: null,
+        providerTotal: null,
         fetchedCourses: 0,
         complete: false,
+        queryComplete: false,
         globalDiscovery,
         partial: false,
         pageErrors: [],
@@ -1087,10 +1155,18 @@ async function loadPortalColleges(profile = {}, options = {}) {
     );
   }
 
+  const queryComplete = Boolean(coursePage.queryComplete ?? coursePage.complete)
+    && (!indiaPage || Boolean(indiaPage.queryComplete ?? indiaPage.complete));
+  const internationalTotal = coursePage.providerTotal ?? coursePage.upstreamTotal ?? null;
+  const providerTotal = indiaPage
+    ? (internationalTotal ?? 0) + (indiaPage.providerTotal ?? indiaPage.upstreamTotal ?? 0)
+    : internationalTotal;
   const meta = {
-    upstreamTotal: coursePage.upstreamTotal,
+    upstreamTotal: providerTotal,
+    providerTotal,
     fetchedCourses: rows.length,
-    complete: Boolean(coursePage.complete) && (!indiaPage || indiaPage.complete),
+    complete: queryComplete,
+    queryComplete,
     maxPages: coursePage.maxPages ?? (globalDiscovery ? DISCOVERY_MAX_PAGES : MAX_PAGES),
     pageLimit: PAGE_LIMIT,
     globalDiscovery,
@@ -1106,8 +1182,13 @@ async function loadPortalColleges(profile = {}, options = {}) {
   return result;
 }
 
-export async function fetchPortalColleges(profile = {}) {
-  return (await loadPortalColleges(profile)).colleges;
+export async function fetchPortalColleges(profile = {}, options = {}) {
+  const { colleges } = await loadPortalColleges(profile);
+  // Programme-requirements aggregation needs every course row, not just the
+  // cards' display subset.
+  return options.fullCourseDetails === true
+    ? colleges
+    : limitCourseDetails(colleges, profile);
 }
 
 function resultCourseMatchesLevel(course, level) {
@@ -1232,6 +1313,10 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
     rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
 
+  // Cap display details only after all filters, tuition selection and sorting
+  // have run. The selected course is ranked first by limitCourseDetails.
+  rows = limitCourseDetails(rows, profile, programmeRaw);
+
   const requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
   const requestedSize = Math.floor(Number(options.pageSize) || 10);
   const pageSize = Math.min(50, Math.max(1, requestedSize));
@@ -1250,7 +1335,9 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
     dataset: {
       source: 'MeetUniversity',
       complete: Boolean(meta.complete),
+      queryComplete: Boolean(meta.queryComplete ?? meta.complete),
       upstreamTotal: meta.upstreamTotal,
+      providerTotal: meta.providerTotal ?? meta.upstreamTotal,
       fetchedCourses: meta.fetchedCourses,
       maxPages: meta.maxPages,
       pageLimit: meta.pageLimit,
@@ -1952,6 +2039,7 @@ export async function portalHealth({ force = false } = {}) {
 }
 
 export function resetPortalStateForTests() {
+  catalogueInflight.clear();
   tokenCache = null;
   tokenPromise = null;
   universitiesCache = null;

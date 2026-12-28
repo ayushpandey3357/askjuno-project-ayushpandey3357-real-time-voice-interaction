@@ -242,10 +242,10 @@ test('empty results return an honest zero total and no fabricated records', asyn
   assert.equal(empty.totalPages, 0);
 });
 
-test('dataset completeness is reported false when the upstream page cap is reached', async () => {
-  // 250 rows > PAGE_LIMIT (200) but the provider reports 2500 total so the
-  // server reaches MAX_PAGES (5 × 200 = 1000) and cannot claim a full set.
-  const rows: RowSpec[] = Array.from({ length: 250 }, (_, index) => ({
+test('dataset completeness is reported false when the matching page cap is reached', async () => {
+  // 1,200 matching rows need six pages; MAX_PAGES is five, so page five is
+  // still full and more matching rows remain unread.
+  const rows: RowSpec[] = Array.from({ length: 1200 }, (_, index) => ({
     id: index + 1,
     university: `Limited University ${index + 1}`,
     country: 'United States',
@@ -260,9 +260,40 @@ test('dataset completeness is reported false when the upstream page cap is reach
     { page: 1, pageSize: 10 },
   );
   assert.equal(result.dataset.complete, false);
+  assert.equal(result.dataset.queryComplete, false);
   assert.equal(result.dataset.upstreamTotal, 2500);
-  assert.equal(result.dataset.fetchedCourses, 250);
+  assert.equal(result.dataset.fetchedCourses, 1000);
   assert.ok(result.total > 0);
+});
+
+test('a query is complete when its own matching pages are exhausted, even if the provider-wide total is larger', async () => {
+  // Live-shaped MeetUniversity response: 11,245 provider-wide records, 999
+  // matching rows for the query, and 164 unique universities. The last matching
+  // page is short (199 < 200), so the query is fully read.
+  const rows: RowSpec[] = Array.from({ length: 999 }, (_, index) => {
+    const university = index % 164;
+    return {
+      id: 10_000 + index,
+      uniId: 5000 + university,
+      university: `Live University ${university + 1}`,
+      country: 'United Kingdom',
+      programme: index % 3 === 0 ? 'MSc Computer Science' : 'MSc Advanced Computing',
+      subject: 'Computer Science',
+      fee: 18000 + index,
+      currency: 'GBP',
+    };
+  });
+  mockPortal(rows, { reportedTotal: 11_245 });
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' },
+    { page: 1, pageSize: 50 },
+  );
+  assert.equal(result.dataset.complete, true);
+  assert.equal(result.dataset.queryComplete, true);
+  assert.equal(result.dataset.upstreamTotal, 11_245);
+  assert.equal(result.dataset.providerTotal, 11_245);
+  assert.equal(result.dataset.fetchedCourses, 999);
+  assert.equal(result.total, 164);
 });
 
 test('mapped course rows keep requirement fields when the API returns them', () => {
@@ -456,7 +487,9 @@ test('MBA + Management + Both includes Indian and international MBA universities
   assert.equal(result.total, 3);
   assert.deepEqual(result.items.map((college: any) => college.country).sort(), ['India', 'United Kingdom', 'United States']);
   assert.ok(result.items.every((college: any) => (college.courseDetails || []).every((course: any) => /\bMBA\b|master of business administration/i.test(course.name))));
-  assert.equal(result.dataset.complete, false);
+  // 13,608 is provider-wide. Both query branches read every matching page
+  // (2 international rows and 2 Indian rows), so this query is complete.
+  assert.equal(result.dataset.complete, true);
 
   const indiaOnlyFilter = await fetchPortalUniversityResults(profile, { country: 'India', page: 1, pageSize: 10 });
   assert.deepEqual(indiaOnlyFilter.items.map((college: any) => college.name), ['Mumbai Business School']);
@@ -567,6 +600,46 @@ test('programme requirements are derived only from API fields and stay null when
   ]);
   assert.equal(notRequired.requiresGmatGre, false);
   assert.equal(notRequired.requiresWorkExperienceForMaster, false);
+});
+
+test('concurrent cold requests for the same catalogue share one provider fetch', async () => {
+  const requests = mockPortal(BASE_SPECS);
+  const profile = { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' };
+  const [first, second] = await Promise.all([
+    fetchPortalUniversityResults(profile, { page: 1, pageSize: 10 }),
+    fetchPortalUniversityResults(profile, { page: 2, pageSize: 10 }),
+  ]);
+  assert.equal(first.total, 25);
+  assert.equal(second.total, 25);
+  assert.equal(second.page, 2);
+  assert.equal(
+    requests.filter((entry) => entry.includes('/courses') && entry.includes('offset=0')).length,
+    1,
+  );
+});
+
+test('course details are capped after filtering and keep the selected programme first', async () => {
+  const specs: RowSpec[] = [
+    ...Array.from({ length: 25 }, (_, index) => ({
+      id: 3000 + index,
+      uniId: 9100,
+      university: 'Large Computing University',
+      country: 'United Kingdom',
+      programme: index === 24 ? 'MSc Data Science' : `MSc Computing Specialism ${String(index + 1).padStart(2, '0')}`,
+      subject: 'Computer Science',
+      level: 'PG',
+    })),
+  ];
+  mockPortal(specs);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' },
+    { programme: 'Data Science', page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  const details = result.items[0].courseDetails;
+  assert.equal(details.length, 12);
+  assert.match(details[0].name, /Data Science/);
+  assert.ok(details.every((course: any) => /Computing|Data Science/.test(course.name)));
 });
 
 test('India MBA keeps MBA courses listed after the first 40 courses of a university', async () => {
@@ -730,9 +803,10 @@ test('global discovery follows provider pagination instead of stopping at the fi
 });
 
 test('global discovery reports a partial dataset when the provider total exceeds its page cap', async () => {
-  const specs: RowSpec[] = Array.from({ length: 250 }, (_, index) => ({
+  // 2,500 matching rows need 13 pages; the discovery cap is ten full pages.
+  const specs: RowSpec[] = Array.from({ length: 2500 }, (_, index) => ({
     id: 9000 + index,
-    university: `Capped University ${String(index + 1).padStart(3, '0')}`,
+    university: `Capped University ${String(index + 1).padStart(4, '0')}`,
     country: index % 2 === 0 ? 'Canada' : 'Germany',
     programme: 'MSc Computer Science',
     subject: 'Computer Science',
@@ -749,5 +823,5 @@ test('global discovery reports a partial dataset when the provider total exceeds
   assert.equal(result.dataset.complete, false);
   assert.equal(result.dataset.upstreamTotal, 2500);
   assert.equal(result.dataset.maxPages, 10);
-  assert.equal(result.dataset.fetchedCourses, 250);
+  assert.equal(result.dataset.fetchedCourses, 2000);
 });

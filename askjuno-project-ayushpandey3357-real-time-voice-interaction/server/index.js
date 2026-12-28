@@ -998,7 +998,7 @@ app.get('/api/portal/programme-requirements', wrap(async (req, res) => {
     course: clean(req.query.course, 80),
   };
   try {
-    const colleges = await fetchPortalColleges(profile);
+    const colleges = await fetchPortalColleges(profile, { fullCourseDetails: true });
     res.json({
       success: true,
       enabled: true,
