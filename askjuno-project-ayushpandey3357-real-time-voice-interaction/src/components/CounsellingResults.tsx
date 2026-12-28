@@ -50,8 +50,10 @@ import {
   type UniversityDiscoveryResult,
 } from '../lib/universityDiscovery';
 
-const UNIVERSITY_SECTION_PREVIEW = 6;
-const SCHOLARSHIP_PREVIEW_COUNT = 6;
+// Page sizes for progressive disclosure. These are not result caps: each
+// Load more button reveals the next page until every matched record is visible.
+const UNIVERSITY_RESULTS_PAGE_SIZE = 12;
+const SCHOLARSHIP_RESULTS_PAGE_SIZE = 12;
 
 interface UniversityViewState {
   loading: boolean;
@@ -248,6 +250,7 @@ export function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
           Deadline: <span className="font-medium">{scholarship.deadline || 'See official page'}</span>
         </span>
         {deadlineState === 'expired' && <Badge tone="amber">Passed?</Badge>}
+        {deadlineState === 'closed' && <Badge tone="amber">Closed</Badge>}
         {deadlineState === 'closing_soon' && <Badge tone="amber">Closing soon</Badge>}
       </p>
 
@@ -325,10 +328,11 @@ export function CounsellingResults({
   const [detailsCollege, setDetailsCollege] = useState<College | null>(null);
   const [showComparison, setShowComparison] = useState(false);
   const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
-  const [showAllScholarships, setShowAllScholarships] = useState(false);
+  const [visibleScholarships, setVisibleScholarships] = useState(SCHOLARSHIP_RESULTS_PAGE_SIZE);
   const [showNearMisses, setShowNearMisses] = useState(false);
-  const [showAllPreferred, setShowAllPreferred] = useState(false);
-  const [showAllGlobal, setShowAllGlobal] = useState(false);
+  const [visibleBest, setVisibleBest] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
+  const [visiblePreferred, setVisiblePreferred] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
+  const [visibleGlobal, setVisibleGlobal] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
   // One stable clock for the ranking calculation on this render pass.
   const [catalogueNow] = useState(() => new Date());
 
@@ -352,6 +356,11 @@ export function CounsellingResults({
   useEffect(() => {
     setUniversity(EMPTY_UNIVERSITY_STATE);
     setReloadTick(0);
+    setVisibleBest(UNIVERSITY_RESULTS_PAGE_SIZE);
+    setVisiblePreferred(UNIVERSITY_RESULTS_PAGE_SIZE);
+    setVisibleGlobal(UNIVERSITY_RESULTS_PAGE_SIZE);
+    setVisibleScholarships(SCHOLARSHIP_RESULTS_PAGE_SIZE);
+    setShowNearMisses(false);
   }, [queryKey]);
 
   useEffect(() => {
@@ -473,9 +482,8 @@ export function CounsellingResults({
   const retryUniversities = () => setReloadTick((value) => value + 1);
 
   const scholarshipResult = scholarshipView.result;
-  const visibleScholarships = showAllScholarships
-    ? scholarshipList
-    : scholarshipList.slice(0, SCHOLARSHIP_PREVIEW_COUNT);
+  const shownScholarships = scholarshipList.slice(0, visibleScholarships);
+  const remainingScholarships = Math.max(0, scholarshipList.length - shownScholarships.length);
 
   const renderUniversityCards = (cards: UniversityCardModel[]) => (
     <div className="grid gap-3 md:grid-cols-2">
@@ -518,12 +526,12 @@ export function CounsellingResults({
   );
   const bestPreferredCards = universitySections.bestMatches.filter((card) => card.countryPreferred);
   const bestGlobalCards = universitySections.bestMatches.filter((card) => !card.countryPreferred);
-  const visiblePreferred = showAllPreferred
-    ? preferredCards
-    : preferredCards.slice(0, UNIVERSITY_SECTION_PREVIEW);
-  const visibleGlobal = showAllGlobal
-    ? globalCards
-    : globalCards.slice(0, UNIVERSITY_SECTION_PREVIEW);
+  const shownBest = universitySections.bestMatches.slice(0, visibleBest);
+  const remainingBest = Math.max(0, universitySections.bestMatches.length - shownBest.length);
+  const shownPreferred = preferredCards.slice(0, visiblePreferred);
+  const shownGlobal = globalCards.slice(0, visibleGlobal);
+  const remainingPreferred = Math.max(0, preferredCards.length - shownPreferred.length);
+  const remainingGlobal = Math.max(0, globalCards.length - shownGlobal.length);
   const dataset = university.dataset;
   const pageFailures = Array.isArray(dataset?.pageErrors) ? dataset.pageErrors : [];
   const limitReached = Boolean(
@@ -676,10 +684,23 @@ export function CounsellingResults({
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                  {universitySections.bestMatches.length} shown
+                  Showing {shownBest.length} of {universitySections.bestMatches.length}
                 </span>
               </div>
-              {renderUniversityCards(universitySections.bestMatches)}
+              {renderUniversityCards(shownBest)}
+              {remainingBest > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-neutral-500">
+                    Load more to see the rest of the ranked highlight list.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setVisibleBest((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, universitySections.bestMatches.length))}
+                  >
+                    Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingBest)} more
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -714,16 +735,20 @@ export function CounsellingResults({
               ) : (
                 <>
                   <p className="text-[11px] text-neutral-400">Additional preferred-country matches, excluding records already in Best Matches.</p>
-                  {renderUniversityCards(visiblePreferred)}
-                  {preferredCards.length > UNIVERSITY_SECTION_PREVIEW && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllPreferred((value) => !value)}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
-                    >
-                      {showAllPreferred ? 'Show fewer' : `Show all ${preferredCards.length} preferred-country matches`}
-                    </button>
-                  )}
+                  {renderUniversityCards(shownPreferred)}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-neutral-500">
+                      Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
+                    </p>
+                    {remainingPreferred > 0 && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
+                      >
+                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
+                      </Button>
+                    )}
+                  </div>
                   {bestPreferredCards.length > 0 && (
                     <p className="text-[11px] text-neutral-400">
                       {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
@@ -760,16 +785,20 @@ export function CounsellingResults({
                 )
               ) : (
                 <>
-                  {renderUniversityCards(visibleGlobal)}
-                  {globalCards.length > UNIVERSITY_SECTION_PREVIEW && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllGlobal((value) => !value)}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
-                    >
-                      {showAllGlobal ? 'Show fewer' : `Show all ${globalCards.length} global options`}
-                    </button>
-                  )}
+                  {renderUniversityCards(shownGlobal)}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-neutral-500">
+                      Showing {shownGlobal.length} of {globalCards.length} additional global options.
+                    </p>
+                    {remainingGlobal > 0 && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => setVisibleGlobal((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, globalCards.length))}
+                      >
+                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingGlobal)} more
+                      </Button>
+                    )}
+                  </div>
                   {bestGlobalCards.length > 0 && (
                     <p className="text-[11px] text-neutral-400">
                       {bestGlobalCards.length} more global option{bestGlobalCards.length === 1 ? '' : 's'} in Best Matches above.
@@ -884,7 +913,13 @@ export function CounsellingResults({
                       Retry scholarships
                     </Button>
                     {nearMissCards.length > 0 && (
-                      <Button variant="secondary" onClick={() => setShowNearMisses(true)}>
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setShowNearMisses(true);
+                          setVisibleScholarships(SCHOLARSHIP_RESULTS_PAGE_SIZE);
+                        }}
+                      >
                         Show other live awards ({nearMissCards.length})
                       </Button>
                     )}
@@ -900,24 +935,34 @@ export function CounsellingResults({
                       These live awards did not match your stated destination or study level exactly. Check each
                       eligibility entry before applying.
                     </span>
-                    <button type="button" onClick={() => setShowNearMisses(false)} className="font-semibold underline">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNearMisses(false);
+                        setVisibleScholarships(SCHOLARSHIP_RESULTS_PAGE_SIZE);
+                      }}
+                      className="font-semibold underline"
+                    >
                       Show matched awards
                     </button>
                   </div>
                 )}
                 <div className="grid gap-3 md:grid-cols-2">
-                  {visibleScholarships.map((model) => (
+                  {shownScholarships.map((model) => (
                     <ScholarshipCard key={`${model.scholarship.id}-${model.scholarship.name}`} model={model} />
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-neutral-500">
-                    Showing {visibleScholarships.length} of {scholarshipList.length} {showNearMisses ? 'other live' : 'matched'} scholarship
+                    Showing {shownScholarships.length} of {scholarshipList.length} {showNearMisses ? 'other live' : 'matched'} scholarship
                     {scholarshipList.length === 1 ? '' : 's'}
                   </p>
-                  {scholarshipList.length > SCHOLARSHIP_PREVIEW_COUNT && (
-                    <Button variant="secondary" onClick={() => setShowAllScholarships((value) => !value)}>
-                      {showAllScholarships ? 'Show fewer' : `Show all ${scholarshipList.length}`}
+                  {remainingScholarships > 0 && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => setVisibleScholarships((current) => Math.min(current + SCHOLARSHIP_RESULTS_PAGE_SIZE, scholarshipList.length))}
+                    >
+                      Load {Math.min(SCHOLARSHIP_RESULTS_PAGE_SIZE, remainingScholarships)} more
                     </Button>
                   )}
                 </div>

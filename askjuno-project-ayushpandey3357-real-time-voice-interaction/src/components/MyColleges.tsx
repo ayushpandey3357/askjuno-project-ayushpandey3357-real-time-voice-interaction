@@ -2,13 +2,16 @@
 // ASK JUNO — My Colleges (saved + recommended)
 // ============================================================================
 import { useEffect, useState, useCallback } from 'react';
-import { Bookmark, Plus, X, ExternalLink, Search } from 'lucide-react';
+import { AlertTriangle, Bookmark, Plus, X, ExternalLink, Search } from 'lucide-react';
 import { api, type College, type Recommendation, type SavedCollegeRecord } from '../lib/api';
 import { Card, EmptyState, LoadingState, Badge } from './ui';
 import type { NavKey } from './Sidebar';
+import type { PortalUniversityResultsResponse } from '../types';
 import { addComparedCollegeId } from '../lib/compare';
 import { addSavedCollegeToList } from '../lib/savedColleges';
 import { displayUniversityName } from '../data';
+
+const RECOMMENDATIONS_PAGE_SIZE = 12;
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
@@ -19,11 +22,14 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
   const [recsError, setRecsError] = useState('');
   const [q, setQ] = useState('');
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
+  const [visibleRecommendations, setVisibleRecommendations] = useState(RECOMMENDATIONS_PAGE_SIZE);
+  const [recsDataset, setRecsDataset] = useState<PortalUniversityResultsResponse['dataset'] | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     setRecsError('');
+    setRecsDataset(null);
     try {
       const [s, r] = await Promise.all([api.colleges.saved(), api.colleges.recommendations()]);
       setSaved(s.saved);
@@ -31,6 +37,8 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
         setRecsError(r.message || 'No live college records are available right now. Please try again later.');
       } else {
         setRecs(r.recommendations);
+        setRecsDataset(r.dataset ?? null);
+        setVisibleRecommendations(RECOMMENDATIONS_PAGE_SIZE);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load your colleges. Check your connection and try again.');
@@ -110,11 +118,20 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
 
   if (loading) return <LoadingState label="Loading colleges…" />;
 
+  const recsIncomplete = recsDataset?.complete === false || recsDataset?.partial === true;
+  const providerTotal = recsDataset?.providerTotal ?? recsDataset?.upstreamTotal ?? null;
+  const pageFailures = Array.isArray(recsDataset?.pageErrors) ? recsDataset.pageErrors.length : 0;
+  const partialNote = recsIncomplete
+    ? `MeetUniversity returned a partial catalogue: ${recsDataset?.fetchedCourses ?? recs.length} matching course records were loaded${providerTotal != null ? ` from a provider total of ${providerTotal}` : ''}${recsDataset?.requestedPages ? ` across ${recsDataset.requestedPages} page${recsDataset.requestedPages === 1 ? '' : 's'}` : ''}.${pageFailures > 0 ? ` ${pageFailures} provider page${pageFailures === 1 ? '' : 's'} failed.` : ''} Recommendations cover only the loaded records.`
+    : '';
+
   const filteredSaved = saved.filter((s) => {
     if (!s.college) return true;
     return displayUniversityName(s.college).toLowerCase().includes(q.toLowerCase());
   });
   const filteredRecs = recs.filter((r) => displayUniversityName(r.college).toLowerCase().includes(q.toLowerCase()));
+  const shownRecs = filteredRecs.slice(0, visibleRecommendations);
+  const remainingRecs = Math.max(0, filteredRecs.length - shownRecs.length);
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -137,7 +154,15 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
         </div>
         <div className="flex items-center gap-2 rounded-xl border border-neutral-200 px-3 py-1.5">
           <Search className="size-4 text-neutral-400" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" className="w-40 bg-transparent text-sm outline-none" />
+          <input
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setVisibleRecommendations(RECOMMENDATIONS_PAGE_SIZE);
+            }}
+            placeholder="Search…"
+            className="w-40 bg-transparent text-sm outline-none"
+          />
         </div>
       </div>
 
@@ -182,6 +207,12 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
               <button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline">Retry</button>
             </div>
           )}
+          {partialNote && (
+            <div role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+              <span>{partialNote}</span>
+            </div>
+          )}
           {filteredRecs.length === 0 ? (
             recsError ? null : (
               <EmptyState icon={<Search className="size-8" />} title="No recommendations yet"
@@ -190,9 +221,23 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
             )
           ) : (
             <div className="space-y-3">
-              {filteredRecs.map((r) => (
+              {shownRecs.map((r) => (
                 <RecRow key={r.college.id} rec={r} onSave={() => save(r.college.id)} onUnsave={() => unsave(r.college.id)} />
               ))}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-xs text-neutral-500">
+                  Showing {shownRecs.length} of {filteredRecs.length} recommended universities.
+                </p>
+                {remainingRecs > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleRecommendations((current) => Math.min(current + RECOMMENDATIONS_PAGE_SIZE, filteredRecs.length))}
+                    className="rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-semibold text-indigo-600 hover:border-indigo-400"
+                  >
+                    Load {Math.min(RECOMMENDATIONS_PAGE_SIZE, remainingRecs)} more
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </>

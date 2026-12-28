@@ -26,7 +26,7 @@ const MAX_PAGES = 5;
 // upstream total is larger than what was fetched.
 const DISCOVERY_MAX_PAGES = Math.min(
   40,
-  Math.max(1, Number(process.env.MEETUNIVERSITY_DISCOVERY_MAX_PAGES) || 10),
+  Math.max(1, Number(process.env.MEETUNIVERSITY_DISCOVERY_MAX_PAGES) || 40),
 );
 const COURSE_FETCH_CONCURRENCY = 4;
 // Keep list payloads small. The selected programme is ranked first, so this cap
@@ -1182,13 +1182,21 @@ async function loadPortalCollegesUncached(profile = {}, options = {}) {
   return result;
 }
 
-export async function fetchPortalColleges(profile = {}, options = {}) {
-  const { colleges } = await loadPortalColleges(profile);
+export async function fetchPortalCollegesWithMeta(profile = {}, options = {}) {
+  const { colleges, meta } = await loadPortalColleges(profile, options);
   // Programme-requirements aggregation needs every course row, not just the
   // cards' display subset.
-  return options.fullCourseDetails === true
-    ? colleges
-    : limitCourseDetails(colleges, profile);
+  return {
+    colleges: options.fullCourseDetails === true
+      ? colleges
+      : limitCourseDetails(colleges, profile),
+    meta,
+  };
+}
+
+export async function fetchPortalColleges(profile = {}, options = {}) {
+  const { colleges } = await fetchPortalCollegesWithMeta(profile, options);
+  return colleges;
 }
 
 function resultCourseMatchesLevel(course, level) {

@@ -48,7 +48,7 @@ Branch: `arena/b84eccce-askjuno-project-ayushpandey335`
 ### Scholarship discovery
 
 - FindScholarship.org paging increased from 4×50 (200) to a configurable
-  20×50 (1,000) records, with four pages fetched concurrently. The page cap is
+  40×50 (2,000) records, with four pages fetched concurrently. The page cap is
   still explicit and configurable through `FINDSCHOLARSHIP_MAX_PAGES`.
 - The Scholarship Engine fallback now reads up to 250 live destination-country
   endpoints instead of 60, still bounded and configurable through
@@ -162,7 +162,7 @@ production coverage.
 ## 3. API limitations (reported, not hidden)
 
 1. **MeetUniversity page cap.** Global discovery reads at most
-   `MEETUNIVERSITY_DISCOVERY_MAX_PAGES` (default 10) × 200 = **2,000 course
+   `MEETUNIVERSITY_DISCOVERY_MAX_PAGES` (default 40) × 200 = **8,000 course
    rows** for one level/subject query. The hard ceiling is 40 pages = 8,000
    rows. If the provider reports more, `dataset.complete` is `false`, the UI
    says the catalogue is partial, and the report never claims all universities
@@ -182,8 +182,8 @@ production coverage.
    supported country, because an omitted `country` is provider-scoped rather
    than worldwide. No country list is hardcoded, and a failed lookup is reported
    as an error instead of an empty recommendation set.
-6. **Scholarships.** FindScholarship returns 50 rows/page and is read up to 20
-   pages = **1,000 open awards with a deadline in the next 365 days**. The
+6. **Scholarships.** FindScholarship returns 50 rows/page and is read up to 40
+   pages = **2,000 open awards with a deadline in the next 365 days**. The
    Scholarship Engine fallback reads at most 250 destination-country endpoints.
    Neither is "every award ever published". When the provider reports more
    pages than the cap, the API returns `dataset.complete:false` and the UI

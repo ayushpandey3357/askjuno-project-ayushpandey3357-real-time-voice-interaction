@@ -194,6 +194,8 @@ test('deadlines are parsed conservatively', () => {
   assert.equal(parseScholarshipDeadline('Rolling admissions', now).state, 'unknown');
   assert.equal(parseScholarshipDeadline('', now).state, 'unknown');
   assert.equal(parseScholarshipDeadline('See official page', now).state, 'unknown');
+  assert.equal(parseScholarshipDeadline('Applications are closed', now).state, 'closed');
+  assert.equal(parseScholarshipDeadline('No longer accepting applications', now).state, 'closed');
 });
 
 test('a missing official link is flagged instead of linked', () => {
@@ -311,7 +313,35 @@ test('scholarship ranking considers published academic-score minimums', () => {
     { ...PROFILE, destination: 'India', marks: 78 },
     now,
   );
-  assert.ok(below.reasons.some((reason) => /85% minimum.*78%/i.test(reason)));
+  assert.equal(below.confirmedIneligible, true);
+  assert.ok(below.reasons.some((reason) => /requires 85% marks.*78%.*not an active match/i.test(reason)));
+
+  const ranked = rankCatalogueScholarships(
+    [
+      scholarship({
+        id: 'marks-meets',
+        name: 'Merit Award',
+        eligibility: 'Master’s in computer science; minimum 60% marks; open to Indian nationals.',
+        forAbroad: false,
+      }),
+      scholarship({
+        id: 'marks-below',
+        name: 'High Merit Award',
+        eligibility: 'Master’s in computer science; minimum 85% marks; open to Indian nationals.',
+        forAbroad: false,
+      }),
+      scholarship({
+        id: 'closed-award',
+        name: 'Closed Award',
+        eligibility: 'Open to master’s students in computer science.',
+        deadline: 'Applications are closed',
+        forAbroad: false,
+      }),
+    ],
+    { ...PROFILE, destination: 'India' },
+    now,
+  );
+  assert.deepEqual(ranked.map((card) => card.scholarship.id), ['marks-meets']);
 });
 
 test('the scholarship catalogue is deduplicated before ranking', () => {

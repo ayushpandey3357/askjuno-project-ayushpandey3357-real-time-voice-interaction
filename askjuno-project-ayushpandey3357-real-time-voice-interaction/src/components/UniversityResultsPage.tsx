@@ -624,7 +624,7 @@ export function UniversityResultsPage({
                   <select
                     value={pageSize}
                     onChange={(event) => {
-                      setPageSize(Number(event.target.value) === 20 ? 20 : 10);
+                      setPageSize([20, 50].includes(Number(event.target.value)) ? Number(event.target.value) : 10);
                       setPage(1);
                     }}
                     className="rounded-lg border border-neutral-300 bg-white px-2 py-1.5 text-sm"
@@ -632,6 +632,7 @@ export function UniversityResultsPage({
                   >
                     <option value={10}>10</option>
                     <option value={20}>20</option>
+                    <option value={50}>50</option>
                   </select>
                 </label>
                 <span aria-live="polite">

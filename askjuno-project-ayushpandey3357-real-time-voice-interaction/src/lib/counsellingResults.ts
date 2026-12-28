@@ -47,8 +47,6 @@ export interface UniversityCardModel {
   scholarshipCountForCountry: number;
 }
 
-export const UNIVERSITY_BEST_MATCH_LIMIT = 8;
-
 function courseMatchesLevel(course: CollegeCourse, level: string): boolean {
   if (!level) return true;
   const name = String(course.name || '');
@@ -280,11 +278,10 @@ export function rankUniversityRecommendations(
   });
 
   // Keep a ranked highlight list while guaranteeing that the grouped lists
-  // still have room to show the rest of a small catalogue. No record is dropped:
-  // best + preferred + global covers every unique university exactly once.
-  const bestLimit = ranked.length <= 1
-    ? ranked.length
-    : Math.max(1, Math.min(UNIVERSITY_BEST_MATCH_LIMIT, Math.ceil(ranked.length / 2)));
+  // still have room to show the rest of the catalogue. This is a presentation
+  // split, not a recommendation cap: best + preferred + global covers every
+  // unique university exactly once, and each section has progressive Load more.
+  const bestLimit = Math.max(1, Math.ceil(ranked.length / 2));
   const bestMatches = ranked.slice(0, bestLimit);
   const shown = new Set(bestMatches.map((card) => card.college.id));
   const preferred = ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
@@ -309,7 +306,7 @@ export function rankUniversityRecommendations(
 // ---------------------------------------------------------------------------
 
 export type ScholarshipTier = 'strong' | 'possible' | 'unclear';
-export type ScholarshipDeadlineState = 'upcoming' | 'closing_soon' | 'expired' | 'unknown';
+export type ScholarshipDeadlineState = 'upcoming' | 'closing_soon' | 'expired' | 'closed' | 'unknown';
 export type CountryFit = 'match' | 'other' | 'unknown';
 export type LevelFit = 'match' | 'unknown' | 'no_match';
 
@@ -326,6 +323,13 @@ export interface ScholarshipCardModel {
   reasons: string[];
   deadlineState: ScholarshipDeadlineState;
   deadlineDate: string | null;
+  /**
+   * True only when the published listing gives a definitive reason this
+   * profile cannot apply (for example, the listed minimum mark is above the
+   * student's score, or the API text says the applicant is ineligible). These
+   * records are never presented as active matches.
+   */
+  confirmedIneligible: boolean;
   award: { amount: number; currency: string } | null;
   countryLabel: string;
   countryFit: CountryFit;
@@ -555,6 +559,12 @@ export function parseScholarshipDeadline(raw: string | null | undefined, now: Da
   if (!text || /rolling|ongoing|varies|check (the )?official|not listed|see official|open until/i.test(text)) {
     return { date: null, state: 'unknown' };
   }
+  // Some providers publish an application status in the deadline field
+  // instead of a date. A closed award must never be treated as an open match
+  // just because no date could be parsed.
+  if (/\b(?:closed|no longer (?:open|accepting)|not accepting|withdrawn|suspended|deadline (?:has )?passed)\b/i.test(text)) {
+    return { date: null, state: 'closed' };
+  }
   const hasExplicitYear = /\b(?:19|20)\d{2}\b/.test(text);
   const timestamp = Date.parse(text);
   let date: Date | null;
@@ -603,7 +613,7 @@ function fieldEvidence(profile: StudentProfile, eligibility: string): boolean {
 }
 
 function deadlineSortValue(state: ScholarshipDeadlineState, date: string | null): number {
-  if (state === 'expired') return 3;
+  if (state === 'expired' || state === 'closed') return 3;
   if (!date) return 2;
   return state === 'closing_soon' ? 0 : 1;
 }
@@ -657,14 +667,24 @@ export function matchCatalogueScholarship(
   // Academic-profile evidence, when the provider publishes a minimum mark.
   const marks = Number(profile.marks) || 0;
   const minimumMarks = Number((eligibility.match(/(\d{2,3})\s*(?:%|percent|marks?)/i) || [])[1]);
+  const marksBelowPublishedMinimum = marks > 0
+    && Number.isFinite(minimumMarks)
+    && minimumMarks > 0
+    && marks < minimumMarks;
   if (marks > 0 && Number.isFinite(minimumMarks) && minimumMarks > 0) {
     if (marks >= minimumMarks) {
       score += 1;
       reasons.push(`Your ${marks}% academic score meets the ${minimumMarks}% minimum mentioned in the listing.`);
     } else {
-      reasons.push(`The listing mentions a ${minimumMarks}% minimum; your profile shows ${marks}%. Confirm with the provider.`);
+      reasons.push(`The listing requires ${minimumMarks}% marks; your profile shows ${marks}%, so this award is not an active match.`);
     }
   }
+  // "Not eligible"/"ineligible" at the start of the published eligibility text
+  // is a definitive provider statement. Do not surface it as a possible match.
+  // A conditional phrase such as "below 60% are not eligible" is deliberately
+  // not treated as a blanket exclusion; the published minimum is checked above.
+  const explicitlyIneligible = /^\s*(?:not eligible|ineligible)\b/i.test(eligibility);
+  const confirmedIneligible = marksBelowPublishedMinimum || explicitlyIneligible;
 
   const { date, state } = parseScholarshipDeadline(scholarship.deadline, now);
   if (state === 'expired') {
@@ -716,6 +736,7 @@ export function matchCatalogueScholarship(
     reasons: [...new Set(orderedReasons)].slice(0, 5),
     deadlineState: state,
     deadlineDate: date ? date.toISOString() : null,
+    confirmedIneligible,
     award,
     countryLabel,
     countryFit,
@@ -755,7 +776,10 @@ export function rankCatalogueScholarships(
   return deduped
     .map((scholarship) => matchCatalogueScholarship(scholarship, profile, now))
     .filter((model) => {
-      if (!options.includeExpired && model.deadlineState === 'expired') return false;
+      // A confirmed-ineligible award is never an active match, even when the
+      // caller asks for a relaxed near-miss list.
+      if (model.confirmedIneligible) return false;
+      if (!options.includeExpired && (model.deadlineState === 'expired' || model.deadlineState === 'closed')) return false;
       if (!options.relaxDestination && destinationFit(model.scholarship, profile) === 'no_match') return false;
       if (!options.relaxLevel && scholarshipLevelFit(profile, model.scholarship.eligibility) === 'no_match') return false;
       return true;

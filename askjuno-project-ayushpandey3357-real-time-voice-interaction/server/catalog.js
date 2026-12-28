@@ -161,17 +161,9 @@ export function recommend(colleges, profile) {
       // destination filter
       if (profile.destination === 'India' && r.college.country !== 'India') return false;
       if (profile.destination === 'Abroad' && r.college.country === 'India') return false;
-      // location filter (supports comma-separated countries/regions)
-      if (profile.location && profile.location !== 'Open to suggestions') {
-        const locs = profile.location.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
-        const m = locs.some((loc) =>
-          r.college.city.toLowerCase().includes(loc) ||
-          r.college.state.toLowerCase().includes(loc) ||
-          r.college.country.toLowerCase().includes(loc) ||
-          r.college.region.toLowerCase().includes(loc)
-        );
-        if (!m) return false;
-      }
+      // Location/preferred country is a ranking signal in scoreCollege, not a
+      // hard filter. A preferred country must never hide another supported
+      // destination from the global recommendation list.
       // level filter. MBA requires a verified MBA-titled postgraduate row.
       if (profile.level === 'MBA') {
         const details = Array.isArray(r.college.courseDetails) ? r.college.courseDetails : [];

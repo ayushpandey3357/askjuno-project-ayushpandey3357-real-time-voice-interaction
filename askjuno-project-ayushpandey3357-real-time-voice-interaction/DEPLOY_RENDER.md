@@ -52,6 +52,7 @@ Keep this string. It is your `DATABASE_URL`.
 | `MEETUNIVERSITY_CLIENT_SECRET` | MeetUniversity client secret (server-side only) |
 | `MEETUNIVERSITY_TIMEOUT_MS` | optional, default `15000` |
 | `MEETUNIVERSITY_CACHE_TTL_MS` | optional, default `300000` |
+| `MEETUNIVERSITY_DISCOVERY_MAX_PAGES` | optional, default `40` (hard maximum `40`, 200 courses per page) |
 | `FX_RATES_URL` | optional, default `https://open.er-api.com/v6/latest/INR` |
 | `FX_CACHE_TTL_MS` | optional, default `21600000` (6 hours) |
 | `OPENAI_API_KEY` | optional; leave empty to disable AI wording |
@@ -60,6 +61,7 @@ Keep this string. It is your `DATABASE_URL`.
 | `AI_DAILY_LIMIT` | optional, default `300` |
 | `AI_IP_LIMIT` | optional, default `8` |
 | `FINDSCHOLARSHIP_API_KEY` | optional; without it the public catalogue endpoint is used |
+| `FINDSCHOLARSHIP_MAX_PAGES` | optional, default `40` (hard maximum `40`, 50 awards per page) |
 
 `CORS_ORIGIN` takes exact origins, comma separated, with no trailing slash:
 

@@ -50,9 +50,10 @@ const FIND_API_KEY = (process.env.FINDSCHOLARSHIP_API_KEY || '').trim();
 const FIND_TIMEOUT_MS = Number(process.env.FINDSCHOLARSHIP_TIMEOUT_MS) || 10000;
 export const FIND_SCHOLARSHIP_TTL_MS =
   Number(process.env.FINDSCHOLARSHIP_CACHE_TTL_MS) || 24 * 60 * 60 * 1000;
-// FindScholarship returns 50 rows per page. Read up to 1,000 open awards and
-// let the configured page cap remain an explicit, reportable limit.
-const FIND_MAX_PAGES = Math.min(40, Math.max(1, Number(process.env.FINDSCHOLARSHIP_MAX_PAGES) || 20));
+// FindScholarship returns 50 rows per page. Read the full configured window
+// (2,000 awards at the default 40 pages) and report the cap explicitly when the
+// provider's total is larger than what was fetched.
+const FIND_MAX_PAGES = Math.min(40, Math.max(1, Number(process.env.FINDSCHOLARSHIP_MAX_PAGES) || 40));
 const FIND_PAGE_CONCURRENCY = 4;
 const FIND_SOURCE = 'FindScholarship.org';
 

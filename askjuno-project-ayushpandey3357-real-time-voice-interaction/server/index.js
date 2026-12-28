@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, verifyToken, isValidEmail } from './auth.js';
 import { recommend } from './catalog.js';
-import { fetchPortalColleges, portalEnabled, portalConfigStatus, portalHealth, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName, fetchCountryFitData, fetchPortalUniversityResults, derivePortalProgrammeRequirements } from './portal.js';
+import { fetchPortalColleges, fetchPortalCollegesWithMeta, portalEnabled, portalConfigStatus, portalHealth, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName, fetchCountryFitData, fetchPortalUniversityResults, derivePortalProgrammeRequirements } from './portal.js';
 import { fetchFxRates } from './fx.js';
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
@@ -1169,10 +1169,14 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
   ]);
   const savedIds = new Set(saved.map((item) => item.collegeId));
   const prof = buildProfileFromPreferences(prefs, profile);
-  const portalColleges = await fetchPortalColleges(prof).catch((error) => {
+  // The saved/recommended view is a discovery surface, not a preferred-country
+  // filter. Read the global catalogue so the student can explore every
+  // supported destination; `recommend()` still ranks preferred countries first.
+  const portalResult = await fetchPortalCollegesWithMeta(prof, { globalDiscovery: true }).catch((error) => {
     console.warn('[portal] recommendations fallback:', error.message);
-    return [];
+    return { colleges: [], meta: null };
   });
+  const portalColleges = portalResult.colleges;
   const recs = portalColleges.length ? recommend(portalColleges, prof) : [];
   const recommendationsStatus = portalColleges.length ? "ok" : "no-live-colleges";
 
@@ -1180,7 +1184,7 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
   if (recs.length > 0) {
     await prisma.collegeRecommendation.deleteMany({ where: { user_id: req.user.id } });
     await prisma.collegeRecommendation.createMany({
-      data: recs.slice(0, 12).map((r) => ({
+      data: recs.map((r) => ({
         user_id: req.user.id,
         collegeId: r.college.id,
         collegeName: r.college.name,
@@ -1193,13 +1197,16 @@ app.get('/api/colleges/recommendations', requireAuth, wrap(async (req, res) => {
   }
   res.json({
     success: true,
-    recommendations: recs.slice(0, 12).map((r) => ({
+    recommendations: recs.map((r) => ({
       ...r,
       saved: savedIds.has(r.college.id),
     })),
     count: recs.length,
     status: recommendationsStatus,
     message: recommendationsStatus === "ok" ? "" : "No live college records are available right now. Please try again later.",
+    dataset: portalResult.meta
+      ? { source: 'MeetUniversity', ...portalResult.meta }
+      : null,
   });
 }));
 

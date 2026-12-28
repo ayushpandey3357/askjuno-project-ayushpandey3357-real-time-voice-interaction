@@ -54,6 +54,7 @@ import { Badge, Button, Card, EmptyState, LoadingState } from './ui';
 import { ScholarshipAdmin } from './ScholarshipAdmin';
 
 const STATUSES = ['Interested', 'Applied', 'Under Review', 'Accepted', 'Rejected'];
+const SCHOLARSHIP_CARDS_PAGE_SIZE = 24;
 const REPORT_REASONS = [
   'Incorrect deadline',
   'Incorrect eligibility',
@@ -162,6 +163,7 @@ export function ScholarshipsScreen() {
   const [nationalityError, setNationalityError] = useState('');
 
   const [filters, setFilters] = useState<ScholarshipFilterState>(DEFAULT_SCHOLARSHIP_FILTERS);
+  const [visibleCardCount, setVisibleCardCount] = useState(SCHOLARSHIP_CARDS_PAGE_SIZE);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -237,6 +239,7 @@ export function ScholarshipsScreen() {
     setDetailLoading(true);
     setDetailError('');
     setFilters(DEFAULT_SCHOLARSHIP_FILTERS);
+    setVisibleCardCount(SCHOLARSHIP_CARDS_PAGE_SIZE);
     setExpandedId('');
     setReportFor('');
     setReportSubmittedFor('');
@@ -279,6 +282,8 @@ export function ScholarshipsScreen() {
     () => filterAndSortScholarships(matched, filters),
     [matched, filters],
   );
+  const shownScholarships = visible.slice(0, visibleCardCount);
+  const remainingScholarships = Math.max(0, visible.length - shownScholarships.length);
   const categoryCounts = useMemo(() => {
     const counts: Record<ScholarshipMatchCategory, number> = { best: 0, potential: 0, unknown: 0, not_eligible: 0 };
     for (const item of matched) counts[item.match.category] += 1;
@@ -806,7 +811,7 @@ export function ScholarshipsScreen() {
                     )}
                   </div>
                   <p className="text-xs text-neutral-500">
-                    Showing {visible.length} of {matched.length} scholarships in {detail.name}. Filters use only fields returned by the API.
+                    Showing {shownScholarships.length} of {visible.length} visible scholarships ({matched.length} matched) in {detail.name}. Filters use only fields returned by the API.
                   </p>
                 </div>
               </Card>
@@ -830,7 +835,7 @@ export function ScholarshipsScreen() {
                 />
               ) : (
                 <div className="grid gap-4 lg:grid-cols-2">
-                  {visible.map((entry, index) => {
+                  {shownScholarships.map((entry, index) => {
                     const { scholarship: item, match } = entry;
                     const key = cardKey(item, index);
                     const isExpanded = expandedId === key;
@@ -1062,6 +1067,19 @@ export function ScholarshipsScreen() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+              {visible.length > 0 && remainingScholarships > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-neutral-500">
+                    Showing {shownScholarships.length} of {visible.length} visible scholarships.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setVisibleCardCount((current) => Math.min(current + SCHOLARSHIP_CARDS_PAGE_SIZE, visible.length))}
+                  >
+                    Load {Math.min(SCHOLARSHIP_CARDS_PAGE_SIZE, remainingScholarships)} more
+                  </Button>
                 </div>
               )}
             </>

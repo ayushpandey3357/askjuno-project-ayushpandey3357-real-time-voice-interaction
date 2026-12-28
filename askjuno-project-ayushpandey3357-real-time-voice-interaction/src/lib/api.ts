@@ -292,6 +292,7 @@ export const api = {
         count: number;
         status?: string;
         message?: string;
+        dataset?: PortalUniversityResultsResponse['dataset'] | null;
       }>('GET', '/colleges/recommendations'),
     saved: () =>
       request<{ success: boolean; saved: (SavedCollegeRecord & { college: College | null })[] }>('GET', '/colleges/saved'),

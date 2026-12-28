@@ -6,6 +6,9 @@ process.env.MEETUNIVERSITY_CLIENT_ID = 'cli_test';
 process.env.MEETUNIVERSITY_CLIENT_SECRET = 'sec_test';
 process.env.MEETUNIVERSITY_TIMEOUT_MS = '15000';
 process.env.MEETUNIVERSITY_CACHE_TTL_MS = '300000';
+// This suite exercises the page-cap behaviour with a deliberately small cap.
+// The production default is 40 pages; tests stay fast and deterministic.
+process.env.MEETUNIVERSITY_DISCOVERY_MAX_PAGES = '10';
 
 const portal = await import('../server/portal.js');
 const { resetPortalStateForTests, fetchPortalUniversityResults, derivePortalProgrammeRequirements } = portal;
