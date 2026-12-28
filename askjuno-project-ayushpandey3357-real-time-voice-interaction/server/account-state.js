@@ -3,13 +3,13 @@ const PROFILE_FIELDS = new Set([
   'specialization', 'specializationSkipped', 'academicQualification',
   'qualificationSkipped', 'careerInterest', 'careerInterestSkipped',
   'parentName', 'parentRelationship', 'level', 'programmeName', 'course', 'budget',
-  'budgetCurrency', 'totalBudget', 'hostelBudget', 'needsScholarship',
+  'budgetCurrency', 'budgetInput', 'budgetMode', 'totalBudget', 'hostelBudget', 'needsScholarship',
   'marks', 'marksUploaded', 'scorecardSkipped', 'extractedMarks',
   'marksVerified', 'accommodation', 'accommodationSkipped', 'examName', 'passingYear',
   'entranceScore', 'studentName', 'studentEmail', 'phone', 'services',
-  'servicesCompleted', 'profileFitAnswers',
+  'servicesCompleted', 'profileFitAnswers', 'countryPriorities',
   'unlockedBenefits', 'interestEvaluationCompleted', 'profileEvaluationRequested',
-  'academicDetails', 'consultationBooking',
+  'academicDetails', 'onboardingAnswers', 'consultationBooking',
 ]);
 
 const EMPTY_STATE = {
@@ -42,7 +42,7 @@ function cleanProfile(value) {
   const profile = {};
   for (const [key, field] of Object.entries(value)) {
     if (!PROFILE_FIELDS.has(key)) continue;
-    if (key === 'services' || key === 'unlockedBenefits') {
+    if (key === 'services' || key === 'unlockedBenefits' || key === 'countryPriorities') {
       profile[key] = Array.isArray(field)
         ? field.filter((item) => typeof item === 'string').slice(0, 30)
         : [];
@@ -52,12 +52,32 @@ function cleanProfile(value) {
           .filter(([name, answer]) => ['qualification', 'academicScore', 'workExperience', 'priorities', 'englishProficiency'].includes(name) && typeof answer === 'string')
           .map(([name, answer]) => [name, cleanString(answer, 500)]),
       );
+    } else if (key === 'onboardingAnswers' && isRecord(field)) {
+      profile.onboardingAnswers = Object.fromEntries(
+        Object.entries(field)
+          .filter(([name, answer]) => /^[a-zA-Z0-9_-]{1,60}$/.test(name) && typeof answer === 'string')
+          .slice(0, 80)
+          .map(([name, answer]) => [name, cleanString(answer, 500)]),
+      );
     } else if (key === 'academicDetails' && isRecord(field)) {
-      const allowed = ['qualification', 'degreeName', 'graduationStatus', 'graduationYear', 'universityBoard', 'percentageOrCgpa', 'specialization', 'class10Board', 'class10PassingYear', 'class10Percentage', 'bachelorDegreeName', 'bachelorInstitution', 'bachelorGraduationYear', 'bachelorPercentage', 'backlogs', 'englishTestScore', 'gmatGreScore', 'workExperience'];
+      const allowed = [
+        'qualification', 'degreeName', 'graduationStatus', 'graduationYear', 'universityBoard',
+        'percentageOrCgpa', 'specialization', 'class10Board', 'class10PassingYear', 'class10Percentage',
+        'bachelorDegreeName', 'bachelorInstitution', 'bachelorGraduationYear', 'bachelorPercentage',
+        'backlogs', 'englishTestScore', 'gmatGreScore', 'workExperience',
+        'class12Board', 'class12Year', 'class12Stream', 'class12Percentage', 'class12Subjects',
+        'class12SubjectMarks', 'relevantSubjects', 'englishTest', 'englishScore', 'entranceExam',
+        'entranceExamName', 'entranceExamScore', 'greGmatStatus', 'projectsInternshipsResearch',
+        'experienceDetails', 'diplomaInstitution', 'diplomaYear', 'diplomaSpecialisation',
+        'diplomaPercentage', 'mbaWorkExperience', 'mbaCurrentRole', 'mbaLeadership',
+        'mbaLeadershipDetails', 'masterDegree', 'masterField', 'masterUniversity', 'masterStatus',
+        'masterYear', 'masterPercentage', 'researchInterests', 'researchExperience',
+        'researchProjects', 'publications', 'proposedResearchArea', 'supervisorPreferences',
+      ];
       profile.academicDetails = Object.fromEntries(
         Object.entries(field)
           .filter(([name, val]) => allowed.includes(name) && typeof val === 'string')
-          .map(([name, val]) => [name, cleanString(val, 300)]),
+          .map(([name, val]) => [name, cleanString(val, 400)]),
       );
     } else if (key === 'consultationBooking' && isRecord(field)) {
       const allowed = ['type', 'name', 'phone', 'email', 'preferredTime', 'destinationCourse', 'submittedAt'];
@@ -215,11 +235,23 @@ export function mergeAccountState(existing, incoming) {
   if (Array.isArray(current.profile.unlockedBenefits) || Array.isArray(guest.profile.unlockedBenefits)) {
     profile.unlockedBenefits = [...new Set([...(current.profile.unlockedBenefits || []), ...(guest.profile.unlockedBenefits || [])])];
   }
+  if (Array.isArray(current.profile.countryPriorities) || Array.isArray(guest.profile.countryPriorities)) {
+    profile.countryPriorities = [...new Set([...(current.profile.countryPriorities || []), ...(guest.profile.countryPriorities || [])])].slice(0, 30);
+  }
   if (isRecord(guest.profile.profileFitAnswers)) {
     profile.profileFitAnswers = {
       ...(isRecord(current.profile.profileFitAnswers) ? current.profile.profileFitAnswers : {}),
       ...Object.fromEntries(Object.entries(guest.profile.profileFitAnswers).filter(([key, value]) =>
         !current.profile.profileFitAnswers?.[key] && value,
+      )),
+    };
+  }
+  for (const key of ['onboardingAnswers', 'academicDetails']) {
+    if (!isRecord(guest.profile[key])) continue;
+    profile[key] = {
+      ...(isRecord(current.profile[key]) ? current.profile[key] : {}),
+      ...Object.fromEntries(Object.entries(guest.profile[key]).filter(([name, value]) =>
+        !current.profile[key]?.[name] && value,
       )),
     };
   }

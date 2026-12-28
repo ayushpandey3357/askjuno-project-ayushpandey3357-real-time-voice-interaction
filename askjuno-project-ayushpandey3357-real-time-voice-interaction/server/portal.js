@@ -21,8 +21,17 @@ const TIMEOUT_MS = Number(process.env.MEETUNIVERSITY_TIMEOUT_MS) || 15000;
 const CACHE_TTL_MS = Number(process.env.MEETUNIVERSITY_CACHE_TTL_MS) || 5 * 60 * 1000;
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 5;
+const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
 
 export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
+
+/** True only for an MBA-titled programme listed at postgraduate level. */
+function isVerifiedMbaCourse(course) {
+  if (!course || typeof course !== 'object') return false;
+  const level = String(course.level || '').trim();
+  if (level !== "Master's" && level !== 'MBA') return false;
+  return MBA_NAME_PATTERN.test(String(course.name || ''));
+}
 
 const UNIVERSITY_NAME_KEYS = [
   'name',
@@ -173,9 +182,10 @@ export function mapPortalCountryFilter(destination, location, supportedCountries
   }
 
   if (destination === 'Both') {
-    if (hasIndiaRegion) countries.add('India');
-    if (countries.size > 0) return [...countries].join(',');
-    // No specific country or region: use India plus all live supported countries.
+    // Both always keeps India plus every selected international country.
+    countries.add('India');
+    if (countries.size > 1 || hasIndiaRegion) return [...countries].join(',');
+    // No specific international country or region: use India plus all live supported countries.
     return ['India', ...supportedInternational].join(',');
   }
 
@@ -520,15 +530,36 @@ export function mapPortalCourses(items) {
       const courseKey = `${name.toLowerCase()}|${level || ''}`;
       if (!group.courses.has(courseKey)) {
         const duration = toDuration(course.duration ?? course.duration_months);
+        const applicationFee = toTuition(course.application_fee);
+        const portalCourseId = course.id != null && String(course.id).trim()
+          ? String(course.id).trim().slice(0, 40)
+          : '';
+        const firstText = (...values) => {
+          for (const value of values) {
+            if (typeof value === 'string' && value.trim()) return value.trim();
+          }
+          return '';
+        };
+        // MeetUniversity does not currently publish these requirement fields on
+        // /courses, but keep them when present so admission requirements and
+        // conditional programme rules are never dropped if the API adds them.
+        const admissionRequirements = firstText(course.admissionRequirements, course.admission_requirements, course.admissionRequirement);
+        const workExperienceRequirement = firstText(course.workExperienceRequirement, course.work_experience_requirement, course.workExperience);
+        const entranceExams = firstText(course.entranceExams, course.entrance_exams, course.entranceExam);
         group.courses.set(courseKey, {
           name: name.slice(0, 120),
+          ...(portalCourseId ? { portalCourseId } : {}),
           ...(subject ? { subject: subject.slice(0, 120) } : {}),
           ...(level ? { level } : {}),
           ...(duration ? { duration } : {}),
           ...(tuition.amount > 0 ? { fee: tuition.amount, currency: tuition.currency } : {}),
+          ...(applicationFee.amount > 0 ? { applicationFee } : {}),
           ...(url ? { url: url.slice(0, 400) } : {}),
           ...(toIntakes(course.intakes).length ? { intakes: toIntakes(course.intakes) } : {}),
           ...(ielts ? { ielts } : {}),
+          ...(admissionRequirements ? { admissionRequirements: admissionRequirements.slice(0, 2000) } : {}),
+          ...(workExperienceRequirement ? { workExperienceRequirement: workExperienceRequirement.slice(0, 400) } : {}),
+          ...(entranceExams ? { entranceExams: entranceExams.slice(0, 400) } : {}),
         });
       }
     }
@@ -578,6 +609,7 @@ export function mapPortalCourses(items) {
       lastUpdated: today,
       ...(group.intakes.size ? { intakes: [...group.intakes] } : {}),
       ...(group.ielts ? { ielts: group.ielts } : {}),
+      updatedAt: today,
     });
   }
   return colleges;
@@ -637,8 +669,10 @@ async function fetchAllUniversities() {
   }
 }
 
-async function fetchCoursesRaw(params) {
+async function fetchCoursesRawWithMeta(params) {
   const rows = [];
+  let upstreamTotal = null;
+  let lastPageFull = false;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const data = await authorizedGet('/courses', {
       ...params,
@@ -649,10 +683,17 @@ async function fetchCoursesRaw(params) {
     const items = Array.isArray(data?.items) ? data.items : [];
     rows.push(...items);
     const total = Number(data?.total);
+    if (Number.isFinite(total) && total >= 0) upstreamTotal = total;
+    lastPageFull = items.length >= PAGE_LIMIT;
     if (items.length < PAGE_LIMIT) break;
     if (Number.isFinite(total) && rows.length >= total) break;
   }
-  return rows;
+  const complete = upstreamTotal != null ? rows.length >= upstreamTotal : !lastPageFull;
+  return { rows, upstreamTotal, fetchedCourses: rows.length, complete };
+}
+
+async function fetchCoursesRaw(params) {
+  return (await fetchCoursesRawWithMeta(params)).rows;
 }
 
 function courseMatchesSelection(course, profile) {
@@ -662,7 +703,10 @@ function courseMatchesSelection(course, profile) {
   let levelOk = true;
   if (level && level !== 'Other') {
     if (level === 'MBA') {
-      levelOk = cdLevel === "Master's" || cdLevel === 'MBA';
+      levelOk = isVerifiedMbaCourse(course);
+    } else if (level === "Master's") {
+      // MBA rows are their own pathway and must not appear as Master's results.
+      levelOk = cdLevel === "Master's" && !MBA_NAME_PATTERN.test(String(course?.name || ''));
     } else if (level === 'PhD') {
       levelOk = cdLevel === 'PhD';
     } else {
@@ -682,8 +726,10 @@ function courseMatchesSelection(course, profile) {
   return levelOk && courseOk;
 }
 
-export async function fetchPortalColleges(profile = {}) {
-  if (!meetUniversityEnabled()) return [];
+async function loadPortalColleges(profile = {}) {
+  if (!meetUniversityEnabled()) {
+    return { colleges: [], meta: { upstreamTotal: null, fetchedCourses: 0, complete: false } };
+  }
 
   // Country availability comes from the portal itself. Fetch the live list so
   // unsupported countries are never requested or shown. If the portal cannot
@@ -701,14 +747,25 @@ export async function fetchPortalColleges(profile = {}) {
     params.country = ['India'];
   }
 
-  const key = JSON.stringify(params);
+  // Cache key covers every input that changes the result set: the portal query,
+  // the questionnaire destination, level and course. Raw location text is not
+  // stored in the key; it already shapes params.country.
+  const key = JSON.stringify({
+    destination: profile.destination || '',
+    level: profile.level || '',
+    course: profile.course || '',
+    country: params.country || '',
+    portalLevel: params.level || '',
+    subject: params.subject || '',
+  });
   const cached = cacheGet(key);
-  if (cached) return cached;
+  if (cached && Array.isArray(cached.colleges)) return cached;
 
   // Query the portal with the selected subject. Do not silently retry with an
   // empty subject: that would mix unrelated programmes into the result. An
   // empty result means no matching courses, which is reported as such.
-  let rows = await fetchCoursesRaw(params);
+  const coursePage = await fetchCoursesRawWithMeta(params);
+  let rows = coursePage.rows;
 
   // Enrich course rows with university cities/ranking from /universities.
   if (rows.length > 0) {
@@ -759,6 +816,17 @@ export async function fetchPortalColleges(profile = {}) {
       });
   }
 
+  // MBA results must contain a verified MBA-titled postgraduate programme from
+  // the live API. Never fall back to unrelated Master's programmes.
+  if (profile.level === 'MBA') {
+    colleges = colleges
+      .map((college) => ({
+        ...college,
+        courseDetails: (college.courseDetails || []).filter((course) => isVerifiedMbaCourse(course)),
+      }))
+      .filter((college) => Array.isArray(college.courseDetails) && college.courseDetails.length > 0);
+  }
+
   // Filter by selected countries (course endpoint does not reliably filter).
   const selected = params.country
     ? (Array.isArray(params.country) ? params.country : String(params.country).split(','))
@@ -776,10 +844,11 @@ export async function fetchPortalColleges(profile = {}) {
     colleges = colleges.filter((c) => toMuCountry(c.country) !== 'India');
   }
 
-  // Level filter.
-  if (profile.level && profile.level !== 'Other') {
-    colleges = colleges.filter((c) => c.levels.includes(profile.level) ||
-      (profile.level === 'MBA' && c.levels.includes("Master's") && c.courses.includes('Management')));
+  // Level filter. MBA rows were already restricted to verified MBA programmes.
+  if (profile.level === 'MBA') {
+    colleges = colleges.filter((c) => (c.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+  } else if (profile.level && profile.level !== 'Other') {
+    colleges = colleges.filter((c) => c.levels.includes(profile.level));
   }
 
   // Course filter.
@@ -787,8 +856,213 @@ export async function fetchPortalColleges(profile = {}) {
     colleges = colleges.filter((c) => c.courses.some((crs) => crs.toLowerCase().includes(profile.course.toLowerCase())));
   }
 
-  cacheSet(key, colleges);
-  return colleges;
+  const meta = {
+    upstreamTotal: coursePage.upstreamTotal,
+    fetchedCourses: coursePage.fetchedCourses,
+    complete: coursePage.complete,
+    maxPages: MAX_PAGES,
+    pageLimit: PAGE_LIMIT,
+  };
+  const result = { colleges, meta };
+  cacheSet(key, result);
+  return result;
+}
+
+export async function fetchPortalColleges(profile = {}) {
+  return (await loadPortalColleges(profile)).colleges;
+}
+
+function resultCourseMatchesLevel(course, level) {
+  const name = String(course?.name || '');
+  const courseLevel = String(course?.level || '');
+  if (!level) return true;
+  if (level === 'MBA') return isVerifiedMbaCourse(course);
+  if (level === "Master's") {
+    if (/\bMBA\b|master of business administration/i.test(name)) return false;
+    return courseLevel === "Master's" || /master|msc|\bma\b|m\.tech|pg diploma/i.test(`${courseLevel} ${name}`);
+  }
+  if (level === 'PhD') return courseLevel === 'PhD' || /\bph\.?d\b|doctorate|doctoral/i.test(name);
+  if (level === 'Diploma' || level === 'PG Diploma') return /diploma|certificate/i.test(`${courseLevel} ${name}`);
+  if (level === "Bachelor's") return courseLevel === "Bachelor's" || /\bbachelor|b\.?sc|b\.?tech|b\.?a\b|undergraduate/i.test(name);
+  return true;
+}
+
+// Must match pickPrimaryCourse in UniversityResultsPage so the tuition used
+// for server-side filtering/sorting is the same tuition shown in each row.
+function resultPrimaryCourse(college, profile = {}, programme = '') {
+  const details = Array.isArray(college?.courseDetails) ? college.courseDetails : [];
+  if (details.length === 0) return null;
+  const filter = String(programme || '').trim().toLowerCase();
+  const withFilter = filter
+    ? details.filter((course) => `${course.name || ''} ${course.subject || ''}`.toLowerCase().includes(filter))
+    : details;
+  const pool = withFilter.length ? withFilter : details;
+  const level = String(profile?.level || '');
+  const levelPool = level ? pool.filter((course) => resultCourseMatchesLevel(course, level)) : [];
+  return levelPool[0] || pool[0] || null;
+}
+
+function resultTuitionINR(college, fxRates, profile = {}, programme = '') {
+  const course = resultPrimaryCourse(college, profile, programme);
+  // When the row shows a specific programme, use only that programme's listed
+  // fee. Fall back to the college fee only when no course details exist.
+  const fee = Number(course ? course.fee : college?.annualFees);
+  if (!Number.isFinite(fee) || fee <= 0) return null;
+  const currency = String((course ? course.currency : college?.currency) || '').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  if (currency === 'INR') return fee;
+  const rate = Number(fxRates?.[currency]);
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  return fee * rate;
+}
+
+/**
+ * Server-side paginated university results from the live MeetUniversity
+ * college record set. The browser receives one page at a time, never the whole
+ * catalogue. Filters and sorts run on the server and report the exact number
+ * of matching live records (with completeness metadata when the upstream page
+ * cap is reached).
+ */
+export async function fetchPortalUniversityResults(profile = {}, options = {}) {
+  if (!meetUniversityEnabled()) {
+    return {
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      totalPages: 0,
+      dataset: { source: 'MeetUniversity', complete: false, upstreamTotal: null, fetchedCourses: 0 },
+    };
+  }
+  const { colleges, meta } = await loadPortalColleges(profile);
+  const fxRates = options.fxRates && typeof options.fxRates === 'object' ? options.fxRates : null;
+  const country = String(options.country || '').trim();
+  const programmeRaw = String(options.programme || '').trim();
+  const programme = programmeRaw.toLowerCase();
+  const minRaw = Number(options.tuitionMin);
+  const maxRaw = Number(options.tuitionMax);
+  const tuitionMin = Number.isFinite(minRaw) && minRaw > 0 ? minRaw : null;
+  const tuitionMax = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : null;
+  const sort = ['name', 'tuition_asc', 'tuition_desc'].includes(options.sort)
+    ? options.sort
+    : 'name';
+  const needsFx = Boolean(tuitionMin != null || tuitionMax != null || sort !== 'name');
+  if (needsFx && !fxRates) {
+    throw httpError(503, 'Live exchange rates are unavailable, so tuition filters and tuition sorting cannot run. Retry or remove the tuition filter.');
+  }
+
+  let rows = colleges;
+  // Defensive MBA check before any user filter or pagination runs.
+  if (String(profile.level || '').trim() === 'MBA') {
+    rows = rows.filter((college) => (college.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+  }
+  if (country) {
+    const target = toMuCountry(country).toLowerCase();
+    rows = rows.filter((college) => toMuCountry(college.country).toLowerCase() === target);
+  }
+  if (programme) {
+    rows = rows.filter((college) => {
+      const haystack = [
+        ...(Array.isArray(college.courseDetails) ? college.courseDetails.map((course) => `${course.name || ''} ${course.subject || ''}`) : []),
+        ...(Array.isArray(college.courses) ? college.courses : []),
+      ].join(' ').toLowerCase();
+      return haystack.includes(programme);
+    });
+  }
+  if (tuitionMin != null || tuitionMax != null) {
+    rows = rows.filter((college) => {
+      const inr = resultTuitionINR(college, fxRates, profile, programmeRaw);
+      if (inr == null) return false;
+      if (tuitionMin != null && inr < tuitionMin) return false;
+      if (tuitionMax != null && inr > tuitionMax) return false;
+      return true;
+    });
+  }
+  if (sort === 'tuition_asc' || sort === 'tuition_desc') {
+    const direction = sort === 'tuition_asc' ? 1 : -1;
+    rows = [...rows].sort((a, b) => {
+      const aInr = resultTuitionINR(a, fxRates, profile, programmeRaw);
+      const bInr = resultTuitionINR(b, fxRates, profile, programmeRaw);
+      if (aInr == null && bInr == null) return String(a.name).localeCompare(String(b.name));
+      if (aInr == null) return 1;
+      if (bInr == null) return -1;
+      return (aInr - bInr) * direction || String(a.name).localeCompare(String(b.name));
+    });
+  } else {
+    rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  const requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
+  const requestedSize = Math.floor(Number(options.pageSize) || 10);
+  const pageSize = Math.min(50, Math.max(1, requestedSize));
+  const total = rows.length;
+  const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
+  const page = totalPages > 0 ? Math.min(requestedPage, totalPages) : 1;
+  const start = (page - 1) * pageSize;
+  return {
+    items: rows.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    totalPages,
+    sort,
+    filters: { country, programme, tuitionMin, tuitionMax },
+    dataset: {
+      source: 'MeetUniversity',
+      complete: Boolean(meta.complete),
+      upstreamTotal: meta.upstreamTotal,
+      fetchedCourses: meta.fetchedCourses,
+      maxPages: meta.maxPages,
+      pageLimit: meta.pageLimit,
+    },
+  };
+}
+
+/** Derive requirement flags only from fields actually present in API rows. */
+export function derivePortalProgrammeRequirements(colleges = []) {
+  const rows = [];
+  for (const college of Array.isArray(colleges) ? colleges : []) {
+    for (const course of Array.isArray(college?.courseDetails) ? college.courseDetails : []) {
+      rows.push(course);
+    }
+  }
+  const flags = { gmat: [], work: [], entrance: [], english: [] };
+  for (const row of rows) {
+    const admission = String(row.admissionRequirements || '').toLowerCase();
+    const explicitWork = String(row.workExperienceRequirement || '').toLowerCase();
+    const work = explicitWork || (/work\s+experience/.test(admission) ? admission : '');
+    const entrance = String(row.entranceExams || row.admissionRequirements || '').toLowerCase();
+    const english = String(row.ielts || '').trim();
+    if (work) {
+      const required = /required|minimum|must have|[1-9]\s*(\+|-)?\s*year/.test(work) && !/\bnot required\b|\bno\s+work\b/.test(work);
+      flags.work.push(required);
+    }
+    if (admission) {
+      if (/gmat/.test(admission)) flags.gmat.push(!/\bnot required\b|\bwaived\b/.test(admission));
+      if (/gre\b/.test(admission) && !/gmat/.test(admission)) flags.gmat.push(!/\bnot required\b|\bwaived\b/.test(admission));
+      if (/entrance|sat\b|act\b|exam/.test(admission) && !/gmat|gre\b/.test(admission)) {
+        flags.entrance.push(!/\bnot required\b|\bwaived\b/.test(admission));
+      }
+    }
+    if (entrance && /sat\b|act\b|entrance exam|gmat|gre\b/.test(entrance)) {
+      const entranceRequired = !/\bnot required\b|\bwaived\b/.test(entrance);
+      flags.entrance.push(entranceRequired);
+      if (/gmat/.test(entrance)) flags.gmat.push(entranceRequired);
+      else if (/\bgre\b/.test(entrance)) flags.gmat.push(entranceRequired);
+    }
+    if (english) flags.english.push(true);
+  }
+  const any = (values) => (values.length ? values.some(Boolean) : null);
+  const all = (values) => (values.length ? values.every(Boolean) : null);
+  return {
+    source: rows.length ? 'MeetUniversity programme rows' : 'No programme rows returned by MeetUniversity.',
+    sampleRows: rows.length,
+    requiresGmatGre: flags.gmat.length ? any(flags.gmat) : null,
+    requiresWorkExperience: flags.work.length ? any(flags.work) : null,
+    requiresWorkExperienceForMaster: flags.work.length ? any(flags.work) : null,
+    requiresEntranceExam: flags.entrance.length ? any(flags.entrance) : null,
+    requiresEnglishTest: flags.english.length ? all(flags.english) : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -815,18 +1089,18 @@ export async function fetchPortalUniversities(params = {}) {
 }
 
 export async function fetchPortalUniversityById(id) {
-  if (!meetUniversityEnabled()) return null;
+  if (!meetUniversityEnabled() || id == null || id === '') return null;
   try {
-    return await authorizedGet(`/universities/${id}`);
+    return await authorizedGet(`/universities/${encodeURIComponent(String(id))}`);
   } catch {
     return null;
   }
 }
 
 export async function fetchPortalCourseById(id) {
-  if (!meetUniversityEnabled()) return null;
+  if (!meetUniversityEnabled() || id == null || id === '') return null;
   try {
-    return await authorizedGet(`/courses/${id}`);
+    return await authorizedGet(`/courses/${encodeURIComponent(String(id))}`);
   } catch {
     return null;
   }
@@ -869,7 +1143,7 @@ export async function suggestPortal(q, { type, limit } = {}) {
 // ---------------------------------------------------------------------------
 async function getPortalCollegeById(id) {
   const universityId = id.slice('portal-'.length);
-  if (!universityId) return null;
+  if (!universityId || !/^[A-Za-z0-9_.:-]+$/.test(universityId)) return null;
 
   const key = `university:${universityId}`;
   const cached = cacheGet(key);
@@ -948,6 +1222,431 @@ export async function resolveCollegeById(id) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Country-fit dataset
+// ---------------------------------------------------------------------------
+// Aggregates only the facts MeetUniversity returns: supported countries,
+// listed course counts, MBA-titled programmes, listed tuition and university
+// rankings. Fields the portal does not return (living costs, employment,
+// post-study visa rules, work-experience rules) stay null so the client shows
+// "Information unavailable" instead of a guess.
+// ---------------------------------------------------------------------------
+// Kept only as a backwards-compatible export. Country lists now come from the
+// MeetUniversity /lookups/countries response, never from a fixed list.
+export const COUNTRY_FIT_TARGETS = [];
+
+// Display labels differ from the portal's official names for two countries.
+// Every other country uses its MeetUniversity lookup name directly.
+const COUNTRY_LABEL_ALIASES = {
+  'united states': 'USA',
+  'united states of america': 'USA',
+  'united kingdom': 'UK',
+  'great britain': 'UK',
+};
+
+export function countryFitLabelForPortalName(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  return COUNTRY_LABEL_ALIASES[clean.toLowerCase()] || clean;
+}
+
+/** Resolve API lookup rows into the country list used by country-fit. */
+export function resolveCountryFitCountriesFromLookup(lookup, { limit = 12 } = {}) {
+  const items = Array.isArray(lookup?.items) ? lookup.items : [];
+  const excluded = new Set(['india', 'deadline passed', 'search and selection (non-tie-up)']);
+  const rows = [];
+  const seen = new Set();
+  for (const item of items) {
+    const portalCountry = normalizeCountryName(
+      (item && typeof item === 'object')
+        ? (item.name ?? item.country ?? item.label ?? item.value)
+        : item,
+    );
+    if (!portalCountry) continue;
+    if (excluded.has(portalCountry.toLowerCase())) continue;
+    if (seen.has(portalCountry.toLowerCase())) continue;
+    seen.add(portalCountry.toLowerCase());
+    rows.push({
+      country: countryFitLabelForPortalName(portalCountry),
+      portalCountry,
+      courseCount: Number.isFinite(Number(item?.course_count)) ? Number(item.course_count) : 0,
+      lookup: item,
+    });
+  }
+  rows.sort((a, b) => b.courseCount - a.courseCount || a.portalCountry.localeCompare(b.portalCountry));
+  return rows.slice(0, Math.max(1, limit));
+}
+
+const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
+// The live feed sometimes puts a degree name ("MBA") in the currency field.
+// A three-letter degree abbreviation is not a currency.
+const DEGREE_ABBREVIATIONS = new Set(['MBA', 'MSC', 'BSC', 'BBA', 'BCA', 'MCA', 'MCOM', 'PHD', 'LLM', 'PGD']);
+
+function validCurrency(raw) {
+  const code = String(raw || '').trim().toUpperCase();
+  return CURRENCY_CODE_PATTERN.test(code) && !DEGREE_ABBREVIATIONS.has(code) ? code : null;
+}
+
+function positiveNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/** Parse a ranking string such as "#94 US NEWS" or "851-900" to a number. */
+export function parseUniversityRanking(raw) {
+  if (raw == null) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  const match = text.match(/\d+/);
+  if (!match) return null;
+  const rank = Number(match[0]);
+  return Number.isFinite(rank) && rank > 0 ? { rank, label: text } : null;
+}
+
+/**
+ * Pure summariser for one destination. Exported for tests.
+ */
+export function summariseCountryFit({
+  country,
+  portalCountry,
+  supported = null,
+  lookup = null,
+  colleges = [],
+  universities = [],
+  universityTotal = null,
+  scholarshipCount = null,
+  level = 'MBA',
+  course = 'Management',
+  dataUpdatedAt = null,
+}) {
+  const mappedColleges = (Array.isArray(colleges) ? colleges : []).filter(
+    (college) => college && toMuCountry(college.country) === portalCountry,
+  );
+  const courseRows = [];
+  const wantedLevel = level === 'MBA' ? "Master's" : String(level || '').trim();
+  const wantedCourse = String(course || '').trim().toLowerCase();
+  const seenCourses = new Set();
+
+  for (const college of mappedColleges) {
+    for (const courseRow of Array.isArray(college.courseDetails) ? college.courseDetails : []) {
+      const name = String(courseRow.name || '').trim();
+      if (!name) continue;
+      if (wantedLevel && courseRow.level && courseRow.level !== wantedLevel) continue;
+      if (wantedCourse && wantedCourse !== 'other') {
+        const haystack = `${courseRow.subject || ''} ${name} ${college.courses?.join(' ') || ''}`.toLowerCase();
+        if (!haystack.includes(wantedCourse)) continue;
+      }
+      if (level === 'MBA' && !MBA_NAME_PATTERN.test(name)) continue;
+      const key = `${name.toLowerCase()}|${String(college.name || '').toLowerCase()}`;
+      if (seenCourses.has(key)) continue;
+      seenCourses.add(key);
+      const currency = validCurrency(courseRow.currency);
+      const fee = positiveNumber(courseRow.fee);
+      courseRows.push({
+        id: String(courseRow.portalCourseId || '').trim().slice(0, 60),
+        name: name.slice(0, 140),
+        university: displayUniversityName(college.name),
+        universityId: String(college.id || '').replace(/^portal-/, '').slice(0, 40),
+        city: String(college.city || '').trim().slice(0, 80),
+        fee: fee,
+        currency,
+        applicationFee: courseRow.applicationFee && Number(courseRow.applicationFee.amount) > 0
+          ? {
+            amount: Number(courseRow.applicationFee.amount),
+            currency: validCurrency(courseRow.applicationFee.currency) || currency || 'USD',
+          }
+          : null,
+        duration: String(courseRow.duration || '').trim().slice(0, 60),
+        ielts: String(courseRow.ielts || '').trim().slice(0, 160),
+        intakes: Array.isArray(courseRow.intakes) ? courseRow.intakes.slice(0, 6) : [],
+        url: String(courseRow.url || '').trim().slice(0, 400),
+        executive: /executive/i.test(name),
+        // Fields the portal does not return stay null; clients treat null as
+        // "Information currently unavailable."
+        admissionRequirements: null,
+        subjectPrerequisites: null,
+        workExperienceRequirement: null,
+        entranceExams: null,
+        applicationDeadline: null,
+        livingCost: null,
+        scholarships: null,
+      });
+    }
+  }
+
+  const tuitionGroups = new Map();
+  for (const row of courseRows) {
+    if (!row.currency || !row.fee) continue;
+    const group = tuitionGroups.get(row.currency) || { currency: row.currency, fees: [] };
+    group.fees.push(row.fee);
+    tuitionGroups.set(row.currency, group);
+  }
+  const tuitionByCurrency = [...tuitionGroups.values()]
+    .map((group) => ({
+      currency: group.currency,
+      min: Math.min(...group.fees),
+      max: Math.max(...group.fees),
+      median: median(group.fees),
+      count: group.fees.length,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const ieltsValues = [...new Set(courseRows.map((row) => row.ielts).filter(Boolean))].slice(0, 10);
+  const executiveCount = courseRows.filter((row) => row.executive).length;
+  const mbaColleges = new Set(courseRows.map((row) => row.university.toLowerCase()));
+
+  const parsedRankings = (Array.isArray(universities) ? universities : [])
+    .map((uni) => ({ name: displayUniversityName(uni?.name), ranking: parseUniversityRanking(uni?.ranking) }))
+    .filter((item) => item.ranking);
+  // Many institutions in the live feed carry a repeated "1" as a placeholder.
+  // Ignore rank 1 so a placeholder cannot lift a country's quality score.
+  const ignoredRankOneCount = parsedRankings.filter((item) => item.ranking.rank === 1).length;
+  const ranked = parsedRankings
+    .filter((item) => item.ranking.rank >= 2)
+    .sort((a, b) => a.ranking.rank - b.ranking.rank);
+
+  const totalUniversities = Number.isFinite(Number(universityTotal))
+    ? Number(universityTotal)
+    : (Array.isArray(universities) ? universities.length : 0);
+  const lookupCourseCount = Number.isFinite(Number(lookup?.course_count)) ? Number(lookup.course_count) : null;
+  const lookupUniversityCount = Number.isFinite(Number(lookup?.university_count)) ? Number(lookup.university_count) : null;
+
+  return {
+    country,
+    portalCountry,
+    supported: supported === null ? null : Boolean(supported),
+    error: null,
+    lookup: {
+      courseCount: lookupCourseCount,
+      universityCount: lookupUniversityCount,
+    },
+    universities: {
+      total: totalUniversities,
+      listedCount: Array.isArray(universities) ? universities.length : 0,
+      rankedCount: ranked.length,
+      ignoredRankOneCount,
+      topRanked: ranked.slice(0, 5).map((item) => ({ name: item.name, rank: item.ranking.rank, label: item.ranking.label })),
+    },
+    programmes: {
+      offered: courseRows.length > 0,
+      courseCount: courseRows.length,
+      collegeCount: mbaColleges.size,
+      executiveCourseCount: executiveCount,
+      standardCourseCount: courseRows.length - executiveCount,
+      executiveTitles: courseRows.filter((row) => row.executive).slice(0, 4).map((row) => row.name),
+      examples: courseRows.slice(0, 6),
+      // Validated programme rows used for eligibility checks and discovery.
+      programmes: courseRows.slice(0, 300),
+      tuitionByCurrency,
+      ielts: ieltsValues,
+      // MeetUniversity does not return these requirement fields.
+      workExperienceRequirement: null,
+      admissionRequirements: null,
+      subjectPrerequisites: null,
+      entranceExams: null,
+      livingCosts: null,
+      scholarships: null,
+    },
+    scholarships: Number.isFinite(Number(scholarshipCount)) && scholarshipCount !== null
+      ? { count: Number(scholarshipCount) }
+      : null,
+    updatedAt: dataUpdatedAt || new Date().toISOString().slice(0, 10),
+  };
+}
+
+const countryFitCache = new Map();
+
+async function fetchCountryCourseRows(portalCountry, level, course) {
+  const params = {
+    country: portalCountry,
+    level: level === 'MBA' ? 'PG' : (LEVEL_TO_PORTAL[level] || ''),
+    subject: course && course !== 'Other' ? course : '',
+  };
+  const rows = [];
+  let total = null;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const data = await authorizedGet('/courses', {
+      ...params,
+      limit: PAGE_LIMIT,
+      offset: page * PAGE_LIMIT,
+      sort: 'name',
+    });
+    const items = Array.isArray(data?.items) ? data.items : [];
+    rows.push(...items);
+    const rawTotal = Number(data?.total);
+    if (Number.isFinite(rawTotal)) total = rawTotal;
+    if (items.length < PAGE_LIMIT) break;
+    if (total !== null && rows.length >= total) break;
+  }
+  return { rows, total };
+}
+
+async function fetchCountryUniversities(portalCountry) {
+  const items = [];
+  let total = null;
+  for (let page = 0; page < 4; page += 1) {
+    const data = await authorizedGet('/universities', {
+      country: portalCountry,
+      limit: PAGE_LIMIT,
+      offset: page * PAGE_LIMIT,
+    });
+    const pageItems = Array.isArray(data?.items) ? data.items : [];
+    items.push(...pageItems);
+    const rawTotal = Number(data?.total);
+    if (Number.isFinite(rawTotal)) total = rawTotal;
+    if (pageItems.length < PAGE_LIMIT) break;
+    if (total !== null && items.length >= total) break;
+  }
+  return { items, total: total === null ? items.length : total };
+}
+
+export async function fetchCountryFitData({
+  countries = null,
+  level = 'MBA',
+  course = 'Management',
+  scholarshipCounts = null,
+} = {}) {
+  const lookup = await fetchLookup('countries').catch(() => null);
+  const lookupByName = new Map();
+  for (const item of Array.isArray(lookup?.items) ? lookup.items : []) {
+    const name = normalizeCountryName(item?.name ?? item?.country ?? item?.label ?? item?.value);
+    if (name) lookupByName.set(name.toLowerCase(), item);
+  }
+  let requestedRows = [];
+  const explicit = Array.isArray(countries) && countries.length > 0;
+  if (explicit) {
+    for (const raw of countries) {
+      const requestedName = String(raw || '').trim();
+      if (!requestedName) continue;
+      const portalCountry = Object.values(COUNTRY_LABEL_ALIASES).includes(requestedName)
+        ? Object.keys(COUNTRY_LABEL_ALIASES).find((key) => COUNTRY_LABEL_ALIASES[key] === requestedName)
+        : requestedName;
+      const item = lookupByName.get(String(requestedName).toLowerCase())
+        || lookupByName.get(String(portalCountry || '').toLowerCase())
+        || null;
+      if (!item) {
+        requestedRows.push({ country: requestedName, portalCountry: portalCountry || requestedName, lookup: null, missing: true });
+        continue;
+      }
+      const officialName = normalizeCountryName(item?.name ?? item?.country ?? item?.label ?? requestedName);
+      requestedRows.push({
+        country: countryFitLabelForPortalName(officialName) || requestedName,
+        portalCountry: officialName,
+        lookup: item,
+        missing: false,
+      });
+    }
+  } else {
+    const resolved = resolveCountryFitCountriesFromLookup(lookup, { limit: 12 });
+    requestedRows = resolved.map((row) => ({ ...row, missing: false }));
+  }
+  const uniqueRows = [];
+  const seenRows = new Set();
+  for (const row of requestedRows) {
+    const key = `${row.country.toLowerCase()}|${row.portalCountry.toLowerCase()}`;
+    if (seenRows.has(key)) continue;
+    seenRows.add(key);
+    uniqueRows.push(row);
+  }
+  if (uniqueRows.length === 0) return [];
+
+  const key = JSON.stringify({ requested: uniqueRows.map((r) => r.portalCountry), level, course });
+  const cached = countryFitCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.value.map((entry) => ({
+      ...entry,
+      scholarships: entry.scholarships || (scholarshipCounts && Number.isFinite(Number(scholarshipCounts[entry.country]))
+        ? { count: Number(scholarshipCounts[entry.country]) }
+        : null),
+    }));
+  }
+
+  const supportedCountries = await fetchSupportedPortalCountries().catch(() => []);
+  const supportedSet = new Set(supportedCountries);
+  const stats = await fetchLookup('stats').catch(() => null);
+  const dataUpdatedAt = typeof stats?.data_updated_at === 'string' && stats.data_updated_at
+    ? stats.data_updated_at
+    : null;
+
+  const results = new Array(uniqueRows.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < uniqueRows.length) {
+      const index = cursor;
+      cursor += 1;
+      const row = uniqueRows[index];
+      const country = row.country;
+      const portalCountry = row.portalCountry;
+      const supported = supportedCountries.length > 0 ? supportedSet.has(portalCountry) : null;
+      if (row.missing) {
+        results[index] = {
+          country,
+          portalCountry,
+          supported: false,
+          error: 'Information currently unavailable.',
+          lookup: null,
+          universities: null,
+          programmes: null,
+          scholarships: null,
+          updatedAt: dataUpdatedAt || new Date().toISOString().slice(0, 10),
+        };
+        continue;
+      }
+      try {
+        const [courses, unis] = await Promise.all([
+          fetchCountryCourseRows(portalCountry, level, course),
+          fetchCountryUniversities(portalCountry),
+        ]);
+        const mapped = mapPortalCourses(courses.rows);
+        const scholarshipCount = scholarshipCounts && Number.isFinite(Number(scholarshipCounts[country]))
+          ? Number(scholarshipCounts[country])
+          : null;
+        results[index] = summariseCountryFit({
+          country,
+          portalCountry,
+          supported,
+          lookup: row.lookup || lookupByName.get(portalCountry.toLowerCase()) || null,
+          colleges: mapped,
+          universities: unis.items,
+          universityTotal: unis.total,
+          scholarshipCount,
+          level,
+          course,
+          dataUpdatedAt,
+        });
+      } catch (error) {
+        console.warn(`[portal] country data unavailable for ${country}: ${error.message}`);
+        results[index] = {
+          country,
+          portalCountry,
+          supported,
+          error: 'Information currently unavailable.',
+          lookup: null,
+          universities: null,
+          programmes: null,
+          scholarships: null,
+          updatedAt: dataUpdatedAt || new Date().toISOString().slice(0, 10),
+        };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, uniqueRows.length) }, () => worker()));
+
+  const now = Date.now();
+  for (const [cacheKey, hit] of countryFitCache) {
+    if (now > hit.expiresAt) countryFitCache.delete(cacheKey);
+  }
+  countryFitCache.set(key, { expiresAt: now + CACHE_TTL_MS, value: results });
+  return results;
+}
+
 export function resetPortalStateForTests() {
   tokenCache = null;
   tokenPromise = null;
@@ -956,6 +1655,7 @@ export function resetPortalStateForTests() {
   supportedCountriesCache = null;
   supportedCountriesPromise = null;
   cache.clear();
+  countryFitCache.clear();
 }
 
 // Backwards-compatible alias name expected by some callers.

@@ -18,7 +18,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { Card, Badge, EmptyState, LoadingState } from './ui';
-import { LOANS, displayUniversityName, formatFees } from '../data';
+import { displayUniversityName, formatFees } from '../data';
+import { INFORMATION_UNAVAILABLE } from '../lib/countryRecommendation';
 import { isPlaceholderUrl } from '../lib/funding';
 import {
   filterScholarshipsForDestination,
@@ -71,8 +72,6 @@ export function GuestExplore({
   useEffect(() => {
     void loadScholarships();
   }, [loadScholarships]);
-
-  const loans = LOANS.filter((loan) => !isPlaceholderUrl(loan.link));
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -136,10 +135,29 @@ export function GuestExplore({
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
-                <Badge tone={r.risk === 'Safe' ? 'emerald' : r.risk === 'Target' ? 'indigo' : 'amber'}>
-                  {r.score}% match · {r.risk}
+                <Badge
+                  tone={
+                    r.eligibilityStatus === 'eligible'
+                      ? 'emerald'
+                      : r.eligibilityStatus === 'does_not_meet_published_requirements'
+                        ? 'amber'
+                        : 'neutral'
+                  }
+                >
+                  {r.eligibilityStatus === 'eligible'
+                    ? 'Eligible (published criteria)'
+                    : r.eligibilityStatus === 'potentially_eligible'
+                      ? 'Potentially eligible'
+                      : r.eligibilityStatus === 'does_not_meet_published_requirements'
+                        ? 'Does not meet published requirements'
+                        : 'Missing eligibility information'}
                 </Badge>
-                <Badge tone="neutral">Illustrative</Badge>
+                <Badge tone={r.budgetStatus === 'above_budget' ? 'amber' : 'neutral'}>
+                  {r.budgetStatusLabel}
+                </Badge>
+                {r.matchPercent != null && (
+                  <Badge tone="indigo">{r.matchPercent}% verified match</Badge>
+                )}
                 {c.courses.slice(0, 2).map((course) => (
                   <span key={course} className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600">{course}</span>
                 ))}
@@ -171,8 +189,11 @@ export function GuestExplore({
                   <DetailRow label="Programme levels" value={c.levels.join(', ')} />
                   {c.programmeDuration && <DetailRow label="Programme duration" value={c.programmeDuration} />}
                   <DetailRow label="Courses" value={c.courses.join(', ')} />
-                  <DetailRow label="Admission" value={c.admission} />
-                  {c.applicationDeadline && <DetailRow label="Application deadline" value={c.applicationDeadline} />}
+                  <DetailRow label="Eligibility" value={r.eligibilitySummary} />
+                  <DetailRow label="Admission requirements" value={INFORMATION_UNAVAILABLE} />
+                  <DetailRow label="Living costs" value={INFORMATION_UNAVAILABLE} />
+                  <DetailRow label="Application deadline" value={c.applicationDeadline || INFORMATION_UNAVAILABLE} />
+                  <DetailRow label="Data source" value={`${r.dataSource} · updated ${r.lastUpdated}`} />
                   {c.accommodationEstimate && <DetailRow label="Accommodation est." value={c.accommodationEstimate} />}
                   <DetailRow label="Placements" value={c.placements} />
                   {c.ranking && <DetailRow label="Ranking" value={c.ranking} />}
@@ -234,34 +255,15 @@ export function GuestExplore({
         onRetry={() => void loadScholarships(true)}
       />
 
-      {loans.length > 0 && (
-        <Card>
-          <div className="mb-3 flex items-center gap-2">
-            <GraduationCap className="size-5 text-emerald-600" />
-            <h2 className="text-sm font-semibold text-neutral-700">Education loan examples</h2>
-          </div>
-          <LoanEstimator />
-          <div className="grid gap-3 sm:grid-cols-2">
-            {loans.map((loan) => (
-              <div key={loan.id} className="rounded-xl border border-neutral-200 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-medium text-neutral-800">{loan.name}</h3>
-                    <p className="text-xs text-neutral-500">{loan.bank}</p>
-                  </div>
-                  <Badge tone="neutral">Illustrative</Badge>
-                </div>
-                <p className="mt-2 text-sm font-semibold text-emerald-700">{loan.amount}</p>
-                <p className="mt-1 text-xs text-neutral-500">Interest: {loan.interest} · Tenure: {loan.tenure}</p>
-                <p className="mt-1 text-xs text-neutral-500">{loan.eligibility}</p>
-                <a href={loan.link} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline">
-                  Official site <ExternalLink className="size-3" />
-                </a>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
+      <Card>
+        <div className="mb-2 flex items-center gap-2">
+          <GraduationCap className="size-5 text-emerald-600" />
+          <h2 className="text-sm font-semibold text-neutral-700">Education loans</h2>
+        </div>
+        <p className="text-xs leading-relaxed text-neutral-600">
+          {INFORMATION_UNAVAILABLE} No education-loan provider API is connected. Fixed loan examples and repayment estimates were removed because lender terms must come from an actual provider.
+        </p>
+      </Card>
 
       {/* Signup CTA */}
       {!existingAccount && <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-6 text-center">
@@ -371,51 +373,6 @@ export function GuestScholarshipsCard({
         </>
       )}
     </Card>
-  );
-}
-
-function LoanEstimator() {
-  const [amount, setAmount] = useState('1000000');
-  const [annualRate, setAnnualRate] = useState('10');
-  const [years, setYears] = useState('10');
-  const principal = Number(amount);
-  const monthlyRate = Number(annualRate) / 1200;
-  const months = Number(years) * 12;
-  const factor = Math.pow(1 + monthlyRate, months);
-  const validInputs = Number.isFinite(principal) && principal > 0 &&
-    Number.isFinite(monthlyRate) && monthlyRate >= 0 &&
-    Number.isFinite(months) && months > 0;
-  const emi = validInputs
-    ? monthlyRate === 0 ? principal / months : principal * monthlyRate * factor / (factor - 1)
-    : Number.NaN;
-  const formattedEmi = new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 0,
-  }).format(emi);
-
-  return (
-    <div className="mb-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
-      <h3 className="text-sm font-semibold text-neutral-800">Illustrative monthly repayment</h3>
-      <p className="mt-1 text-xs text-neutral-500">A simple EMI estimate only; actual lender terms, fees and repayment schedules vary.</p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-3">
-        <label className="text-xs font-medium text-neutral-600">
-          Loan amount (INR)
-          <input type="number" min="1" value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm" />
-        </label>
-        <label className="text-xs font-medium text-neutral-600">
-          Annual interest (%)
-          <input type="number" min="0" step="0.1" value={annualRate} onChange={(event) => setAnnualRate(event.target.value)} className="mt-1 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm" />
-        </label>
-        <label className="text-xs font-medium text-neutral-600">
-          Term (years)
-          <input type="number" min="1" step="1" value={years} onChange={(event) => setYears(event.target.value)} className="mt-1 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm" />
-        </label>
-      </div>
-      <p className="mt-3 text-sm font-semibold text-emerald-800" aria-live="polite">
-        Estimated EMI: {Number.isFinite(emi) ? formattedEmi : 'Enter valid loan details'}
-      </p>
-    </div>
   );
 }
 

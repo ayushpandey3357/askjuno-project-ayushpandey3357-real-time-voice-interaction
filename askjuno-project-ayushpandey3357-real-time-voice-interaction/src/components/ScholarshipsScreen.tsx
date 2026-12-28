@@ -36,7 +36,6 @@ import {
   type ScholarshipTrack,
   type StudentProfileData,
 } from '../lib/api';
-import { LOANS } from '../data';
 import { isPlaceholderUrl } from '../lib/funding';
 import {
   EMPTY_MATCH_PROFILE,
@@ -298,12 +297,6 @@ export function ScholarshipsScreen() {
   }, [countries, countrySearch]);
 
   const filtersActive = JSON.stringify(filters) !== JSON.stringify(DEFAULT_SCHOLARSHIP_FILTERS);
-  const loansQuery = filters.search.trim().toLowerCase();
-  const loans = LOANS.filter((loan) =>
-    !isPlaceholderUrl(loan.link)
-    && `${loan.name} ${loan.bank} ${loan.eligibility}`.toLowerCase().includes(loansQuery),
-  );
-
   const track = async (item: EngineScholarship) => {
     if (!item.recordId || !selectedSlug) {
       setError('This record has no scholarship ID, so it cannot be saved.');
@@ -1076,45 +1069,12 @@ export function ScholarshipsScreen() {
         </div>
       )}
 
-      {/* Education loans: preserved from the existing Ask Juno funding section. */}
+      {/* Education loans */}
       <Card>
         <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-neutral-700">
           <Wallet className="size-4 text-emerald-600" /> Education loans
         </h2>
-        <p className="mb-3 text-xs text-neutral-500">
-          Loan terms can change; confirm rates and eligibility with the lender before applying.
-        </p>
-        {loans.length === 0 ? (
-          <p className="text-sm text-neutral-500">No loan options match this search.</p>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {loans.map((loan) => (
-              <div key={loan.id} className="rounded-xl border border-neutral-200 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-medium text-neutral-800">{loan.name}</h3>
-                    <p className="text-xs text-neutral-500">{loan.bank}</p>
-                  </div>
-                  {loan.verified && <Badge tone="emerald">Verified</Badge>}
-                </div>
-                <p className="mt-2 text-sm font-semibold text-emerald-700">{loan.amount}</p>
-                <dl className="mt-2 space-y-1 text-xs text-neutral-600">
-                  <div><dt className="inline text-neutral-400">Interest: </dt><dd className="inline">{loan.interest}</dd></div>
-                  <div><dt className="inline text-neutral-400">Tenure: </dt><dd className="inline">{loan.tenure}</dd></div>
-                  <div><dt className="inline text-neutral-400">Eligibility: </dt><dd className="inline">{loan.eligibility}</dd></div>
-                </dl>
-                <a
-                  href={loan.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                >
-                  Official site <ExternalLink className="size-3" />
-                </a>
-              </div>
-            ))}
-          </div>
-        )}
+        <p className="text-sm text-neutral-500">Information currently unavailable. No education-loan provider API is connected.</p>
       </Card>
     </div>
   );

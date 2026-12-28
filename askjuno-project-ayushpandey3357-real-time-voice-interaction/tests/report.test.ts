@@ -47,14 +47,19 @@ test('personalized PDF has a consistent cross-reference and a data caveat', () =
     college,
     score: 88,
     risk: 'Target',
+    matchPercent: 88,
+    eligibilityStatus: 'eligible',
+    eligibilitySummary: 'Programme eligibility: 1 listed programme checked: 1 eligible (meets published requirements).',
+    budgetStatusLabel: 'Insufficient cost information',
     reasons: ['Matches the selected course.'],
     gaps: [],
   }], []);
   const xrefOffset = Number(pdf.match(/startxref\n(\d+)/)?.[1]);
   assert.ok(pdf.startsWith('%PDF-1.4\n'));
   assert.equal(xrefOffset, pdf.lastIndexOf('\nxref\n') + 1);
-  assert.match(pdf, /match: 88%/);
+  assert.match(pdf, /Verified match: 88%/);
   assert.match(pdf, /admission probability/);
+  assert.match(pdf, /Insufficient cost information/);
   assert.match(pdf, /Verify current details with official providers/);
   assert.ok(pdf.includes(college.name));
 });

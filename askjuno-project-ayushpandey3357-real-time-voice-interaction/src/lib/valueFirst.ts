@@ -1,4 +1,4 @@
-import { INDIA_REGIONS, LOANS, SERVICES, displayUniversityName, formatFees } from '../data.ts';
+import { INDIA_REGIONS, SERVICES, displayUniversityName, formatFees } from '../data.ts';
 import {
   academicRoute,
   academicScoreLabel,
@@ -6,13 +6,7 @@ import {
   isPostgraduateLevel,
   parseAcademicScore,
 } from './academicLevel.ts';
-import {
-  ABROAD_COST_FALLBACK,
-  DESTINATION_COSTS,
-  costFloorForProfile,
-  countryKeyFromLocation,
-  formatLakhRange,
-} from './destinationCost.ts';
+import { INFORMATION_UNAVAILABLE } from './countryRecommendation.ts';
 import type {
   College,
   ConversationRichCard,
@@ -112,85 +106,6 @@ export type ProfileFitResult = {
   specific: number;
   total: 5;
   label: string;
-};
-
-const COUNTRY_HIGHLIGHTS: Record<string, { summary: string; bullets: string[] }> = {
-  australia: {
-    summary: 'Australia is a popular destination for international students, particularly for its:',
-    bullets: [
-      'Globally recognised universities',
-      'Industry-oriented programmes',
-      'Multicultural student environment',
-      'Post-study work opportunities, subject to current visa rules',
-      'Strong options in business, IT, engineering and healthcare',
-    ],
-  },
-  usa: {
-    summary: 'The USA offers broad flexibility and research depth across institutions:',
-    bullets: [
-      'Wide range of universities, research labs and interdisciplinary specialisations',
-      'Strong STEM, business (MBA) and technology ecosystems',
-      'Flexible curriculum structures and assistantship/scholarship avenues',
-      'Optional Practical Training (OPT) pathways, subject to current visa rules',
-    ],
-  },
-  uk: {
-    summary: 'The UK is known for focused degrees and shorter postgraduate timelines:',
-    bullets: [
-      '1-year taught Master’s and MBA programmes at many universities, lowering living time',
-      'Globally recognised Russell Group and specialist business/design institutions',
-      'Graduate Route post-study work opportunities, subject to current visa rules',
-      'Strong finance, consulting, law, arts and technology clusters',
-    ],
-  },
-  canada: {
-    summary: 'Canada combines co-op work integration with an established international community:',
-    bullets: [
-      'Diverse programmes with co-op and internship terms built into degrees',
-      'Established Indian and international student community across major cities',
-      'Post-graduation work permit pathways, subject to current study-permit rules',
-      'Strong options in computer science, engineering, healthcare and business',
-    ],
-  },
-  germany: {
-    summary: 'Germany stands out for engineering strength and low public-university tuition:',
-    bullets: [
-      'Public university options with low or no semester tuition in many states',
-      'Strong engineering, automotive, robotics, AI and applied-sciences ecosystem',
-      'Growing selection of English-taught Master’s and MBA programmes',
-      '18-month job-seeker period after graduation, subject to current visa rules',
-    ],
-  },
-  ireland: {
-    summary: 'Ireland pairs 1-year Master’s degrees with a major European tech and pharma hub:',
-    bullets: [
-      'European headquarters for leading global technology, fintech and pharma firms',
-      '1-year Master’s and MBA options in English-speaking EU universities',
-      'Third Level Graduate Programme stay-back options, subject to current visa rules',
-      'Strong fit for computer science, data analytics, business and biotech',
-    ],
-  },
-  'new zealand': {
-    summary: 'New Zealand offers a supportive, student-oriented learning environment:',
-    bullets: [
-      'Smaller class sizes and student-oriented teaching across all 8 public universities',
-      'Post-study work visa pathways, subject to current immigration rules',
-      'Strong programmes in business, IT, engineering, environmental and health sciences',
-      'High quality of life and safe, welcoming campus communities',
-    ],
-  },
-};
-
-const COUNTRY_NOTES: Record<string, string> = {
-  usa: 'For the USA, institution types, course structures, and costs vary widely. Compare the exact programme and international-student fee pages; this demo has no live admissions or visa-policy check.',
-  uk: 'For the UK, compare the exact course duration and total fee for each programme rather than assuming they are the same across providers. Current entry and visa rules are not checked here.',
-  australia: 'For Australia, check each institution’s course fees and the current government visa guidance directly; course availability and requirements can change.',
-  canada: 'For Canada, compare the institution, province, programme, and current official study-permit guidance. This sample catalogue does not verify eligibility or current policy.',
-  singapore: 'For Singapore, compare the specific programme and institution because options and entry requirements differ. Current fees and visa rules are not checked here.',
-  switzerland: 'For Switzerland, verify the programme’s language of instruction, region, fees, and entry requirements with the institution; these vary.',
-  germany: 'For Germany, check whether the specific programme is taught in English or German and verify tuition and living costs with official sources.',
-  ireland: 'For Ireland, compare the 1-year Master’s structure, tuition, and Dublin vs regional living costs directly on university portals.',
-  'new zealand': 'For New Zealand, review programme intake dates (February/July) and current Immigration New Zealand guidance directly.',
 };
 
 const COURSE_NOTES: Record<string, string> = {
@@ -367,15 +282,8 @@ export function getCountryInsight(country: string): string {
   const abroadEntries = splitLocationEntries(country)
     .map(parseLocationEntry)
     .filter((entry) => entry.kind === 'other');
-  const firstCountry = abroadEntries[0]?.value.toLowerCase() ?? '';
-  const note = COUNTRY_NOTES[firstCountry] ??
-    'For this destination, compare programme availability, language, total cost, and current official entry requirements. Ask Juno has no live country, admissions, or visa-policy data.';
-  const sampleRange = sampleTuitionRange((college) =>
-    abroadEntries.some((entry) => college.country.toLowerCase() === entry.value.toLowerCase())
-  );
-  return sampleRange
-    ? `${note} The small sample catalogue lists ${sampleRange}; it is illustrative and not a representative or current country cost range.`
-    : `${note} No live admissions or visa-policy check; costs are not a representative or current country cost range.`;
+  const label = formatLocationDisplay(abroadEntries.map((entry) => entry.value).join(', ') || country);
+  return `For ${label}, live programme availability, listed tuition and university data come from MeetUniversity after onboarding. Living costs, admission rules, scholarships, employment outcomes and visa conditions are ${INFORMATION_UNAVAILABLE.toLowerCase()} unless a connected API returns them.`;
 }
 
 export function getDestinationContextPrompt(
@@ -438,18 +346,9 @@ export function buildCountryInsightPayload(countryRaw: string): {
 } {
   const entries = splitLocationEntries(countryRaw).map(parseLocationEntry);
   const abroadEntries = entries.filter((entry) => entry.kind === 'other');
-  const highlights = abroadEntries
-    .map((entry) => COUNTRY_HIGHLIGHTS[entry.value.toLowerCase()])
-    .filter((item): item is { summary: string; bullets: string[] } => Boolean(item));
-  const primarySummary = highlights.length > 0
-    ? highlights
-        .map((highlight) => `${highlight.summary}\n${highlight.bullets.map((b) => `• ${b}`).join('\n')}`)
-        .join('\n\n')
-    : getCountryInsight(abroadEntries.map((entry) => entry.value).join(', ') || countryRaw);
-
   const label = formatLocationDisplay(countryRaw);
   return {
-    text: `${primarySummary}\n\nI will use ${label} as we shape your options.`,
+    text: `${getCountryInsight(abroadEntries.map((entry) => entry.value).join(', ') || countryRaw)}\n\nI will use ${label} as we shape your options.`,
   };
 }
 
@@ -560,66 +459,31 @@ export function recommendInterestMatches(interestChoice: string): {
 
 export function buildBudgetBreakdownCard(
   profile: StudentProfile,
-  narrative?: string,
+  _narrative?: string,
 ): ConversationRichCard {
-  const isIndiaOnly = profile.destination === 'India';
-  const primaryCountry = primaryAbroadLocation(profile.location) || (isIndiaOnly ? 'India' : 'Abroad');
   const budgetAmount = Number(profile.budget) || 0;
   const budgetLabel = profile.budgetSkipped
     ? 'Not shared yet'
     : budgetAmount > 0
-      ? `Up to ₹${budgetAmount.toLocaleString('en-IN')}`
+      ? `Up to ₹${budgetAmount.toLocaleString('en-IN')} per year`
       : profile.needsScholarship
         ? 'Scholarship / loan focused'
         : 'Flexible / exploring';
-
-  // All figures come from the shared destination cost table, so the chip bands,
-  // this card and the budget checks always agree.
-  const countryKey = isIndiaOnly ? 'india' : countryKeyFromLocation(profile.location);
-  const cost = countryKey ? DESTINATION_COSTS[countryKey] : ABROAD_COST_FALLBACK;
-  const totalRange: [number, number] = [
-    cost.tuitionLakh[0] + cost.livingLakh[0],
-    cost.tuitionLakh[1] + cost.livingLakh[1],
-  ];
-
-  let tuitionEstimate = `${formatLakhRange(cost.tuitionLakh)} / year${cost.tuitionNote ? ` ${cost.tuitionNote}` : ''}`;
-  let livingEstimate = `${formatLakhRange(cost.livingLakh)} / year${cost.livingNote ? ` ${cost.livingNote}` : ''}`;
-  let totalEstimate = `${formatLakhRange(totalRange)} / year${cost.totalNote ? ` ${cost.totalNote}` : ''}`;
-  let scholarshipNote = cost.scholarship;
-
-  const comparingBoth =
-    profile.destination === 'Both' && Boolean(profile.location) && profile.location !== 'Open to suggestions';
-
-  if (comparingBoth) {
-    tuitionEstimate = `India ₹1–8 lakh / year · ${primaryCountry} ${tuitionEstimate}`;
-    livingEstimate = `India ₹1.2–3 lakh / year · ${primaryCountry} ${livingEstimate}`;
-    totalEstimate = `India ₹2.5–11 lakh / year · ${primaryCountry} ${totalEstimate}`;
-    scholarshipNote = `India: Merit-cum-Means, Central Sector & GATE/CUET waivers · ${primaryCountry}: ${scholarshipNote}`;
-  }
-
-  // Say plainly whether the stated budget reaches this destination's realistic
-  // cost floor, so a ₹15 lakh budget is never left implying Canada is affordable.
-  const costFloor = isIndiaOnly ? null : costFloorForProfile(cost);
-  const budgetFit =
-    costFloor && budgetAmount > 0 && profile.destination !== 'Both'
-      ? narrative?.trim() || (budgetAmount < costFloor
-        ? `Your ₹${budgetAmount.toLocaleString('en-IN')} budget is below the typical ${primaryCountry} floor of about ₹${Math.round(costFloor / 100000)} lakh a year all-in — this destination would need a scholarship, an education loan, or a lower-cost destination.`
-        : `Your ₹${budgetAmount.toLocaleString('en-IN')} budget reaches the lower end of ${primaryCountry} all-in costs (about ₹${Math.round(costFloor / 100000)} lakh a year and up). Confirm exact fees with each university.`)
-      : null;
+  const destination = profile.destination || 'your selected destination';
+  const requested = [profile.level, profile.course].filter(Boolean).join(' · ') || 'your programme';
 
   return {
     kind: 'budget-breakdown',
-    title: `Affordability & Cost Snapshot (${isIndiaOnly ? 'India' : comparingBoth ? `India + ${primaryCountry}` : primaryCountry})`,
+    title: `Budget & Cost Snapshot (${destination})`,
     subtitle: `Your stated budget: ${budgetLabel}`,
     items: [
-      { label: 'Approximate tuition range', value: tuitionEstimate },
-      { label: 'Estimated living expenses', value: livingEstimate },
-      { label: 'Total estimated cost', value: totalEstimate },
-      { label: 'Scholarship possibilities', value: scholarshipNote },
-      { label: 'Education loan options', value: 'SBI Global Ed-Vantage, PNB Udaan & bank/NBFC secured or non-collateral options' },
-      ...(budgetFit ? [{ label: 'Fit with your stated budget', value: budgetFit }] : []),
+      { label: 'Annual tuition', value: INFORMATION_UNAVAILABLE + ' Live listed fees for ' + requested + ' appear on the country-fit and university screens after onboarding.' },
+      { label: 'Annual living expenses', value: INFORMATION_UNAVAILABLE + ' No connected API returns living costs.' },
+      { label: 'Total annual estimated cost', value: INFORMATION_UNAVAILABLE + ' A full total needs both tuition and living costs.' },
+      { label: 'Scholarships', value: INFORMATION_UNAVAILABLE + ' Provider records are loaded from the live scholarship feed when available.' },
+      { label: 'Education loans', value: INFORMATION_UNAVAILABLE + ' No education-loan provider API is connected.' },
     ],
-    note: 'Your budget doesn’t necessarily define your opportunities. Estimates are illustrative; verify exact tuition, living costs, and lender terms directly.',
+    note: 'The budget you shared is used as a benchmark only. Final affordability is checked against listed API fees and live exchange rates; missing fields are never estimated.',
   };
 }
 
@@ -1017,13 +881,11 @@ export function buildFundingOverviewCard(
   }
 
   if (topic === 'loans' || topic === 'all') {
-    for (const loan of LOANS) {
-      items.push({
-        label: `Education Loan · ${loan.name} (${loan.bank})`,
-        value: `${loan.amount} · ${loan.interest} · Tenure: ${loan.tenure}`,
-        note: `${loan.eligibility} · Portal: ${loan.link}`,
-      });
-    }
+    items.push({
+      label: 'Education loans',
+      value: `${INFORMATION_UNAVAILABLE} No education-loan provider API is connected.`,
+      note: 'Lender terms must come from an actual provider; fixed loan examples were removed.',
+    });
   }
 
   if (topic === 'accommodation' || topic === 'all') {

@@ -51,7 +51,6 @@ import {
   askCountryNameFromPortal,
   normalizeCountryName,
   ACCOMMODATION_OPTIONS,
-  abroadCostFloorINR,
   budgetLabelFor,
   budgetPresetsFor,
   COURSES,
@@ -71,7 +70,6 @@ import type {
   Destination,
   ProgrammeLevel,
   Recommendation,
-  RiskCategory,
   Scholarship,
   StudentProfile,
 } from '../types';
@@ -79,7 +77,18 @@ import { Badge } from './ui';
 import { VoiceAssistant } from './VoiceAssistant';
 import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { fetchBudgetNarrative } from '../lib/costNarrative';
-import { getCompletedJourneySteps, getNextJourneyStep, JOURNEY_PROGRESS_STEPS, type JourneyStep } from '../lib/journey';
+import { getCompletedJourneySteps, getNextJourneyStep, getNotApplicableJourneySteps, JOURNEY_PROGRESS_STEPS, type JourneyStep } from '../lib/journey';
+import {
+  applyOnboardingAnswer,
+  getActiveQuestions,
+  getAnsweredOnboardingQuestions,
+  getNextOnboardingQuestion,
+  resetAcademicsForLevel,
+  usesConditionalOnboarding,
+  UNKNOWN_REQUIREMENTS,
+  type OnboardingQuestion,
+} from '../lib/onboardingEngine';
+import { loadLiveFxRates } from '../lib/fx';
 import { isErrorVisibleForMessage } from '../lib/chatValidation';
 import { needsCounsellingAuth } from '../lib/counsellingAccess';
 import { buildConversationPDF, conversationPdfFilename } from '../lib/conversationPdf';
@@ -144,6 +153,8 @@ import {
   type RoleIntroStep,
 } from '../lib/roles';
 import { AcademicProfileForm, ConsultationBookingForm, RichCardView } from './ChatCards';
+import { CountryFitScreen } from './CountryFitScreen';
+import { COUNTRY_PRIORITY_HELP, COUNTRY_PRIORITY_OPTIONS, INFORMATION_UNAVAILABLE, normalizePriorities } from '../lib/countryRecommendation';
 
 const OPEN_TO_SUGGESTIONS = 'Open to suggestions';
 
@@ -181,6 +192,7 @@ const START_PROFILE: StudentProfile = {
   services: [],
   servicesCompleted: false,
   profileFitAnswers: { ...EMPTY_PROFILE_FIT_ANSWERS },
+  countryPriorities: [],
   unlockedBenefits: [],
 };
 
@@ -227,7 +239,7 @@ function readGuestConversation(): ChatMsg[] {
   }
 }
 
-type EditableField = 'destination' | 'location' | 'level' | 'course' | 'marks' | 'budget' | 'accommodation';
+type EditableField = 'destination' | 'location' | 'level' | 'course' | 'marks' | 'budget' | 'accommodation' | 'onboarding';
 
 const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
   destination: 'study destination',
@@ -237,6 +249,7 @@ const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
   marks: 'academic marks',
   budget: 'all-in annual budget',
   accommodation: 'accommodation preference',
+  onboarding: 'profile answer',
 };
 
 const SCORE_BAND_MIDPOINTS: Record<string, number> = {
@@ -276,7 +289,28 @@ const FLOW_STEP_FIELDS: Record<string, EditableField> = {
   course: 'course',
   budget: 'budget',
   scorecard: 'marks',
+  qualification: 'onboarding',
+  'profile-fit-work': 'onboarding',
+  'profile-fit-english': 'onboarding',
 };
+
+// Build a chat message directly from an onboarding-engine question.
+function onboardingChatMessage(question: OnboardingQuestion): Omit<ChatMsg, 'id'> {
+  const chips = question.options && question.options.length > 0
+    ? question.options.map((option) => ({ label: option.label, value: option.value, ...(option.hint ? { hint: option.hint } : {}) }))
+    : undefined;
+  const input = question.input
+    || (question.allowCustom
+      ? { type: 'text' as const, placeholder: 'Or type your own answer', submitLabel: 'Continue' }
+      : undefined);
+  return {
+    role: 'juno',
+    text: question.prompt + (question.help ? `\n\n${question.help}` : ''),
+    step: question.step,
+    ...(chips ? { chips } : {}),
+    ...(input ? { input } : {}),
+  };
+}
 
 // Funding is asked AFTER the all-in cost (tuition + accommodation/living) is on
 // screen, not inside the budget bands: the choice only makes sense once the
@@ -467,26 +501,16 @@ function buildOpeningMessage(
           input: { type: 'text', placeholder: 'For example, AI, Finance, or Public Policy', submitLabel: 'Continue' },
         };
       case 'budget': {
-        const abroadFloor =
-          profile.destination === 'Abroad' ? abroadCostFloorINR(profile.location) : null;
-        const singleCountry =
-          profile.location && !profile.location.includes(',')
-            ? profile.location.trim()
-            : null;
-        const abroadNote = abroadFloor
-          ? singleCountry
-            ? `\nA year in ${singleCountry} usually starts around ₹${Math.round(abroadFloor / 100000)} lakh all-in (tuition + living), so these bands start at that realistic floor — pick the closest one or type your own figure.`
-            : `\nThe cheapest destination you selected starts around ₹${Math.round(abroadFloor / 100000)} lakh a year all-in, so these bands start there — pick the closest one or type your own figure.`
-          : `\nWithout a country picked yet, most destinations start around ₹28 lakh a year all-in (tuition + living), so these bands start there. If Germany is on your list, tell me the country and the bands will start lower.`;
         return {
           role: 'juno',
           text:
-            `Let's understand ${role === 'parent' ? "your student's" : 'your'} approximate budget so I can recommend realistic options.\n` +
-            `What is your estimated all-in annual budget — tuition plus living expenses?` +
-            (profile.destination === 'Abroad' ? abroadNote : ''),
+            `Let's understand ${role === 'parent' ? "your student's" : 'your'} approximate budget so I can compare it with live listed fees.\n` +
+            `What is your estimated all-in annual budget — tuition plus living expenses?\n\n` +
+            `Pick a band or type your own figure in INR. Listed tuition is converted with live exchange rates. ` +
+            `Living costs are ${INFORMATION_UNAVAILABLE.toLowerCase()} because no connected API returns them.`,
           step: 'budget',
           chips: [
-            ...budgetPresetsFor(profile.destination, profile.location).map((budget) => ({ label: budget.label, value: String(budget.value) })),
+            ...budgetPresetsFor(profile.destination, profile.location).map((budget) => ({ label: budget.label, value: String(budget.capINR) })),
             { label: 'Not sure yet', value: 'skip' },
           ],
           input: { type: 'number', placeholder: 'Or enter custom budget in INR', submitLabel: 'Continue' },
@@ -508,6 +532,19 @@ function buildOpeningMessage(
           })),
         };
       case 'qualification': {
+        if (usesConditionalOnboarding(profile)) {
+          const question = getNextOnboardingQuestion(profile, UNKNOWN_REQUIREMENTS, 'qualification');
+          if (question) {
+            const msg = onboardingChatMessage(question);
+            if (!profile.onboardingAnswers || Object.keys(profile.onboardingAnswers).length === 0) {
+              msg.text =
+                `Before I recommend universities, let's collect the details that apply to your selected pathway. ` +
+                `I will not ask for information that does not apply to it. ` +
+                `This is a preliminary profile-fit check, not an admission prediction.\n\n${msg.text}`;
+            }
+            return msg;
+          }
+        }
         const field = getNextAcademicQuestion(profile) ?? 'qualification';
         const prompt = academicPrompt(profile, field, role);
         const stage = academicStage(profile.level);
@@ -565,7 +602,11 @@ function buildOpeningMessage(
           ],
         };
       }
-      case 'profile-fit-work':
+      case 'profile-fit-work': {
+        if (usesConditionalOnboarding(profile)) {
+          const question = getNextOnboardingQuestion(profile, UNKNOWN_REQUIREMENTS, 'profile-fit-work');
+          if (question) return onboardingChatMessage(question);
+        }
         return {
           role: 'juno',
           text:
@@ -581,27 +622,27 @@ function buildOpeningMessage(
             { label: '5+ years', value: '5+ years' },
           ],
         };
+      }
       case 'profile-fit-priorities':
         return {
           role: 'juno',
           text:
-            role === 'parent'
-              ? 'Question 3 of 4 (Your Priorities): What matters most when choosing a university or country for your student?'
+            'Country Selection Priorities: ' +
+            (role === 'parent'
+              ? 'What matters most when choosing a university or country for your student? Select all that apply.'
               : profile.destination === 'India'
-                ? 'Question 3 of 4 (Your Priorities): What matters most when choosing a university or region?'
-                : 'Question 3 of 4 (Your Priorities): What matters most when choosing a country?',
+                ? 'What matters most when choosing a university or region? Select all that apply.'
+                : 'What matters most when choosing a country? Select all that apply.') +
+            `\n\n${COUNTRY_PRIORITY_HELP}`,
           step: 'profile-fit-priorities',
-          chips: [
-            { label: 'Affordable education', value: 'Affordable education' },
-            { label: 'Better university rankings', value: 'Better university rankings' },
-            { label: 'Employment opportunities', value: 'Employment opportunities' },
-            { label: 'Post-study work opportunities', value: 'Post-study work opportunities' },
-            { label: 'Scholarships and financial support', value: 'Scholarships and financial support' },
-            { label: 'International exposure', value: 'International exposure' },
-            { label: 'Immigration opportunities, subject to eligibility', value: 'Immigration opportunities, subject to eligibility' },
-          ],
+          multi: true,
+          chips: COUNTRY_PRIORITY_OPTIONS.map((priority) => ({ label: priority, value: priority })),
         };
-      case 'profile-fit-english':
+      case 'profile-fit-english': {
+        if (usesConditionalOnboarding(profile)) {
+          const question = getNextOnboardingQuestion(profile, UNKNOWN_REQUIREMENTS, 'profile-fit-english');
+          if (question) return onboardingChatMessage(question);
+        }
         return {
           role: 'juno',
           text:
@@ -616,6 +657,7 @@ function buildOpeningMessage(
             { label: 'Need help improving my English', value: 'Need help improving my English' },
           ],
         };
+      }
       case 'accommodation':
         return {
           role: 'juno',
@@ -766,6 +808,13 @@ export function ChatCounsellor({
   const [notice, setNotice] = useState('');
   const profileEvaluationNoticeShownRef = useRef(false);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
+  const [selectedPriorities, setSelectedPriorities] = useState<string[]>(() =>
+    normalizePriorities(profile.countryPriorities ?? profile.profileFitAnswers?.priorities ?? []),
+  );
+  const [countryFitPriorities, setCountryFitPriorities] = useState<string[]>(() =>
+    normalizePriorities(profile.countryPriorities ?? profile.profileFitAnswers?.priorities ?? []),
+  );
+  const [showCountryFit, setShowCountryFit] = useState(false);
   const [supportedAbroadCountries, setSupportedAbroadCountries] = useState<string[]>([]);
   const [countryLookupStatus, setCountryLookupStatus] = useState<CountryLookupStatus>('loading');
   const [countryLookupMessage, setCountryLookupMessage] = useState(COUNTRY_LOOKUP_LOADING_MESSAGE);
@@ -995,6 +1044,9 @@ export function ChatCounsellor({
     attachmentUrlsRef.current = [];
     setProfile({ ...START_PROFILE });
     setSelectedLocations([]);
+    setSelectedPriorities([]);
+    setCountryFitPriorities([]);
+    setShowCountryFit(false);
     messagesRef.current = [];
     setMessages([]);
     setError('');
@@ -1185,32 +1237,35 @@ export function ChatCounsellor({
     const level = value as ProgrammeLevel;
     const levelChanged = profile.level !== level;
     const stageChanged = academicStage(level) !== academicStage(profile.level);
-    const nextProfile: StudentProfile = {
+    let nextProfile: StudentProfile = {
       ...profile,
       level,
       ...(level === 'MBA' ? { course: 'Management' } : {}),
       ...(levelChanged ? { specialization: '', specializationSkipped: false } : {}),
       ...(level !== 'Other' ? { programmeName: undefined } : {}),
-      ...(stageChanged
-        ? {
-            academicQualification: '',
-            qualificationSkipped: false,
-            marks: '',
-            extractedMarks: '',
-            marksVerified: false,
-            passingYear: '',
-            scorecardSkipped: false,
-            academicDetails: {},
-            profileFitAnswers: {
-              qualification: '',
-              academicScore: '',
-              workExperience: profile.profileFitAnswers?.workExperience || '',
-              priorities: profile.profileFitAnswers?.priorities || '',
-              englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
-            },
-          }
-        : {}),
     };
+    if (usesConditionalOnboarding(profile)) {
+      if (levelChanged) nextProfile = resetAcademicsForLevel(nextProfile, level, UNKNOWN_REQUIREMENTS);
+    } else if (stageChanged) {
+      nextProfile = {
+        ...nextProfile,
+        academicQualification: '',
+        qualificationSkipped: false,
+        marks: '',
+        extractedMarks: '',
+        marksVerified: false,
+        passingYear: '',
+        scorecardSkipped: false,
+        academicDetails: {},
+        profileFitAnswers: {
+          qualification: '',
+          academicScore: '',
+          workExperience: profile.profileFitAnswers?.workExperience || '',
+          priorities: profile.profileFitAnswers?.priorities || '',
+          englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
+        },
+      };
+    }
     setProfile(nextProfile);
     push({ role: 'user', text: LEVEL_OPTIONS.find((item) => item.value === value)?.label || value });
     junoSays(650, openingMessage(nextProfile, role, 'programme'));
@@ -1229,13 +1284,16 @@ export function ChatCounsellor({
       return;
     }
     const level = levelForProgrammeName(value);
-    const nextProfile: StudentProfile = {
+    let nextProfile: StudentProfile = {
       ...profile,
       programmeName: value,
       level,
       ...(level === 'MBA' ? { course: 'Management' } : {}),
       ...(level !== profile.level ? { specialization: '', specializationSkipped: false } : {}),
     };
+    if (usesConditionalOnboarding(profile) && level !== profile.level) {
+      nextProfile = resetAcademicsForLevel(nextProfile, level, UNKNOWN_REQUIREMENTS);
+    }
     setProfile(nextProfile);
     setError('');
     push({ role: 'user', text: value });
@@ -1454,9 +1512,74 @@ export function ChatCounsellor({
     junoSays(650, next);
   };
 
+  // Conditional onboarding engine handler. Questions and follow-ups change
+  // with the selected level and the answers already given.
+  const finishProfileFitEnglish = (nextProfile: StudentProfile) => {
+    const value = nextProfile.profileFitAnswers?.englishProficiency || '';
+    if (
+      /(need help|planning)/i.test(value) &&
+      !(nextProfile.unlockedBenefits ?? []).includes('ielts')
+    ) {
+      const ieltsOffer = buildContextualBenefitOffer('ielts', nextProfile);
+      junoSays(650, {
+        role: 'juno',
+        text: ieltsOffer.text,
+        richCard: ieltsOffer.richCard,
+        step: 'benefit-offer-ielts',
+        chips: [
+          { label: ieltsOffer.acceptLabel, value: 'accept' },
+          { label: ieltsOffer.declineLabel, value: 'decline' },
+        ],
+      });
+      return;
+    }
+    const reportCard = buildProfileFitReportCard(nextProfile);
+    junoSays(650, {
+      role: 'juno',
+      text:
+        'Your preliminary profile evaluation is ready.\n' +
+        'Based on your responses, here are some options worth exploring.\n\n' +
+        'Would you like a detailed personalised report prepared for your profile?',
+      richCard: reportCard,
+      step: 'profile-fit-result',
+      chips: [
+        { label: 'Yes, Get My Free Profile Evaluation', value: 'get-report' },
+        { label: 'Continue to University Discovery', value: 'continue' },
+      ],
+    });
+  };
+
+  const answerOnboardingStep = (step: 'qualification' | 'profile-fit-work' | 'profile-fit-english', raw: unknown) => {
+    const question = getNextOnboardingQuestion(profileRef.current, UNKNOWN_REQUIREMENTS, step);
+    if (!question) {
+      setError('');
+      junoSays(550, openingMessage(profileRef.current, role));
+      return;
+    }
+    const result = applyOnboardingAnswer(profileRef.current, question.id, raw, UNKNOWN_REQUIREMENTS);
+    if (!result.ok) {
+      answeredQuestionRef.current = null;
+      setError(result.error || 'Enter a valid answer.');
+      return;
+    }
+    setError('');
+    setProfile(result.profile);
+    push({ role: 'user', text: result.answer === 'Skip for now' ? 'Skip for now' : result.answer });
+    const nextStep = getNextJourneyStep(result.profile);
+    if (step === 'profile-fit-english' && nextStep !== 'profile-fit-english') {
+      finishProfileFitEnglish(result.profile);
+      return;
+    }
+    junoSays(550, openingMessage(result.profile, role));
+  };
+
   // Adaptive academic qualification details. The same handler covers the
   // primary qualification question and each level-specific follow-up.
   const onQualificationAnswer = (raw: string) => {
+    if (usesConditionalOnboarding(profileRef.current)) {
+      answerOnboardingStep('qualification', raw);
+      return;
+    }
     const field = getNextAcademicQuestion(profile);
     if (!field) {
       setError('');
@@ -1647,39 +1770,7 @@ export function ChatCounsellor({
     push({ role: 'user', text: value });
 
     if (step === 'profile-fit-english') {
-      // Contextual IELTS offer if student needs help or plans to take IELTS/TOEFL
-      if (
-        /(need help|planning)/i.test(value) &&
-        !(nextProfile.unlockedBenefits ?? []).includes('ielts')
-      ) {
-        const ieltsOffer = buildContextualBenefitOffer('ielts', nextProfile);
-        junoSays(650, {
-          role: 'juno',
-          text: ieltsOffer.text,
-          richCard: ieltsOffer.richCard,
-          step: 'benefit-offer-ielts',
-          chips: [
-            { label: ieltsOffer.acceptLabel, value: 'accept' },
-            { label: ieltsOffer.declineLabel, value: 'decline' },
-          ],
-        });
-        return;
-      }
-
-      const reportCard = buildProfileFitReportCard(nextProfile);
-      junoSays(650, {
-        role: 'juno',
-        text:
-          'Your preliminary profile evaluation is ready.\n' +
-          'Based on your responses, here are some options worth exploring.\n\n' +
-          'Would you like a detailed personalised report prepared for your profile?',
-        richCard: reportCard,
-        step: 'profile-fit-result',
-        chips: [
-          { label: 'Yes, Get My Free Profile Evaluation', value: 'get-report' },
-          { label: 'Continue to University Discovery', value: 'continue' },
-        ],
-      });
+      finishProfileFitEnglish(nextProfile);
       return;
     }
 
@@ -1873,6 +1964,13 @@ export function ChatCounsellor({
       setError('');
       return;
     }
+    if (msg.step === 'profile-fit-priorities') {
+      setSelectedPriorities((prev) =>
+        prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value]
+      );
+      setError('');
+      return;
+    }
     const has = profile.services.includes(value);
     const next = has
       ? profile.services.filter((sv) => sv !== value)
@@ -1906,7 +2004,70 @@ export function ChatCounsellor({
       onLocation(selectedLocations.join(', '));
       return;
     }
+    if (msg.step === 'profile-fit-priorities') {
+      if (selectedPriorities.length === 0) {
+        setError('Select at least one priority.');
+        return;
+      }
+      if (currentQuestion?.id !== msg.id || answeredQuestionRef.current === msg.id) return;
+      answeredQuestionRef.current = msg.id;
+      submitPriorities(selectedPriorities);
+      return;
+    }
     onConfirmServices();
+  };
+
+  // Save the selected country priorities and open the dedicated results screen.
+  // The next chat question waits until the student leaves the results screen.
+  const submitPriorities = (values: string[]) => {
+    const priorities = normalizePriorities(values);
+    if (priorities.length === 0) {
+      setError('Select at least one priority.');
+      return;
+    }
+    const nextProfile: StudentProfile = {
+      ...withProfileFitAnswer(profileRef.current, 'priorities', priorities.join(', ')),
+      countryPriorities: priorities,
+    };
+    setProfile(nextProfile);
+    setSelectedPriorities(priorities);
+    setCountryFitPriorities(priorities);
+    setError('');
+    push({ role: 'user', text: `Selected: ${priorities.join(', ')}` });
+    setShowCountryFit(true);
+  };
+
+  // Changing priorities on the results screen re-scores immediately and saves them.
+  const applyCountryPriorities = (values: string[]) => {
+    const priorities = normalizePriorities(values);
+    const nextProfile: StudentProfile = {
+      ...withProfileFitAnswer(
+        profileRef.current,
+        'priorities',
+        priorities.length > 0 ? priorities.join(', ') : 'Not sure yet',
+      ),
+      countryPriorities: priorities,
+    };
+    setProfile(nextProfile);
+    setSelectedPriorities(priorities);
+    setCountryFitPriorities(priorities);
+  };
+
+  const continueAfterCountryFit = () => {
+    setShowCountryFit(false);
+    const current = profileRef.current;
+    if (getNextJourneyStep(current) === 'colleges') {
+      runRecommendations(current);
+      return;
+    }
+    junoSays(600, openingMessage(current, role, 'profile-fit-priorities'));
+  };
+
+  const exploreCountryFromFit = (country: string) => {
+    const nextProfile: StudentProfile = { ...profileRef.current, location: country };
+    setProfile(nextProfile);
+    setShowCountryFit(false);
+    runRecommendations(nextProfile);
   };
 
   const onConfirmServices = (services = profile.services) => {
@@ -1930,18 +2091,22 @@ export function ChatCounsellor({
     if (recommendationsInFlightRef.current) return;
     recommendationsInFlightRef.current = true;
     setLoading(true);
-    getColleges({
-      destination: prof.destination,
-      location: prof.location,
-      level: prof.level,
-      course: prof.course,
-      budget: Number(prof.budget) || 0,
-      marks: academicScorePercent(prof) ?? undefined,
-    })
-      .then((colleges) => {
+    Promise.all([
+      getColleges({
+        destination: prof.destination,
+        location: prof.location,
+        level: prof.level,
+        course: prof.course,
+        budget: Number(prof.budget) || 0,
+        marks: academicScorePercent(prof) ?? undefined,
+      }),
+      loadLiveFxRates(),
+    ])
+      .then(([colleges, fx]) => {
         setLoading(false);
         recommendationsInFlightRef.current = false;
-        const recs = recommend(colleges, prof);
+        const rates = fx?.available ? fx.rates : null;
+        const recs = recommend(colleges, prof, rates);
         onRecommendationsReady?.(recs);
         // When comparing India with abroad, show both sides instead of letting
         // the score sort fill every slot with the cheaper Indian options.
@@ -1959,11 +2124,14 @@ export function ChatCounsellor({
           }
         }
         const countLabel = recs.length === 1 ? '1 university and programme' : `${recs.length} universities and programmes`;
+        const sourceLine = recs.length
+          ? `\n\nData source: ${recs[0].dataSource} · Last updated: ${recs[0].lastUpdated}. Eligibility and cost labels use only API fields. Missing fields show "${INFORMATION_UNAVAILABLE}" and no admission probability is claimed.`
+          : '';
         const headline = recs.length
-          ? recs.length === 1
-            ? `Based on your preferences, here is ${countLabel} worth exploring. You can open its details, check your eligibility and add it to your plan.`
-            : `Based on your preferences, here are ${countLabel} worth exploring. You can explore these universities, compare them and check which ones match your profile.`
-          :           "I couldn't find a university matching those exact filters in the live MeetUniversity data. Try adjusting location or budget with 'Change an answer'.";
+          ? (recs.length === 1
+            ? `Based on your preferences and the live API data, here is ${countLabel} worth exploring. You can open its details, check eligibility and add it to your plan.`
+            : `Based on your preferences and the live API data, here are ${countLabel} worth exploring. Check each programme's eligibility status and cost status before you shortlist.`) + sourceLine
+                    : `No eligible university matched these filters in the live MeetUniversity data. No fallback list was used. Try changing location, budget or pathway with 'Change an answer'.`; 
         junoSays(700, {
           role: 'juno',
           text: introPrefix ? `${introPrefix}\n\n${headline}` : headline,
@@ -1986,7 +2154,7 @@ export function ChatCounsellor({
         }
         junoSays(700, {
           role: 'juno',
-          text: failureText,
+          text: `${failureText} Data source unavailable; no fallback list is used.`,
           step: 'colleges',
           showActions: 'retry',
         });
@@ -2070,6 +2238,7 @@ export function ChatCounsellor({
   // Guest mode: collect details then complete
   const detailsFieldRef = useRef(0);
   const correctionFieldRef = useRef<EditableField | null>(null);
+  const correctionOnboardingRef = useRef<string | null>(null);
 
   const onShowDetailsStep = () => {
     detailsFieldRef.current = 1;
@@ -2176,8 +2345,48 @@ export function ChatCounsellor({
     }
   };
 
+  const askOnboardingValue = (questionId: string) => {
+    const question = getActiveQuestions(profileRef.current, UNKNOWN_REQUIREMENTS)
+      .find((item) => item.id === questionId);
+    if (!question) {
+      setError('That answer is not part of your current pathway.');
+      return;
+    }
+    correctionFieldRef.current = 'onboarding';
+    correctionOnboardingRef.current = questionId;
+    const current = profileRef.current.onboardingAnswers?.[questionId] || 'not set';
+    const chips = question.options && question.options.length > 0
+      ? question.options.map((option) => ({ label: option.label, value: option.value }))
+      : undefined;
+    const input = question.input
+      || (question.allowCustom
+        ? { type: 'text' as const, placeholder: 'Or type your own answer', submitLabel: 'Update' }
+        : undefined);
+    return junoSays(300, {
+      role: 'juno',
+      text: `What should your ${question.label.toLowerCase()} be? Your current answer is ${current}.`,
+      step: 'correction-value',
+      correctionField: 'onboarding',
+      ...(chips ? { chips } : {}),
+      ...(input ? { input } : {}),
+    });
+  };
+
   const askCorrectionValue = (field: EditableField) => {
     correctionFieldRef.current = field;
+    if (field === 'onboarding') {
+      const answered = getAnsweredOnboardingQuestions(profileRef.current, UNKNOWN_REQUIREMENTS);
+      if (answered.length === 0) {
+        setError('There are no profile answers to edit yet.');
+        return;
+      }
+      return junoSays(200, {
+        role: 'juno',
+        text: 'Which profile answer would you like to update?',
+        step: 'correction-onboarding',
+        chips: answered.slice(0, 16).map((question) => ({ label: question.label, value: question.id })),
+      });
+    }
     const currentValue = profile[field];
     const currentAnswer =
       field === 'location'
@@ -2220,10 +2429,12 @@ export function ChatCounsellor({
       { label: 'Course', value: 'course' },
       { label: 'Academic marks', value: 'marks' },
       { label: 'All-in annual budget', value: 'budget' },
+      { label: 'Profile answer (qualification / experience / English)', value: 'onboarding' },
       { label: 'Accommodation', value: 'accommodation' },
     ];
     const options = allOptions.filter(({ value }) => {
       if (value === 'marks') return profile.marks !== '';
+      if (value === 'onboarding') return getAnsweredOnboardingQuestions(profile, UNKNOWN_REQUIREMENTS).length > 0;
       return Boolean(profile[value]);
     });
     junoSays(200, {
@@ -2243,6 +2454,26 @@ export function ChatCounsellor({
       setError(message);
     };
     const nextProfile = { ...profile };
+
+    if (field === 'onboarding') {
+      const questionId = correctionOnboardingRef.current;
+      if (!questionId) return invalid('Choose the profile answer you want to update.');
+      const result = applyOnboardingAnswer(profileRef.current, questionId, rawValue, UNKNOWN_REQUIREMENTS);
+      if (!result.ok) return invalid(result.error || 'Enter a valid answer.');
+      setError('');
+      correctionFieldRef.current = null;
+      correctionOnboardingRef.current = null;
+      setProfile(result.profile);
+      push({ role: 'user', text: `Updated ${result.question.label.toLowerCase()}: ${result.answer}` });
+      if (getNextJourneyStep(result.profile) === 'colleges') {
+        runRecommendations(result.profile, 'Thanks — I’ve updated that answer and refreshed your shortlist.');
+        return;
+      }
+      const followUp = openingMessage(result.profile, role);
+      followUp.text = `Thanks — I’ve updated that answer.${followUp.text ? `\n\n${followUp.text}` : ''}`;
+      junoSays(450, followUp);
+      return;
+    }
 
     if (field === 'destination') {
       const option = matchSpokenChoice(value, [
@@ -2264,7 +2495,10 @@ export function ChatCounsellor({
       if (!option) return invalid('Choose one of the programme levels shown.');
       const nextLevel = option.value as ProgrammeLevel;
       const stageChanged = academicStage(nextLevel) !== academicStage(profile.level);
-      if (stageChanged) {
+      if (usesConditionalOnboarding(profile) && nextLevel !== profile.level) {
+        const rebuilt = resetAcademicsForLevel({ ...nextProfile, level: nextLevel }, nextLevel, UNKNOWN_REQUIREMENTS);
+        Object.assign(nextProfile, rebuilt);
+      } else if (stageChanged) {
         // The old qualification belonged to a different programme level, so
         // ask the correct qualification questions for the new level. Keep
         // unrelated preferences and profile-fit answers.
@@ -2782,6 +3016,11 @@ export function ChatCounsellor({
       correctionFieldRef.current = msg.correctionField ?? correctionFieldRef.current;
       return onCorrectPreference(value);
     }
+    if (msg.step === 'correction-onboarding') {
+      const question = getActiveQuestions(profileRef.current, UNKNOWN_REQUIREMENTS).find((item) => item.id === value);
+      push({ role: 'user', text: question?.label || 'Profile answer' });
+      return askOnboardingValue(value);
+    }
     if (msg.step === 'correction-field') {
       const field = value as EditableField;
       push({ role: 'user', text: EDITABLE_FIELD_LABELS[field] });
@@ -2881,9 +3120,15 @@ export function ChatCounsellor({
       if (getNextJourneyStep(nextProfile) === 'colleges') runRecommendations(nextProfile);
       return;
     }
-    if (msg.step === 'profile-fit-work') return onProfileFitAnswer('workExperience', value, 'profile-fit-work');
+    if (msg.step === 'profile-fit-work') {
+      if (usesConditionalOnboarding(profileRef.current)) return answerOnboardingStep('profile-fit-work', value);
+      return onProfileFitAnswer('workExperience', value, 'profile-fit-work');
+    }
     if (msg.step === 'profile-fit-priorities') return onProfileFitAnswer('priorities', value, 'profile-fit-priorities');
-    if (msg.step === 'profile-fit-english') return onProfileFitAnswer('englishProficiency', value, 'profile-fit-english');
+    if (msg.step === 'profile-fit-english') {
+      if (usesConditionalOnboarding(profileRef.current)) return answerOnboardingStep('profile-fit-english', value);
+      return onProfileFitAnswer('englishProficiency', value, 'profile-fit-english');
+    }
     if (msg.step === 'details-form' && value === 'skip') return onDetailsForm('');
   };
 
@@ -2898,6 +3143,12 @@ export function ChatCounsellor({
     if (msg.step === 'correction-value') {
       correctionFieldRef.current = msg.correctionField ?? correctionFieldRef.current;
       return onCorrectPreference(value);
+    }
+    if (msg.step === 'profile-fit-work') {
+      if (usesConditionalOnboarding(profileRef.current)) return answerOnboardingStep('profile-fit-work', value);
+    }
+    if (msg.step === 'profile-fit-english') {
+      if (usesConditionalOnboarding(profileRef.current)) return answerOnboardingStep('profile-fit-english', value);
     }
     if (msg.step === 'scorecard') return onScorecardManual(value);
     if (msg.step === 'budget') return onBudget(value);
@@ -2967,6 +3218,13 @@ export function ChatCounsellor({
       }
     }
 
+    if (question.multi && question.step === 'profile-fit-priorities') {
+      const matches = matchSpokenChoices(answer, question.chips ?? []).map((c) => c.value);
+      if (matches.length > 0) return dispatch(() => submitPriorities(matches));
+      setError('I couldn’t match that to a priority. Select one or more options above.');
+      return false;
+    }
+
     const choice = matchSpokenChoice(answer, question.chips ?? []);
     if (choice && !question.multi) {
       return dispatch(() => onChip(question, choice.value));
@@ -3028,25 +3286,36 @@ export function ChatCounsellor({
       return n;
     });
 
-  const riskTone = (risk: RiskCategory) =>
-    risk === 'Safe'
-      ? 'emerald'
-      : risk === 'Target'
-      ? 'indigo'
-      : 'amber';
-
   const completedJourneySteps = getCompletedJourneySteps(profile) as string[];
-  // The left panel shows the first planning step that is still open, so inner
-  // steps (specialisation, services) stay inside their parent row.
-  const nextJourneyStep = JOURNEY_PROGRESS_STEPS.find(
-    (step) => !completedJourneySteps.includes(step.key),
-  )?.key ?? 'colleges';
+  const notApplicableJourneySteps = getNotApplicableJourneySteps(profile) as string[];
+  // The left panel shows the real next planning step. Inner steps
+  // (specialisation, services) stay inside their parent row.
+  const actualNextJourneyStep = getNextJourneyStep(profile);
+  const nextJourneyStep =
+    actualNextJourneyStep === 'programme-name' ? 'programme'
+      : actualNextJourneyStep === 'destination-guide' ? 'destination'
+      : JOURNEY_PROGRESS_STEPS.some((step) => step.key === actualNextJourneyStep)
+        ? actualNextJourneyStep
+        : JOURNEY_PROGRESS_STEPS.find((step) => !completedJourneySteps.includes(step.key))?.key ?? 'colleges';
+
+  if (showCountryFit) {
+    return (
+      <CountryFitScreen
+        profile={profile}
+        priorities={countryFitPriorities}
+        onPrioritiesChange={applyCountryPriorities}
+        onExploreCountry={exploreCountryFromFit}
+        onContinue={continueAfterCountryFit}
+      />
+    );
+  }
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[230px_minmax(0,1fr)] xl:grid-cols-[230px_minmax(0,1fr)_250px]">
       <BotFlowPanel
         completedSteps={completedJourneySteps}
         currentStep={nextJourneyStep}
+        notApplicableSteps={notApplicableJourneySteps}
         editableSteps={FLOW_STEP_FIELDS}
         onEditStep={editFlowStep}
       />
@@ -3179,7 +3448,9 @@ export function ChatCounsellor({
                         m.multi &&
                         (m.step === 'location'
                           ? selectedLocations.includes(c.value)
-                          : profile.services.includes(c.value));
+                          : m.step === 'profile-fit-priorities'
+                            ? selectedPriorities.includes(c.value)
+                            : profile.services.includes(c.value));
                       return (
                         <button
                           key={c.value}
@@ -3217,7 +3488,11 @@ export function ChatCounsellor({
                         ? selectedLocations.length > 0
                           ? `Continue (${selectedLocations.length} selected)`
                           : 'Continue'
-                        : 'Continue'}
+                        : m.step === 'profile-fit-priorities'
+                          ? selectedPriorities.length > 0
+                            ? `Continue (${selectedPriorities.length} selected)`
+                            : 'Continue'
+                          : 'Continue'}
                     </button>
                   )}
                 </div>
@@ -3353,7 +3628,9 @@ export function ChatCounsellor({
                     {resultColleges.map((c) => {
                       const rec = m.recommendations?.find((r) => r.college.id === c.id);
                       const displayName = displayUniversityName(c);
-                      const programmeLabel = `${profile.level || c.levels[0] || 'Degree'} in ${profile.course || c.type}${profile.specialization ? ` (${profile.specialization})` : ''}`;
+                      const listedProgramme = rec?.programmeEligibility?.[0]?.programmeName;
+                      const programmeLabel = listedProgramme
+                        || `${profile.level || c.levels[0] || 'Degree'} in ${profile.course || c.type}${profile.specialization ? ` (${profile.specialization})` : ''}`;
                       return (
                         <div
                           key={c.id}
@@ -3386,11 +3663,29 @@ export function ChatCounsellor({
 
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             {rec && (
-                              <Badge tone={riskTone(rec.risk)}>
-                                {rec.risk} · {rec.score}% match
-                              </Badge>
+                              <>
+                                <Badge
+                                  tone={
+                                    rec.eligibilityStatus === 'eligible'
+                                      ? 'emerald'
+                                      : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                                        ? 'amber'
+                                        : 'neutral'
+                                  }
+                                >
+                                  {rec.eligibilityStatus === 'eligible'
+                                    ? 'Eligible (published criteria)'
+                                    : rec.eligibilityStatus === 'potentially_eligible'
+                                      ? 'Potentially eligible'
+                                      : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                                        ? 'Does not meet published requirements'
+                                        : 'Missing eligibility information'}
+                                </Badge>
+                                <Badge tone={rec.budgetStatus === 'above_budget' ? 'amber' : 'neutral'}>
+                                  {rec.budgetStatusLabel}
+                                </Badge>
+                              </>
                             )}
-                            <Badge tone="neutral">Illustrative</Badge>
                           </div>
 
                           <dl className="mt-2.5 space-y-1 text-[11px] text-neutral-600">
@@ -3401,15 +3696,21 @@ export function ChatCounsellor({
                               <dd className="font-medium text-neutral-700">{formatFees(c)}</dd>
                             </div>
                             <div>
-                              <dt className="inline text-neutral-400">Admission: </dt>
-                              <dd className="inline">{c.admission}</dd>
+                              <dt className="inline text-neutral-400">Eligibility: </dt>
+                              <dd className="inline">{rec?.eligibilitySummary || INFORMATION_UNAVAILABLE}</dd>
                             </div>
-                            {c.applicationDeadline && (
-                              <div>
-                                <dt className="inline text-neutral-400">Deadlines: </dt>
-                                <dd className="inline">{c.applicationDeadline}</dd>
-                              </div>
-                            )}
+                            <div>
+                              <dt className="inline text-neutral-400">Living costs: </dt>
+                              <dd className="inline">{INFORMATION_UNAVAILABLE}</dd>
+                            </div>
+                            <div>
+                              <dt className="inline text-neutral-400">Deadlines: </dt>
+                              <dd className="inline">{c.applicationDeadline || INFORMATION_UNAVAILABLE}</dd>
+                            </div>
+                            <div>
+                              <dt className="inline text-neutral-400">Data: </dt>
+                              <dd className="inline">{rec ? `${rec.dataSource} · updated ${rec.lastUpdated}` : c.source}</dd>
+                            </div>
                           </dl>
 
                           <div className="mt-2.5 flex items-center justify-between border-t border-neutral-100 pt-2 text-xs">
@@ -3418,12 +3719,24 @@ export function ChatCounsellor({
                             ) : (
                               <span />
                             )}
-                            <button
-                              onClick={() => onOpenDetails(c)}
-                              className="shrink-0 font-medium text-indigo-600 hover:underline"
-                            >
-                              View details <ArrowUpRight className="inline size-3" />
-                            </button>
+                            <span className="flex shrink-0 items-center gap-2">
+                              {c.sourceUrl && c.sourceUrl !== '#' && (
+                                <a
+                                  href={c.sourceUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-medium text-indigo-600 hover:underline"
+                                >
+                                  Official page <ArrowUpRight className="inline size-3" />
+                                </a>
+                              )}
+                              <button
+                                onClick={() => onOpenDetails(c)}
+                                className="font-medium text-indigo-600 hover:underline"
+                              >
+                                View details
+                              </button>
+                            </span>
                           </div>
                         </div>
                       );

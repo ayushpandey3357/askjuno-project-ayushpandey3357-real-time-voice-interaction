@@ -1,4 +1,4 @@
-import { countryKeyFromLocation, livingPerYearFor } from './lib/destinationCost.ts';
+import { convertToINR, getLiveFxRates } from './lib/fx.ts';
 
 // ============================================================================
 // ASK JUNO — mock data layer (fallback when live APIs are unavailable)
@@ -285,24 +285,20 @@ export const SERVICES: ServiceOption[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// FX rates (approximate, for budget comparison in INR)
+// Live FX conversion (loaded from /api/fx/rates; no hardcoded rates)
 // ---------------------------------------------------------------------------
-export const FX_TO_INR: Record<string, number> = {
-  INR: 1,
-  USD: 84,
-  GBP: 105,
-  EUR: 92,
-  CAD: 61,
-  AUD: 55,
-};
-
 export function feeInINR(c: College): number {
-  return c.annualFees * (FX_TO_INR[c.currency] ?? 1);
+  if (c.currency === 'INR') return c.annualFees;
+  return convertToINR(c.annualFees, c.currency, getLiveFxRates()) ?? 0;
 }
 
-/** Estimated all-in annual cost in INR: tuition + illustrative living costs. */
+/**
+ * Annual cost in INR. Living costs are not returned by the connected APIs, so
+ * this is the listed tuition converted with live rates. A full all-in total is
+ * shown as "Information currently unavailable." in recommendation UI.
+ */
 export function annualCostINR(c: College): number {
-  return feeInINR(c) + livingPerYearFor(countryKeyFromLocation(c.country), c.currency);
+  return feeInINR(c);
 }
 
 

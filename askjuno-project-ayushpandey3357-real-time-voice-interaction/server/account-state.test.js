@@ -118,3 +118,24 @@ test('keeps adaptive academic qualification details in account snapshots', () =>
     bachelorDegreeName: 'B.Tech',
   });
 });
+
+test('merges missing questionnaire answers into an existing account without overwriting saved answers', () => {
+  const existing = {
+    profile: {
+      onboardingAnswers: { bachelorStatus: 'Graduated', englishTest: 'IELTS' },
+      academicDetails: { graduationYear: '2024', bachelorPercentage: '7.5 CGPA' },
+    },
+  };
+  const guest = {
+    profile: {
+      onboardingAnswers: { bachelorStatus: 'Pursuing', englishTest: 'TOEFL', bachelorPercentage: '8.2 CGPA' },
+      academicDetails: { graduationYear: '2026', bachelorPercentage: '8.2 CGPA', greGmatStatus: 'Not taken yet' },
+    },
+  };
+  const merged = mergeAccountState(existing, guest);
+  assert.equal(merged.profile.onboardingAnswers.bachelorStatus, 'Graduated');
+  assert.equal(merged.profile.onboardingAnswers.englishTest, 'IELTS');
+  assert.equal(merged.profile.onboardingAnswers.bachelorPercentage, '8.2 CGPA');
+  assert.equal(merged.profile.academicDetails.graduationYear, '2024');
+  assert.equal(merged.profile.academicDetails.greGmatStatus, 'Not taken yet');
+});

@@ -94,7 +94,7 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
-      className={`${variants[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 ${variants[variant]} ${className}`}
     >
       {children}
     </button>

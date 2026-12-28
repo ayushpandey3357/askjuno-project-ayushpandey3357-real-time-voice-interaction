@@ -113,11 +113,15 @@ export function applyFilters(
       if (!matches && !includeIndiaForCompare) return false;
     }
 
-    // level
-    if (level && level !== 'Other' && !c.levels.includes(level)) {
-      if (!(level === 'MBA' && c.levels.includes("Master's") && c.courses.includes('Management'))) {
-        return false;
-      }
+    // level. MBA requires a verified MBA-titled postgraduate programme row.
+    if (level === 'MBA') {
+      const hasVerifiedMba = (c.courseDetails || []).some((course) =>
+        /\bMBA\b|master of business administration/i.test(String(course.name || '')) &&
+        (course.level === "Master's" || course.level === 'MBA'),
+      );
+      if (!hasVerifiedMba) return false;
+    } else if (level && level !== 'Other' && !c.levels.includes(level)) {
+      return false;
     }
 
     // course

@@ -75,7 +75,7 @@ test('destination branching supports India, abroad, both, and not-sure guidance'
 
 test('selected discovery answers unlock useful context with illustrative cost and duration caveats', () => {
   const abroad = { ...profile, destination: 'Abroad' as const, location: 'UK' };
-  assert.match(getContextualInsight('location', abroad), /not a representative or current country cost range|no live admissions or visa-policy check/i);
+  assert.match(getContextualInsight('location', abroad), /Information currently unavailable/i);
   assert.match(getContextualInsight('programme', { ...abroad, level: "Master's" }), /1–2 years/);
   assert.match(getContextualInsight('programme', { ...abroad, level: "Master's" }), /illustrative guide/i);
   assert.match(getContextualInsight('course', { ...profile, course: 'Computer Science' }), /AI|cybersecurity/i);
@@ -235,7 +235,8 @@ test('destination context keeps an Abroad choice international', () => {
 
 test('country insight delivers highlights without static comparison table', () => {
   const aus = buildCountryInsightPayload('Australia');
-  assert.match(aus.text, /Globally recognised universities/);
+  assert.match(aus.text, /Information currently unavailable/i);
+  assert.match(aus.text, /MeetUniversity/);
   assert.equal((aus as { richCard?: unknown }).richCard, undefined);
 });
 
@@ -258,13 +259,13 @@ test('location display keeps India, Abroad and Both selections distinct', () => 
 
 test('Both-country insight treats an Indian region as India, not as an international country', () => {
   const both = buildCountryInsightPayload('USA, West');
-  assert.match(both.text, /The USA offers/);
+  assert.match(both.text, /live programme availability/i);
   assert.match(both.text, /I will use USA \+ India · West as we shape your options/);
 
   assert.equal(both.text.includes('USA, West'), false);
 
   const reversed = buildCountryInsightPayload('West, USA');
-  assert.match(reversed.text, /The USA offers/);
+  assert.match(reversed.text, /live programme availability/i);
 
 
   const bothProfile = {
@@ -306,8 +307,8 @@ test('location normalization and display cover India, Abroad, Both, regions and 
   assert.equal(primaryAbroadLocation('West'), '');
 
   const multiCountry = buildCountryInsightPayload('USA, UK');
-  assert.match(multiCountry.text, /The USA offers/);
-  assert.match(multiCountry.text, /The UK is known/);
+  assert.match(multiCountry.text, /live programme availability/i);
+  assert.match(multiCountry.text, /Information currently unavailable/i);
 });
 
 test('course insight, interest evaluation, budget breakdown, and profile-fit report deliver structured value', () => {
@@ -321,8 +322,9 @@ test('course insight, interest evaluation, budget breakdown, and profile-fit rep
     location: 'Germany',
     budget: 1500000,
   });
-  assert.match(budgetCard.title, /Germany/);
-  assert.match(budgetCard.items?.[0]?.value ?? '', /public universities/i);
+  assert.match(budgetCard.title, /Abroad/);
+  assert.match(budgetCard.items?.[0]?.value ?? '', /Information currently unavailable/i);
+  assert.match(budgetCard.items?.[1]?.value ?? '', /no connected API returns living costs/i);
 
   const fitCard = buildProfileFitReportCard({
     ...profile,

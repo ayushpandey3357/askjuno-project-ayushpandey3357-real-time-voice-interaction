@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, verifyToken, isValidEmail } from './auth.js';
 import { recommend } from './catalog.js';
-import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName } from './portal.js';
+import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName, fetchCountryFitData, fetchPortalUniversityResults, derivePortalProgrammeRequirements } from './portal.js';
+import { fetchFxRates } from './fx.js';
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
 import { aiEnabled, buildBudgetNarrative } from './ai.js';
@@ -886,6 +887,112 @@ app.get('/api/portal/suggest', guestSearchGuard((req) => {
   res.json({ success: true, enabled: true, items });
 }));
 
+// Server-side paginated university results for the questionnaire conclusion page.
+// Reuses the same MeetUniversity client/credentials; the browser only receives
+// one page and never the entire catalogue.
+app.get('/api/portal/university-results', wrap(async (req, res) => {
+  const clean = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+  if (!portalEnabled()) {
+    return res.json({
+      success: true,
+      enabled: false,
+      available: false,
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      totalPages: 0,
+      error: 'MeetUniversity is not configured, so live university results are unavailable.',
+    });
+  }
+  const destination = clean(req.query.destination, 20);
+  const profile = {
+    destination: ['India', 'Abroad', 'Both'].includes(destination) ? destination : '',
+    location: clean(req.query.location, 200),
+    level: clean(req.query.level, 30),
+    course: clean(req.query.course, 80),
+  };
+  const options = {
+    country: clean(req.query.country, 100),
+    programme: clean(req.query.programme, 120),
+    tuitionMin: Number(req.query.tuitionMin) || undefined,
+    tuitionMax: Number(req.query.tuitionMax) || undefined,
+    sort: clean(req.query.sort, 30),
+    page: Number(req.query.page) || 1,
+    pageSize: Number(req.query.pageSize) || 10,
+  };
+  try {
+    let fx = null;
+    if (options.tuitionMin || options.tuitionMax || options.sort === 'tuition_asc' || options.sort === 'tuition_desc') {
+      fx = await fetchFxRates();
+      if (!fx?.available) {
+        return res.status(503).json({
+          success: false,
+          code: 'fx_unavailable',
+          error: 'Live exchange rates are unavailable, so tuition filters and tuition sorting cannot run. Retry or remove the tuition filter.',
+        });
+      }
+    }
+    const result = await fetchPortalUniversityResults(profile, { ...options, fxRates: fx?.rates || null });
+    res.json({
+      success: true,
+      enabled: true,
+      available: true,
+      source: 'MeetUniversity',
+      updatedAt: new Date().toISOString(),
+      ...result,
+    });
+  } catch (error) {
+    console.warn('[portal] university results unavailable:', error.message);
+    res.json({
+      success: true,
+      enabled: true,
+      available: false,
+      items: [],
+      total: 0,
+      page: options.page,
+      pageSize: options.pageSize,
+      totalPages: 0,
+      error: 'MeetUniversity is unavailable right now. Retry to load live university results.',
+    });
+  }
+}));
+
+// Programme requirement flags derived only from live API rows. Missing fields
+// stay null so the onboarding engine uses general pathway rules.
+app.get('/api/portal/programme-requirements', wrap(async (req, res) => {
+  const clean = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+  if (!portalEnabled()) {
+    return res.json({ success: true, enabled: false, available: false, requirements: null });
+  }
+  const destination = clean(req.query.destination, 20);
+  const profile = {
+    destination: ['India', 'Abroad', 'Both'].includes(destination) ? destination : '',
+    location: clean(req.query.location, 200),
+    level: clean(req.query.level, 30),
+    course: clean(req.query.course, 80),
+  };
+  try {
+    const colleges = await fetchPortalColleges(profile);
+    res.json({
+      success: true,
+      enabled: true,
+      available: true,
+      source: 'MeetUniversity',
+      requirements: derivePortalProgrammeRequirements(colleges),
+    });
+  } catch (error) {
+    console.warn('[portal] programme requirements unavailable:', error.message);
+    res.json({
+      success: true,
+      enabled: true,
+      available: false,
+      requirements: null,
+      error: 'Programme requirement data is unavailable right now. General pathway questions are used.',
+    });
+  }
+}));
+
 app.get('/api/portal/universities', guestSearchGuard((req) => Boolean(typeof req.query.q === 'string' && req.query.q.trim())), wrap(async (req, res) => {
   if (!portalEnabled()) return res.json({ success: true, enabled: false, items: [] });
   const params = {};
@@ -932,6 +1039,88 @@ app.get('/api/portal/lookups/:type', wrap(async (req, res) => {
   } catch (error) {
     console.warn('[portal] lookup unavailable:', error.message);
     return res.json({ success: true, enabled: true, available: false, items: [] });
+  }
+}));
+
+// Live exchange rates (INR base) from open.er-api.com. No hardcoded rates.
+app.get('/api/fx/rates', wrap(async (_req, res) => {
+  const fx = await fetchFxRates();
+  res.json({ success: true, ...fx });
+}));
+
+// Country-fit facts for the onboarding comparison screen. This route only
+// aggregates existing MeetUniversity data and the live Scholarship Engine
+// country summary; scoring stays in src/lib/countryRecommendation.ts.
+app.get('/api/country-fit/data', wrap(async (req, res) => {
+  const requested = typeof req.query.countries === 'string'
+    ? req.query.countries.split(',').map((item) => item.trim()).filter(Boolean).slice(0, 20)
+    : null;
+  const level = typeof req.query.level === 'string' && req.query.level.trim()
+    ? req.query.level.trim().slice(0, 40)
+    : 'MBA';
+  const course = typeof req.query.course === 'string' && req.query.course.trim()
+    ? req.query.course.trim().slice(0, 80)
+    : 'Management';
+  if (!portalEnabled()) {
+    return res.json({
+      success: true,
+      available: false,
+      countries: [],
+      fx: await fetchFxRates(),
+      error: 'Information currently unavailable.',
+    });
+  }
+
+  async function getScholarshipCounts() {
+    if (!scholarshipEngineEnabled()) return null;
+    try {
+      const rows = await getScholarshipCountries();
+      const counts = {};
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const slug = String(row?.slug || row?.name || '').trim().toLowerCase().replace(/[-_]+/g, ' ');
+        if (!slug) continue;
+        if (Number.isFinite(Number(row?.totalScholarships))) counts[slug] = Number(row.totalScholarships);
+      }
+      return Object.keys(counts).length > 0 ? counts : null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const [data, fx, scholarshipCounts] = await Promise.all([
+      fetchCountryFitData({ countries: requested, level, course, scholarshipCounts: null }),
+      fetchFxRates(),
+      getScholarshipCounts(),
+    ]);
+    const withScholarships = data.map((entry) => {
+      if (!scholarshipCounts) return entry;
+      const keys = [
+        String(entry.country || '').trim().toLowerCase(),
+        String(entry.portalCountry || '').trim().toLowerCase(),
+        ...(String(entry.country || '').toLowerCase() === 'usa' ? ['united states', 'united states of america', 'usa'] : []),
+        ...(String(entry.country || '').toLowerCase() === 'uk' ? ['united kingdom', 'great britain', 'uk'] : []),
+      ];
+      const match = keys.map((key) => scholarshipCounts[key]).find((value) => Number.isFinite(value));
+      return { ...entry, scholarships: Number.isFinite(match) ? { count: match } : entry.scholarships };
+    });
+    res.json({
+      success: true,
+      available: true,
+      source: 'MeetUniversity',
+      fx,
+      updatedAt: new Date().toISOString(),
+      countries: withScholarships,
+    });
+  } catch (error) {
+    console.warn('[portal] country-fit data unavailable:', error.message);
+    res.json({
+      success: true,
+      available: false,
+      countries: [],
+      fx: await fetchFxRates(),
+      error: 'Information currently unavailable.',
+    });
   }
 }));
 

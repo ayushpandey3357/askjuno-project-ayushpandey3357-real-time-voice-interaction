@@ -233,15 +233,23 @@ function RecRow({ rec, onSave, onUnsave }: { rec: Recommendation & { saved: bool
         <div className="flex-1">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-neutral-800">{displayUniversityName(c)}</h3>
-            <Badge tone={rec.risk === 'Safe' ? 'emerald' : rec.risk === 'Target' ? 'indigo' : 'amber'}>{rec.risk}</Badge>
+            <Badge tone={rec.eligibilityStatus === 'eligible' ? 'emerald' : rec.eligibilityStatus === 'does_not_meet_published_requirements' ? 'amber' : 'neutral'}>
+              {rec.eligibilityStatus === 'eligible'
+                ? 'Eligible (published criteria)'
+                : rec.eligibilityStatus === 'potentially_eligible'
+                  ? 'Potentially eligible'
+                  : rec.eligibilityStatus === 'does_not_meet_published_requirements'
+                    ? 'Does not meet published requirements'
+                    : 'Missing eligibility information'}
+            </Badge>
           </div>
           <p className="text-xs text-neutral-500">{c.city}, {c.country} · {c.type}</p>
           {rec.reasons.slice(0, 2).map((r, i) => <p key={i} className="mt-1 text-xs text-neutral-500">✓ {r}</p>)}
         </div>
         <div className="flex items-center gap-3">
           <div className="text-right">
-            <div className="text-lg font-semibold text-indigo-600">{rec.score}</div>
-            <div className="text-[10px] text-neutral-400">fit score</div>
+            <div className="text-xs font-semibold text-indigo-600">{rec.budgetStatusLabel}</div>
+            <div className="text-[10px] text-neutral-400">{rec.matchPercent != null ? `${rec.matchPercent}% verified match` : 'No admission percentage'}</div>
           </div>
           {rec.saved ? (
             <button onClick={onUnsave} className="rounded-full border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:text-rose-600">Saved ✓</button>

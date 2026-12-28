@@ -82,3 +82,32 @@ services:
       # The configured Scholarship Engine account must also be an engine admin.
       - key: SCHOLARSHIP_ADMIN_EMAILS
         sync: false
+      # MeetUniversity (live university, course and country data). Required for
+      # university search, results, country-fit and programme questions.
+      # Set the client id and secret in the Render dashboard.
+      - key: MEETUNIVERSITY_API_URL
+        value: https://cp.meetuniversity.com/api
+      - key: MEETUNIVERSITY_CLIENT_ID
+        sync: false
+      - key: MEETUNIVERSITY_CLIENT_SECRET
+        sync: false
+      - key: MEETUNIVERSITY_TIMEOUT_MS
+        value: 15000
+      - key: MEETUNIVERSITY_CACHE_TTL_MS
+        value: 300000
+      # Live exchange rates (open.er-api.com, INR base). No hardcoded rates.
+      - key: FX_RATES_URL
+        value: https://open.er-api.com/v6/latest/INR
+      - key: FX_CACHE_TTL_MS
+        value: 21600000
+      # Optional AI wording layer. Leave OPENAI_API_KEY empty to disable it.
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: AI_DAILY_LIMIT
+        value: 300
+      - key: AI_IP_LIMIT
+        value: 8
