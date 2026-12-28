@@ -681,9 +681,21 @@ test('global discovery ignores preferred countries and reads every provider page
     [...new Set(first.items.map((college: any) => college.country))].sort(),
     ['Australia', 'Canada', 'Germany', 'United Kingdom', 'United States'],
   );
-  // The preferred country is not sent as a /courses country filter.
-  assert.ok(requests.some((entry) => entry.includes('/courses')));
-  assert.ok(!requests.some((entry) => entry.includes('/courses') && /(?:^|&)country=/.test(entry)));
+  // The preferred country is not the /courses country restriction, but the
+  // provider still needs an explicit, complete country list: an omitted
+  // country is provider-scoped, not global.
+  const courseCountries = requests
+    .filter((entry) => entry.includes('/courses') && !entry.includes('university_id'))
+    .map((entry) => new URL(`https://provider.test${entry}`).searchParams.get('country') || '');
+  assert.ok(courseCountries.length > 0);
+  for (const country of courseCountries) {
+    const requested = country.split(',').map((value) => value.trim()).filter(Boolean);
+    assert.ok(requested.includes('Canada'), 'the preferred country is included');
+    for (const supported of ['United States', 'United Kingdom', 'Germany', 'Australia']) {
+      assert.ok(requested.includes(supported), `${supported} is included in the global query`);
+    }
+    assert.ok(!requested.includes('India'), 'Abroad does not request India in the global course query');
+  }
 });
 
 test('global discovery follows provider pagination instead of stopping at the first page', async () => {

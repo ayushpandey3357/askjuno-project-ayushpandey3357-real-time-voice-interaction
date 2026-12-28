@@ -454,7 +454,7 @@ export function scoreCollege(
     }
   } else if (profile.location === 'Open to suggestions') {
     score += 8;
-    reasons.push('Location left open — results come from the live API without a country filter.');
+    reasons.push('Location left open — results come from the live API without a preferred-country restriction.');
   }
 
   // 3. Tuition vs budget using live FX (max 30).

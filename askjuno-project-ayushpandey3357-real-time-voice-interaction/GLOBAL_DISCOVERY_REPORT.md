@@ -9,8 +9,10 @@ Branch: `arena/b84eccce-askjuno-project-ayushpandey335`
 
 - Added a `scope=global` mode to the existing `GET /api/portal/university-results`
   proxy. Global mode does **not** turn the student's preferred countries into a
-  server-side country filter. It reads one global MeetUniversity course query
-  for the selected level/subject, then ranks preferences on the client.
+  server-side country restriction. It sends the complete live supported-country
+  list (MeetUniversity does not treat an omitted `country` as "every country"),
+  reads the level/subject query across that list, then ranks preferences on the
+  client.
 - Replaced the sequential, fixed five-page course read with a paginated reader
   that:
   - reads page 1 to learn the provider's reported total,
@@ -99,7 +101,7 @@ Covered by `tests/counselling-results.test.ts`:
 
 | Fixture | Records fetched | Unique | Countries | Page behaviour |
 |---|---:|---:|---:|---|
-| Global scope, 30 universities | 30 | 30 | 5 | 1 proxy page at 50/page; no `/courses?country=` filter |
+| Global scope, 30 universities | 30 | 30 | 5 | 1 proxy page at 50/page; `/courses` names every supported country, not only the preferred one |
 | Global scope, 230 universities | 230 | 230 | 2 | Provider reported 5 proxy pages; read `/courses` offsets 0 and 200; first page 50, last page 30 |
 | Global scope, 250 rows but provider reports 2,500 | 250 | 250 | 2 | `complete:false`; `upstreamTotal:2500`; `maxPages:10`; no claim of a complete catalogue |
 
@@ -170,14 +172,16 @@ production coverage.
 3. **University enrichment is capped.** City/ranking enrichment reads
    `/universities` 12×200 = 2,400 records. It does not add or remove courses;
    missing enrichment leaves the course row intact.
-4. **India is read per university id.** The `/courses` list ignores the country
-   parameter, so India is fetched through `university_id` queries (5×200 per
+4. **India is read per university id.** The general `/courses` list is
+   page-capped, so India is fetched through `university_id` queries (5×200 per
    university, concurrency 4). The India university list itself is read 4×200 =
    800 ids. A country with more than 800 listed universities could be
    under-represented.
-5. **Country availability is live.** The supported-country lookup is used for
-   the filtered views; global discovery deliberately sends no country filter
-   and relies on provider rows. No country list is hardcoded.
+5. **Country availability is live and explicit.** The supported-country lookup
+   is used for both filtered and global views. Global discovery sends every
+   supported country, because an omitted `country` is provider-scoped rather
+   than worldwide. No country list is hardcoded, and a failed lookup is reported
+   as an error instead of an empty recommendation set.
 6. **Scholarships.** FindScholarship returns 50 rows/page and is read up to 20
    pages = **1,000 open awards with a deadline in the next 365 days**. The
    Scholarship Engine fallback reads at most 250 destination-country endpoints.
@@ -220,7 +224,7 @@ Targeted suites:
 ## 5. Files
 
 - `server/portal.js` — global scope, concurrent bounded paging, partial metadata,
-  cache key isolation, no country lookup for global queries.
+  cache key isolation, explicit supported-country list for global queries.
 - `server/index.js` — forwards `scope=global`.
 - `server/scholarships.js` — wider FindScholarship paging and full country sweep.
 - `src/lib/universityDiscovery.ts` — all-page client loader, cache, dedupe,

@@ -776,10 +776,10 @@ async function fetchCoursesRaw(params) {
   return (await fetchCoursesRawWithMeta(params)).rows;
 }
 
-// MeetUniversity's /courses list ignores the country parameter and the server
-// stops after MAX_PAGES. Courses read through /courses?university_id=<id> are
-// country-accurate, so for a small country such as India read each live
-// university's courses by id instead of losing them behind the global page cap.
+// MeetUniversity's general /courses read stops after MAX_PAGES, so a small
+// country such as India can sit beyond the page cap even when its rows exist.
+// Courses read through /courses?university_id=<id> are scoped to that
+// university, so India is read by id instead of being lost behind the cap.
 async function fetchCoursesForUniversities(universityIds) {
   const queue = [...new Set(universityIds.map((id) => cleanUniversityId(id)).filter(Boolean))];
   const rows = [];
@@ -907,15 +907,29 @@ async function loadPortalColleges(profile = {}, options = {}) {
   // Country availability comes from the portal itself. Fetch the live list so
   // unsupported countries are never requested or shown. If the portal cannot
   // provide it, no international country is requested.
-  // A global query has no country filter, so it does not need the country
-  // lookup; avoid an unrelated upstream call.
-  const supportedCountries = globalDiscovery
-    ? []
-    : await fetchSupportedPortalCountries().catch(() => []);
+  const supportedCountries = await fetchSupportedPortalCountries().catch(() => []);
+
+  // MeetUniversity treats an omitted `country` as an implicit country scope
+  // (it does not mean "every country"). Sending no country is therefore not a
+  // global query: it can return only one country's rows, which an Abroad
+  // profile then removes entirely. Global discovery must still name every
+  // supported country explicitly; it only stops honouring the student's
+  // preferred-country answer as a restriction (ranking still uses it later).
+  const globalCountryFilter = mapPortalCountryFilter(
+    profile.destination,
+    '',
+    supportedCountries,
+  );
+  if (globalDiscovery && profile.destination !== 'India' && !globalCountryFilter) {
+    throw httpError(
+      503,
+      'MeetUniversity country availability could not be loaded, so global university results cannot be fetched. Retry in a moment.',
+    );
+  }
 
   const params = {
     country: globalDiscovery
-      ? ''
+      ? globalCountryFilter
       : mapPortalCountryFilter(profile.destination, profile.location, supportedCountries),
     level: LEVEL_TO_PORTAL[profile.level] || '',
     subject: (profile.course && profile.course !== 'Other') ? profile.course : '',
@@ -925,21 +939,16 @@ async function loadPortalColleges(profile = {}, options = {}) {
   if (profile.destination === 'India') {
     params.country = ['India'];
   }
-  // Global discovery deliberately drops the country restriction. The provider
-  // ignores /courses?country= anyway, so this is the complete global row set
-  // for the selected level and subject, not a preferred-country subset.
-  if (globalDiscovery && profile.destination !== 'India') {
-    params.country = '';
-  }
 
   // Cache key covers every input that changes the result set. In global mode
-  // the preferred-country/location text must not create duplicate catalogues.
+  // the full supported-country list is part of the key, while the preferred
+  // location text is deliberately excluded so it cannot split the catalogue.
   const key = JSON.stringify({
     globalDiscovery,
     destination: profile.destination || '',
     level: profile.level || '',
     course: profile.course || '',
-    country: globalDiscovery ? '' : (params.country || ''),
+    country: params.country || '',
     portalLevel: params.level || '',
     subject: params.subject || '',
   });
@@ -963,10 +972,9 @@ async function loadPortalColleges(profile = {}, options = {}) {
   // Query the portal with the selected subject. Do not silently retry with an
   // empty subject: that would mix unrelated programmes into the result. An
   // empty result means no matching courses, which is reported as such.
-  // MeetUniversity's /courses list ignores the country filter, so an India-only
-  // request would read the global page-capped rows and wrongly return zero.
-  // Read India's live universities' courses by id instead; for Both, merge them
-  // with the international result set.
+  // The general /courses read is page-capped, so India's rows can sit beyond
+  // the cap. Read India's live universities' courses by id instead; for Both,
+  // merge them with the international result set.
   let coursePage;
   let indiaPage = null;
   const courseOptions = { maxPages: globalDiscovery ? DISCOVERY_MAX_PAGES : MAX_PAGES };
