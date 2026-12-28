@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth, verifyToken, isValidEmail } from './auth.js';
 import { recommend } from './catalog.js';
-import { fetchPortalColleges, portalEnabled, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName, fetchCountryFitData, fetchPortalUniversityResults, derivePortalProgrammeRequirements } from './portal.js';
+import { fetchPortalColleges, portalEnabled, portalConfigStatus, portalHealth, resolveCollegeById, searchPortal, suggestPortal, fetchPortalUniversitiesPage, fetchPortalUniversityById, fetchPortalCourseById, fetchLookup, displayUniversityName, fetchCountryFitData, fetchPortalUniversityResults, derivePortalProgrammeRequirements } from './portal.js';
 import { fetchFxRates } from './fx.js';
 import { deliverReportEmail, deliverConversationPdf, deliverAuthEmail, buildReportCSV } from './mailer.js';
 import { defaultAccountState, mergeAccountState, normalizeAccountState } from './account-state.js';
@@ -399,14 +399,35 @@ const upload = multer({
 // ---------------------------------------------------------------------------
 // Health
 // ---------------------------------------------------------------------------
-app.get('/api/health', (_req, res) => {
-  res.json({
+app.get('/api/health', wrap(async (req, res) => {
+  const config = portalConfigStatus();
+  const body = {
     ok: true,
     mode: EMAIL_MODE,
     time: new Date().toISOString(),
     portal: portalEnabled() ? 'configured' : 'disabled',
+    portalStatus: config.configured ? 'configured' : 'missing_configuration',
+    ...(config.configured ? {} : { portalMissing: config.missing }),
+  };
+  // ?deep=1 also checks authentication and API reachability. Default health
+  // stays fast and never calls MeetUniversity.
+  if (req.query.deep === '1') {
+    body.portalDiagnostics = await portalHealth();
+  }
+  res.json(body);
+}));
+
+// Deep portal diagnosis: distinguishes missing configuration, authentication
+// failure, API unavailable and a successful connection. No secrets are returned.
+app.get('/api/health/portal', wrap(async (_req, res) => {
+  const diagnosis = await portalHealth();
+  res.json({
+    ok: true,
+    time: new Date().toISOString(),
+    portal: portalEnabled() ? 'configured' : 'disabled',
+    ...diagnosis,
   });
-});
+}));
 
 // ---------------------------------------------------------------------------
 // AUTH
@@ -902,6 +923,7 @@ app.get('/api/portal/university-results', wrap(async (req, res) => {
       page: 1,
       pageSize: 10,
       totalPages: 0,
+      code: 'portal_not_configured',
       error: 'MeetUniversity is not configured, so live university results are unavailable.',
     });
   }
@@ -944,10 +966,12 @@ app.get('/api/portal/university-results', wrap(async (req, res) => {
     });
   } catch (error) {
     console.warn('[portal] university results unavailable:', error.message);
+    const status = Number(error?.status) || 0;
     res.json({
       success: true,
       enabled: true,
       available: false,
+      code: status === 401 || status === 403 ? 'portal_auth_failed' : 'portal_unavailable',
       items: [],
       total: 0,
       page: options.page,

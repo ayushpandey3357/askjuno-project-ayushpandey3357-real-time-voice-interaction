@@ -319,6 +319,21 @@ test('India + West discovery returns portal Indian universities', async () => {
         total: 1,
         items: [
           {
+            id: 111,
+            name: 'Mumbai Institute of Technology',
+            country: 'India',
+            state: 'Maharashtra',
+            cities: ['Mumbai'],
+            course_count: 1,
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
             id: 31,
             name: 'B.Tech Computer Science',
             level: 'UG',
@@ -381,6 +396,41 @@ test('Both + USA + West discovery returns US and Indian universities with real n
               cities: ['Boston'],
             },
           },
+          {
+            id: 33,
+            name: 'B.Tech Computer Science',
+            level: 'UG',
+            subject: 'Computer Science',
+            university: {
+              id: 113,
+              name: 'Mumbai Institute of Technology',
+              country: 'India',
+              state: 'Maharashtra',
+              cities: ['Mumbai'],
+            },
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [
+          {
+            id: 113,
+            name: 'Mumbai Institute of Technology',
+            country: 'India',
+            state: 'Maharashtra',
+            cities: ['Mumbai'],
+            course_count: 1,
+          },
+        ],
+      },
+    },
+    {
+      body: {
+        total: 1,
+        items: [
           {
             id: 33,
             name: 'B.Tech Computer Science',
@@ -663,8 +713,9 @@ test('successful retry after earlier failure', async () => {
   mockFetch([
     { body: { access_token: 'tok', expires_in: 3600 } },
     { body: { items: [{ name: 'India' }] } },
+    { body: { total: 1, items: [{ id: 1, name: 'Uni A', country: 'India', cities: ['Delhi'], course_count: 1 }] } },
     { body: { total: 1, items: [{ id: 1, name: 'MSc Test', level: 'PG', subject: 'Management', university: { id: 1, name: 'Uni A', country: 'India', cities: ['Delhi'] }, tuition: { amount: 1000, currency: 'USD' } }] } },
-    { body: { total: 0, items: [] } },
+    { body: { total: 1, items: [{ id: 1, name: 'Uni A', country: 'India', cities: ['Delhi'] }] } },
   ]);
   const colleges = await fetchPortalColleges({ destination: 'India' });
   assert.equal(colleges.length, 1);

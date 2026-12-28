@@ -78,6 +78,18 @@ Open `https://askjuno-api.onrender.com/api/health`. It must answer:
 { "ok": true, "mode": "mock", "time": "..." }
 ```
 
+The health answer also shows `portal: "configured"` or `"disabled"`, and
+`portalStatus: "missing_configuration"` with `portalMissing` when the
+MeetUniversity variables are not set. For a live portal check, open
+`https://askjuno-api.onrender.com/api/health/portal` (or `/api/health?deep=1`).
+It reports `state` as `missing_configuration`, `auth_failed`, `api_unavailable`
+or `connected`. It never returns credential values or tokens.
+
+If `portal` is `disabled`, set `MEETUNIVERSITY_CLIENT_ID` and
+`MEETUNIVERSITY_CLIENT_SECRET` on the Render service and redeploy. The
+university results page then loads live records; until then it shows an
+unavailable message, not an empty result list.
+
 Then open `https://askjuno-api.onrender.com/api/scholarships`. With the engine
 values set, this imports the engine's countries and scholarships and returns
 them. Without engine values it returns the seeded sample rows.

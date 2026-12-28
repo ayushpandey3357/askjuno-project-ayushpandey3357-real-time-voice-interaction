@@ -21,6 +21,8 @@ const TIMEOUT_MS = Number(process.env.MEETUNIVERSITY_TIMEOUT_MS) || 15000;
 const CACHE_TTL_MS = Number(process.env.MEETUNIVERSITY_CACHE_TTL_MS) || 5 * 60 * 1000;
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 5;
+const INDIA_COUNTRY = 'India';
+const UNIVERSITY_COURSE_CONCURRENCY = 4;
 const MBA_NAME_PATTERN = /\bMBA\b|master of business administration/i;
 
 export const UNIVERSITY_NAME_UNAVAILABLE = 'University name unavailable';
@@ -475,8 +477,11 @@ function toTuition(raw) {
   };
 }
 
-export function mapPortalCourses(items) {
+export function mapPortalCourses(items, { courseLimit = 40 } = {}) {
   if (!Array.isArray(items)) return [];
+  const limit = courseLimit === Infinity
+    ? Infinity
+    : (Number.isFinite(Number(courseLimit)) && Number(courseLimit) >= 0 ? Number(courseLimit) : 40);
 
   const groups = new Map();
   for (const course of items) {
@@ -526,8 +531,11 @@ export function mapPortalCourses(items) {
     const ielts = toIelts(course.ielts);
     if (!group.ielts && ielts) group.ielts = ielts;
 
-    if (name && group.courses.size < 40) {
-      const courseKey = `${name.toLowerCase()}|${level || ''}`;
+    const displayName = name.slice(0, 120);
+    if (displayName && group.courses.size < limit) {
+      // Dedupe on the displayed name so two long API names that look identical
+      // in the table never appear as duplicate rows.
+      const courseKey = `${displayName.toLowerCase()}|${level || ''}`;
       if (!group.courses.has(courseKey)) {
         const duration = toDuration(course.duration ?? course.duration_months);
         const applicationFee = toTuition(course.application_fee);
@@ -547,7 +555,7 @@ export function mapPortalCourses(items) {
         const workExperienceRequirement = firstText(course.workExperienceRequirement, course.work_experience_requirement, course.workExperience);
         const entranceExams = firstText(course.entranceExams, course.entrance_exams, course.entranceExam);
         group.courses.set(courseKey, {
-          name: name.slice(0, 120),
+          name: displayName,
           ...(portalCourseId ? { portalCourseId } : {}),
           ...(subject ? { subject: subject.slice(0, 120) } : {}),
           ...(level ? { level } : {}),
@@ -696,6 +704,88 @@ async function fetchCoursesRaw(params) {
   return (await fetchCoursesRawWithMeta(params)).rows;
 }
 
+// MeetUniversity's /courses list ignores the country parameter and the server
+// stops after MAX_PAGES. Courses read through /courses?university_id=<id> are
+// country-accurate, so for a small country such as India read each live
+// university's courses by id instead of losing them behind the global page cap.
+async function fetchCoursesForUniversities(universityIds) {
+  const queue = [...new Set(universityIds.map((id) => cleanUniversityId(id)).filter(Boolean))];
+  const rows = [];
+  let expected = 0;
+  const worker = async () => {
+    while (queue.length > 0) {
+      const id = queue.shift();
+      let got = 0;
+      let uniTotal = null;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const data = await authorizedGet('/courses', {
+          university_id: id,
+          limit: PAGE_LIMIT,
+          offset: page * PAGE_LIMIT,
+          sort: 'name',
+        });
+        const items = Array.isArray(data?.items) ? data.items : [];
+        rows.push(...items);
+        got += items.length;
+        const total = Number(data?.total);
+        if (Number.isFinite(total) && total >= 0) uniTotal = total;
+        if (items.length < PAGE_LIMIT) break;
+        if (uniTotal != null && got >= uniTotal) break;
+      }
+      expected += uniTotal != null ? uniTotal : got;
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(UNIVERSITY_COURSE_CONCURRENCY, queue.length) }, () => worker()),
+  );
+  return {
+    rows,
+    upstreamTotal: expected,
+    fetchedCourses: rows.length,
+    complete: rows.length >= expected,
+  };
+}
+
+function dedupeCourseRows(rows) {
+  const seen = new Set();
+  const unique = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const id = row.id != null && String(row.id).trim() ? String(row.id).trim() : '';
+    const university = courseUniversity(row);
+    const key = id
+      ? `id:${id}`
+      : `${cleanUniversityId(university.id) || cleanUniversityName(university)}|${String(row.name || '').trim().toLowerCase()}|${String(row.level || '').trim()}|${String(row.subject || '').trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  return unique;
+}
+
+let indiaCoursesCache = null; // { expiresAt, value }
+let indiaCoursesPromise = null;
+async function fetchIndiaCourses() {
+  if (indiaCoursesCache && Date.now() < indiaCoursesCache.expiresAt) {
+    return indiaCoursesCache.value;
+  }
+  if (indiaCoursesPromise) return indiaCoursesPromise;
+  indiaCoursesPromise = (async () => {
+    try {
+      const universities = await fetchCountryUniversities(INDIA_COUNTRY);
+      const ids = (Array.isArray(universities.items) ? universities.items : []).map((uni) => uni?.id);
+      const value = ids.length === 0
+        ? { rows: [], upstreamTotal: 0, fetchedCourses: 0, complete: true }
+        : await fetchCoursesForUniversities(ids);
+      indiaCoursesCache = { expiresAt: Date.now() + CACHE_TTL_MS, value };
+      return value;
+    } finally {
+      indiaCoursesPromise = null;
+    }
+  })();
+  return indiaCoursesPromise;
+}
+
 function courseMatchesSelection(course, profile) {
   const level = String(profile?.level || '').trim();
   const selectedCourse = String(profile?.course || '').trim();
@@ -758,14 +848,37 @@ async function loadPortalColleges(profile = {}) {
     portalLevel: params.level || '',
     subject: params.subject || '',
   });
+  const selectedCountries = params.country
+    ? (Array.isArray(params.country) ? params.country : String(params.country).split(','))
+      .map((s) => toMuCountry(String(s).trim()))
+      .filter(Boolean)
+    : [];
+  const wantsIndia = selectedCountries.includes(INDIA_COUNTRY);
+  const indiaOnly = wantsIndia && selectedCountries.every((country) => country === INDIA_COUNTRY);
+
   const cached = cacheGet(key);
   if (cached && Array.isArray(cached.colleges)) return cached;
 
   // Query the portal with the selected subject. Do not silently retry with an
   // empty subject: that would mix unrelated programmes into the result. An
   // empty result means no matching courses, which is reported as such.
-  const coursePage = await fetchCoursesRawWithMeta(params);
-  let rows = coursePage.rows;
+  // MeetUniversity's /courses list ignores the country filter, so an India-only
+  // request would read the global page-capped rows and wrongly return zero.
+  // Read India's live universities' courses by id instead; for Both, merge them
+  // with the international result set.
+  let coursePage;
+  let indiaPage = null;
+  if (indiaOnly) {
+    coursePage = await fetchIndiaCourses();
+  } else if (wantsIndia) {
+    [coursePage, indiaPage] = await Promise.all([
+      fetchCoursesRawWithMeta(params),
+      fetchIndiaCourses(),
+    ]);
+  } else {
+    coursePage = await fetchCoursesRawWithMeta(params);
+  }
+  let rows = indiaPage ? dedupeCourseRows(coursePage.rows.concat(indiaPage.rows)) : dedupeCourseRows(coursePage.rows);
 
   // Enrich course rows with university cities/ranking from /universities.
   if (rows.length > 0) {
@@ -796,7 +909,13 @@ async function loadPortalColleges(profile = {}) {
     }
   }
 
-  let colleges = mapPortalCourses(rows);
+  // When the student filters by level or programme, keep every matching course
+  // detail. The 40-course display cap must not run before the filter, or a
+  // large university can lose its MBA/PhD rows behind unrelated courses.
+  const hasCourseFilter = Boolean(
+    (profile.level && profile.level !== 'Other') || (profile.course && profile.course !== 'Other'),
+  );
+  let colleges = mapPortalCourses(rows, hasCourseFilter ? { courseLimit: Infinity } : {});
 
   // Keep only the course details that actually match the selected level and
   // programme. Do not present unrelated programmes as exact matches.
@@ -828,13 +947,8 @@ async function loadPortalColleges(profile = {}) {
   }
 
   // Filter by selected countries (course endpoint does not reliably filter).
-  const selected = params.country
-    ? (Array.isArray(params.country) ? params.country : String(params.country).split(','))
-      .map((s) => toMuCountry(String(s).trim()))
-      .filter(Boolean)
-    : [];
-  if (selected.length > 0) {
-    colleges = colleges.filter((college) => selected.includes(toMuCountry(college.country)));
+  if (selectedCountries.length > 0) {
+    colleges = colleges.filter((college) => selectedCountries.includes(toMuCountry(college.country)));
   }
 
   // Destination filter.
@@ -851,15 +965,21 @@ async function loadPortalColleges(profile = {}) {
     colleges = colleges.filter((c) => c.levels.includes(profile.level));
   }
 
-  // Course filter.
+  // Course filter. Check the matching programme rows too: a verified MBA such
+  // as "Healthcare Management" can be categorised as Medical, and must not be
+  // dropped just because its category label does not contain "Management".
   if (profile.course && profile.course !== 'Other') {
-    colleges = colleges.filter((c) => c.courses.some((crs) => crs.toLowerCase().includes(profile.course.toLowerCase())));
+    const selected = profile.course.toLowerCase();
+    colleges = colleges.filter((c) =>
+      (c.courseDetails || []).some((course) => courseMatchesSelection(course, profile))
+      || c.courses.some((crs) => crs.toLowerCase().includes(selected)),
+    );
   }
 
   const meta = {
     upstreamTotal: coursePage.upstreamTotal,
-    fetchedCourses: coursePage.fetchedCourses,
-    complete: coursePage.complete,
+    fetchedCourses: rows.length,
+    complete: Boolean(coursePage.complete) && (!indiaPage || indiaPage.complete),
     maxPages: MAX_PAGES,
     pageLimit: PAGE_LIMIT,
   };
@@ -1647,13 +1767,77 @@ export async function fetchCountryFitData({
   return results;
 }
 
+// ---------------------------------------------------------------------------
+// Portal health diagnostics (safe for unauthenticated health pages)
+// ---------------------------------------------------------------------------
+// Reports only configuration presence and a status code. Credential values,
+// tokens and upstream error bodies are never returned.
+const PORTAL_HEALTH_TTL_MS = 60 * 1000;
+let portalHealthCache = null;
+let portalHealthPromise = null;
+
+export function portalConfigStatus() {
+  const missing = [];
+  if (!BASE_URL) missing.push('api_url');
+  if (!CLIENT_ID) missing.push('client_id');
+  if (!CLIENT_SECRET) missing.push('client_secret');
+  return { configured: missing.length === 0, missing };
+}
+
+export async function portalHealth({ force = false } = {}) {
+  const config = portalConfigStatus();
+  if (!config.configured) {
+    return {
+      state: 'missing_configuration',
+      configured: false,
+      missing: config.missing,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+  if (!force && portalHealthCache && Date.now() < portalHealthCache.expiresAt) {
+    return { ...portalHealthCache.value, cached: true };
+  }
+  if (portalHealthPromise) return portalHealthPromise;
+
+  portalHealthPromise = (async () => {
+    const checkedAt = new Date().toISOString();
+    let value;
+    try {
+      await getAccessToken();
+      await authorizedGet('/lookups/stats', {}, { retry: false });
+      value = { state: 'connected', configured: true, upstreamStatus: 200, checkedAt };
+    } catch (error) {
+      const status = Number.isFinite(Number(error?.status)) ? Number(error.status) : null;
+      const authFailure = status === 401 || status === 403;
+      value = {
+        state: authFailure ? 'auth_failed' : 'api_unavailable',
+        configured: true,
+        upstreamStatus: status,
+        checkedAt,
+      };
+    }
+    portalHealthCache = { expiresAt: Date.now() + PORTAL_HEALTH_TTL_MS, value };
+    return value;
+  })();
+
+  try {
+    return await portalHealthPromise;
+  } finally {
+    portalHealthPromise = null;
+  }
+}
+
 export function resetPortalStateForTests() {
   tokenCache = null;
   tokenPromise = null;
   universitiesCache = null;
   universitiesPromise = null;
+  indiaCoursesCache = null;
+  indiaCoursesPromise = null;
   supportedCountriesCache = null;
   supportedCountriesPromise = null;
+  portalHealthCache = null;
+  portalHealthPromise = null;
   cache.clear();
   countryFitCache.clear();
 }

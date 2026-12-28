@@ -63,19 +63,27 @@ function mockPortal(specs: RowSpec[], options: { reportedTotal?: number; pageLim
     if (url.pathname.endsWith('/courses')) {
       const limit = Number(url.searchParams.get('limit')) || 200;
       const offset = Number(url.searchParams.get('offset')) || 0;
+      const universityId = url.searchParams.get('university_id');
+      const scoped = universityId
+        ? rows.filter((row) => String(row.university.id) === universityId)
+        : rows;
       return new Response(JSON.stringify({
-        total: options.reportedTotal ?? rows.length,
+        total: universityId ? scoped.length : (options.reportedTotal ?? scoped.length),
         limit,
         offset,
-        items: rows.slice(offset, offset + limit),
+        items: scoped.slice(offset, offset + limit),
       }), { status: 200 });
     }
     if (url.pathname.endsWith('/universities')) {
       const limit = Number(url.searchParams.get('limit')) || 200;
       const offset = Number(url.searchParams.get('offset')) || 0;
+      const country = url.searchParams.get('country');
+      const scoped = country
+        ? universities.filter((uni) => String(uni.country || '').toLowerCase() === country.toLowerCase())
+        : universities;
       return new Response(JSON.stringify({
-        total: universities.length,
-        items: universities.slice(offset, offset + limit),
+        total: scoped.length,
+        items: scoped.slice(offset, offset + limit),
       }), { status: 200 });
     }
     return new Response(JSON.stringify({ items: [] }), { status: 200 });
@@ -338,6 +346,140 @@ test('MBA results exclude rows with missing programme information', async () => 
   assert.deepEqual(result.items, []);
 });
 
+test('MBA + Management + India reads Indian universities by id when /courses ignores country', async () => {
+  const globalRows = [
+    { id: 1, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 1, name: 'US Business School', country: 'United States', cities: ['Boston'] } },
+    { id: 2, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 2, name: 'UK Business School', country: 'United Kingdom', cities: ['London'] } },
+  ];
+  const indiaUniversities = [
+    { id: 9001, name: 'Mumbai Business School', country: 'India', cities: ['Mumbai'], course_count: 2 },
+    { id: 9002, name: 'Delhi Management Institute', country: 'India', cities: ['Delhi'], course_count: 1 },
+  ];
+  const indiaCourses: Record<string, any[]> = {
+    '9001': [
+      { id: 11, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 9001, name: 'Mumbai Business School', country: 'India' } },
+      { id: 12, name: 'MSc Management', level: 'PG', subject: 'Management', university: { id: 9001, name: 'Mumbai Business School', country: 'India' } },
+    ],
+    '9002': [
+      { id: 13, name: 'Master of Business Administration', level: 'PG', subject: 'Business Administration', university: { id: 9002, name: 'Delhi Management Institute', country: 'India' } },
+    ],
+  };
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    requests.push(`${url.pathname}?${url.searchParams.toString()}`);
+    if (url.pathname.endsWith('/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-india-mba', expires_in: 3600 }), { status: 200 });
+    if (url.pathname.endsWith('/lookups/countries')) return new Response(JSON.stringify({ items: COUNTRIES.map((name) => ({ name })) }), { status: 200 });
+    if (url.pathname.endsWith('/universities')) {
+      const country = url.searchParams.get('country');
+      if (country === 'India') {
+        return new Response(JSON.stringify({ total: indiaUniversities.length, items: indiaUniversities }), { status: 200 });
+      }
+      const limit = Number(url.searchParams.get('limit')) || 200;
+      const offset = Number(url.searchParams.get('offset')) || 0;
+      const all = [...globalRows.map((row) => row.university), ...indiaUniversities];
+      return new Response(JSON.stringify({ total: all.length, items: all.slice(offset, offset + limit) }), { status: 200 });
+    }
+    if (url.pathname.endsWith('/courses')) {
+      const universityId = url.searchParams.get('university_id');
+      if (universityId) {
+        const scoped = indiaCourses[universityId] || [];
+        return new Response(JSON.stringify({ total: scoped.length, items: scoped }), { status: 200 });
+      }
+      // The upstream list ignores country and reports a much larger global total.
+      return new Response(JSON.stringify({ total: 13608, items: globalRows }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+  }) as any;
+  resetPortalStateForTests();
+  const profile = { destination: 'India', location: 'Open to suggestions', level: 'MBA', course: 'Management' };
+  const result = await fetchPortalUniversityResults(profile, { page: 1, pageSize: 10 });
+  assert.equal(result.total, 2);
+  assert.deepEqual(result.items.map((college: any) => college.name).sort(), ['Delhi Management Institute', 'Mumbai Business School']);
+  assert.ok(result.items.every((college: any) => college.country === 'India'));
+  for (const college of result.items) {
+    for (const course of college.courseDetails || []) {
+      assert.match(course.name, /\bMBA\b|master of business administration/i);
+    }
+  }
+  assert.equal(result.dataset.complete, true);
+  assert.equal(requests.some((entry) => entry.includes('/courses') && !entry.includes('university_id')), false);
+
+  const countryFiltered = await fetchPortalUniversityResults(profile, { country: 'India', page: 1, pageSize: 10 });
+  assert.equal(countryFiltered.total, 2);
+
+  const before = requests.length;
+  const noCourse = await fetchPortalUniversityResults(
+    { destination: 'India', location: 'Open to suggestions', level: 'MBA', course: '' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(noCourse.total, 2);
+  const newRequests = requests.slice(before);
+  assert.equal(newRequests.some((entry) => entry.includes('/universities') && entry.includes('country=India')), false);
+  assert.equal(newRequests.some((entry) => entry.includes('/courses')), false);
+});
+
+test('MBA + Management + Both includes Indian and international MBA universities', async () => {
+  const globalRows = [
+    { id: 1, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 1, name: 'US Business School', country: 'United States', cities: ['Boston'] } },
+    { id: 2, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 2, name: 'UK Business School', country: 'United Kingdom', cities: ['London'] } },
+  ];
+  const indiaUniversities = [
+    { id: 9001, name: 'Mumbai Business School', country: 'India', cities: ['Mumbai'], course_count: 2 },
+  ];
+  const indiaCourses = [
+    { id: 11, name: 'MBA', level: 'PG', subject: 'Management', university: { id: 9001, name: 'Mumbai Business School', country: 'India' } },
+    { id: 12, name: 'MSc Management', level: 'PG', subject: 'Management', university: { id: 9001, name: 'Mumbai Business School', country: 'India' } },
+  ];
+  globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-both-mba', expires_in: 3600 }), { status: 200 });
+    if (url.pathname.endsWith('/lookups/countries')) return new Response(JSON.stringify({ items: COUNTRIES.map((name) => ({ name })) }), { status: 200 });
+    if (url.pathname.endsWith('/universities')) {
+      if (url.searchParams.get('country') === 'India') {
+        return new Response(JSON.stringify({ total: indiaUniversities.length, items: indiaUniversities }), { status: 200 });
+      }
+      const all = [...globalRows.map((row) => row.university), ...indiaUniversities];
+      return new Response(JSON.stringify({ total: all.length, items: all }), { status: 200 });
+    }
+    if (url.pathname.endsWith('/courses')) {
+      const universityId = url.searchParams.get('university_id');
+      if (universityId === '9001') return new Response(JSON.stringify({ total: indiaCourses.length, items: indiaCourses }), { status: 200 });
+      if (universityId) return new Response(JSON.stringify({ total: 0, items: [] }), { status: 200 });
+      return new Response(JSON.stringify({ total: 13608, items: globalRows }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+  }) as any;
+  resetPortalStateForTests();
+  const profile = { destination: 'Both', location: 'Open to suggestions', level: 'MBA', course: 'Management' };
+  const result = await fetchPortalUniversityResults(profile, { page: 1, pageSize: 10 });
+  assert.equal(result.total, 3);
+  assert.deepEqual(result.items.map((college: any) => college.country).sort(), ['India', 'United Kingdom', 'United States']);
+  assert.ok(result.items.every((college: any) => (college.courseDetails || []).every((course: any) => /\bMBA\b|master of business administration/i.test(course.name))));
+  assert.equal(result.dataset.complete, false);
+
+  const indiaOnlyFilter = await fetchPortalUniversityResults(profile, { country: 'India', page: 1, pageSize: 10 });
+  assert.deepEqual(indiaOnlyFilter.items.map((college: any) => college.name), ['Mumbai Business School']);
+});
+
+test('MBA without a course or optional specialisation keeps MBA programmes and drops unrelated Master\'s', async () => {
+  mockPortal([
+    { id: 1, university: 'Alpha University', country: 'United States', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 2, university: 'Alpha University', country: 'United States', programme: 'MSc Management', subject: 'Management', level: 'PG' },
+    { id: 3, university: 'Beta University', country: 'United States', programme: 'Master of Business Administration', subject: 'Business', level: 'PG' },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: 'MBA', course: '' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 2);
+  assert.deepEqual(result.items.map((college: any) => college.name).sort(), ['Alpha University', 'Beta University']);
+  for (const college of result.items) {
+    assert.ok((college.courseDetails || []).length > 0);
+    assert.ok(college.courseDetails.every((course: any) => /\bMBA\b|master of business administration/i.test(course.name)));
+  }
+});
+
 test('MBA results return an honest empty page when no MBA exists', async () => {
   mockPortal([
     { id: 1, university: 'Master Only University', country: 'United States', programme: 'MSc Management', subject: 'Management', level: 'PG' },
@@ -425,4 +567,83 @@ test('programme requirements are derived only from API fields and stay null when
   ]);
   assert.equal(notRequired.requiresGmatGre, false);
   assert.equal(notRequired.requiresWorkExperienceForMaster, false);
+});
+
+test('India MBA keeps MBA courses listed after the first 40 courses of a university', async () => {
+  const specs: RowSpec[] = [
+    ...Array.from({ length: 60 }, (_, index) => ({
+      id: 1000 + index,
+      uniId: 9001,
+      university: 'Large Indian University',
+      country: 'India',
+      programme: `MSc Computer Science ${String(index + 1).padStart(2, '0')}`,
+      subject: 'Computer Science',
+      level: 'PG',
+    })),
+    { id: 2001, uniId: 9001, university: 'Large Indian University', country: 'India', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 2002, uniId: 9001, university: 'Large Indian University', country: 'India', programme: 'Executive MBA', subject: 'Management', level: 'PG' },
+  ];
+  const requests = mockPortal(specs);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'India', location: 'Open to suggestions', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  assert.equal(result.items[0].name, 'Large Indian University');
+  assert.deepEqual(
+    result.items[0].courseDetails.map((course: any) => course.name).sort(),
+    ['Executive MBA', 'MBA'],
+  );
+  assert.ok(requests.some((entry) => entry.includes('university_id=9001')));
+});
+
+test('Both results merge India and global rows without duplicates or double counting', async () => {
+  mockPortal([
+    { id: 1, uniId: 1, university: 'US Business School', country: 'United States', programme: 'MBA', subject: 'Management', level: 'PG' },
+    { id: 11, uniId: 9001, university: 'Mumbai Business School', country: 'India', programme: 'MBA', subject: 'Management', level: 'PG' },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Both', location: 'Open to suggestions', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 2);
+  assert.equal(new Set(result.items.map((college: any) => college.id)).size, 2);
+  assert.equal(result.dataset.fetchedCourses, 2);
+});
+
+test('India Management keeps an MBA whose subject category is Medical', async () => {
+  mockPortal([
+    {
+      id: 1,
+      uniId: 1402,
+      university: 'The Apollo University, Chittoor',
+      country: 'India',
+      programme: 'Master of Business Administration (MBA) in Hospital and Healthcare Management',
+      subject: 'Commerce, Business and Administration',
+      level: 'PG',
+    },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'India', location: 'Open to suggestions', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  assert.equal(result.items[0].name, 'The Apollo University, Chittoor');
+  assert.equal(result.items[0].courseDetails.length, 1);
+});
+
+test('long course names that look identical after truncation collapse into one row', async () => {
+  const longBase = 'Graduate Certificate in Business and Management, Leading to International Master of Business Administration specialising';
+  mockPortal([
+    { id: 1, uniId: 7, university: 'Eynesbury College', country: 'Australia', programme: `${longBase} in Finance`, subject: 'Business & Management', level: 'PG' },
+    { id: 2, uniId: 7, university: 'Eynesbury College', country: 'Australia', programme: `${longBase} in Marketing`, subject: 'Business & Management', level: 'PG' },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Australia', level: 'MBA', course: 'Management' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  const names = result.items[0].courseDetails.map((course: any) => course.name);
+  assert.equal(names.length, 1);
+  assert.equal(names[0].length, 120);
 });
