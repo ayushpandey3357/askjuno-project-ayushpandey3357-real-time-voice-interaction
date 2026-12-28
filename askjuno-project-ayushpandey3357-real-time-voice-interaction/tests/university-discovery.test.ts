@@ -147,3 +147,37 @@ test('a failed later page keeps earlier records and reports a partial result', a
   assert.match(result.error, /partial result/i);
   assert.equal(result.dataset.partial, true);
 });
+
+test('preserves provider-reported page failures alongside client page failures', async () => {
+  installFetch((url) => {
+    const page = Number(url.searchParams.get('page')) || 1;
+    return new Response(JSON.stringify({
+      success: true,
+      enabled: true,
+      available: true,
+      source: 'MeetUniversity',
+      items: page === 1 ? [college(1), college(2)] : [college(3)],
+      total: 3,
+      page,
+      pageSize: UNIVERSITY_DISCOVERY_PAGE_SIZE,
+      totalPages: 2,
+      dataset: {
+        source: 'MeetUniversity',
+        complete: false,
+        upstreamTotal: 900,
+        fetchedCourses: 430,
+        maxPages: 10,
+        pageLimit: 200,
+        partial: true,
+        pageErrors: [{ page: 3, message: 'provider page failed' }],
+      },
+    }), { status: 200 });
+  });
+
+  const result = await loadUniversityDiscovery(PROFILE as any);
+  assert.equal(result.partial, true, 'a provider page failure marks the result partial');
+  assert.deepEqual(result.pageErrors, [{ page: 3, message: 'provider page failed' }]);
+  assert.match(result.error, /partial result/i, 'the UI receives an explicit partial-result error');
+  assert.deepEqual(result.dataset.pageErrors, [{ page: 3, message: 'provider page failed' }]);
+  assert.equal(result.dataset.complete, false);
+});

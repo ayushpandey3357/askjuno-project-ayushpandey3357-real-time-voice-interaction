@@ -139,13 +139,23 @@ async function discover(profile: StudentProfile): Promise<UniversityDiscoveryRes
 
   const deduped = dedupeColleges(items);
   const truncated = totalPages > UNIVERSITY_DISCOVERY_MAX_PAGES;
-  const partial = pageErrors.length > 0 || truncated;
   const dataset = first.dataset || {
     source: 'MeetUniversity',
     complete: false,
     upstreamTotal: null,
     fetchedCourses: 0,
   };
+  // The server reports pages it could not read from the provider. Keep them
+  // alongside pages this loader could not read, otherwise a provider-side
+  // failure would be shown as a generic "incomplete" footnote.
+  const serverPageErrors = Array.isArray(dataset.pageErrors) ? dataset.pageErrors : [];
+  const allPageErrors = [...serverPageErrors];
+  for (const failure of pageErrors) {
+    if (!allPageErrors.some((item) => item.page === failure.page && item.message === failure.message)) {
+      allPageErrors.push(failure);
+    }
+  }
+  const partial = allPageErrors.length > 0 || truncated;
   const result: UniversityDiscoveryResult = {
     items: deduped,
     total: Math.max(total, deduped.length),
@@ -154,15 +164,15 @@ async function discover(profile: StudentProfile): Promise<UniversityDiscoveryRes
     pagesRequested: 1 + (pagesLoaded - 1) + pageErrors.length,
     partial,
     truncated,
-    error: pageErrors.length > 0 ? 'Some university pages could not be loaded. The records below are a partial result.' : '',
-    pageErrors,
+    error: allPageErrors.length > 0 ? 'Some university pages could not be loaded. The records below are a partial result.' : '',
+    pageErrors: allPageErrors,
     source: first.source || 'MeetUniversity',
     updatedAt: first.updatedAt || '',
     dataset: {
       ...dataset,
       globalDiscovery: true,
       partial,
-      pageErrors,
+      pageErrors: allPageErrors,
     },
   };
 

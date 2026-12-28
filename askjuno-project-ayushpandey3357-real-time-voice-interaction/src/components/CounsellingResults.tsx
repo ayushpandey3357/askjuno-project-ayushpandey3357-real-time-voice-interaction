@@ -523,7 +523,20 @@ export function CounsellingResults({
   const visibleGlobal = showAllGlobal
     ? globalCards
     : globalCards.slice(0, UNIVERSITY_SECTION_PREVIEW);
-  const completenessNote = university.dataset?.complete === false || university.partial || university.truncated
+  const dataset = university.dataset;
+  const pageFailures = Array.isArray(dataset?.pageErrors) ? dataset.pageErrors : [];
+  const limitReached = Boolean(
+    dataset?.maxPages
+    && dataset?.requestedPages
+    && dataset.requestedPages >= dataset.maxPages,
+  );
+  const providerCoverageNote = dataset?.complete === false
+    ? `MeetUniversity reported ${dataset.upstreamTotal != null ? `${dataset.upstreamTotal} course ${dataset.upstreamTotal === 1 ? 'record' : 'records'}` : 'more course records'}, but ${dataset.fetchedCourses} ${dataset.fetchedCourses === 1 ? 'was' : 'were'} fetched${dataset.requestedPages ? ` across ${dataset.requestedPages} page ${dataset.requestedPages === 1 ? 'request' : 'requests'}` : ''}${dataset.maxPages ? ` (${limitReached ? `${dataset.maxPages}-page cap reached` : `configured cap ${dataset.maxPages} pages`} × ${dataset.pageLimit ?? 200} courses)` : ''}.`
+    : '';
+  const pageFailureNote = pageFailures.length > 0
+    ? `${pageFailures.length} provider ${pageFailures.length === 1 ? 'page' : 'pages'} failed (${pageFailures.map((failure) => `page ${failure.page}`).join(', ')}), so those records are missing.`
+    : '';
+  const completenessNote = dataset?.complete === false || university.partial || university.truncated
     ? 'The provider catalogue is not complete for this query; counts and rankings cover only the loaded records.'
     : '';
 
@@ -629,7 +642,7 @@ export function CounsellingResults({
             {university.error && (
               <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <AlertTriangle className="size-4 shrink-0" />
-                <span className="flex-1">Some university pages could not be loaded. {university.error}</span>
+                <span className="flex-1">{university.error}</span>
                 <button type="button" onClick={retryUniversities} className="font-semibold underline">
                   Retry
                 </button>
@@ -639,6 +652,8 @@ export function CounsellingResults({
               <div role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
                 <span>
+                  {providerCoverageNote && `${providerCoverageNote} `}
+                  {pageFailureNote && `${pageFailureNote} `}
                   {completenessNote}
                   {university.total > 0 && ` The proxy reported ${university.total} matching universit${university.total === 1 ? 'y' : 'ies'}; ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded.`}
                 </span>
