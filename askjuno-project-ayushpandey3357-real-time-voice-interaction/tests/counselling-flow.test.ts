@@ -449,7 +449,9 @@ test('editing the destination resets country answers and keeps the rest of the p
   assert.deepEqual(edited.profile.preferredCountries, []);
   assert.equal(edited.profile.level, "Master's", 'downstream answers that still apply are preserved');
   assert.ok(edited.clearedStepIds.includes('flow:countries'));
-  assert.equal(edited.nextStepId, 'flow:course', 'the plan continues from the current unanswered question');
+  // A Bachelor's/Master's level now asks for the degree before the field, so
+  // the old broad course list cannot silently decide the pathway.
+  assert.equal(edited.nextStepId, 'flow:degree', 'the plan continues from the current unanswered question');
 });
 
 test('editing a later answer keeps the completed plan and refreshes its summary', () => {

@@ -76,7 +76,7 @@ export interface AcademicAnswerResult {
 }
 
 const POSTGRADUATE_PATTERN = /(^|\b)(mtech|me|mba|mca|msc|ma|mcom|med|mpharm|march|mdes|msw|ms|meng|llm|pgdm|pgdba|pgd|pg diploma|post graduate|postgraduate|master'?s?|master of)\b/i;
-const UNDERGRADUATE_PATTERN = /(^|\b)(btech|be|bba|bca|bsc|ba|bcom|bed|bpharm|barch|bdes|bsw|bpt|bms|bfa|bhm|llb|bachelor'?s?|bachelor of|undergraduate|diploma|polytechnic)\b/i;
+const UNDERGRADUATE_PATTERN = /(^|\b)(btech|be|bba|bca|bsc|ba|bcom|bed|bpharm|barch|bdes|bsw|bpt|bms|bfa|bhm|mbbs|llb|bachelor'?s?|bachelor of|undergraduate|diploma|polytechnic)\b/i;
 const DOCTORAL_PATTERN = /\b(phd|doctorate|doctoral|doctor of philosophy|dphil|dba|edd|dsc)\b/i;
 
 const CLASS12_BOARD_CHIPS: AcademicChip[] = [

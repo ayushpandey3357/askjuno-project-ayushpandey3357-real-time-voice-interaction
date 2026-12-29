@@ -332,6 +332,37 @@ test('the answer panel pre-populates the previous answer when a question is reop
   assert.match(specialisationHtml, /Artificial Intelligence/);
 });
 
+test('a long degree-specific option list still offers an Other custom answer', async () => {
+  const { AnswerPanel } = await vite.ssrLoadModule('/src/components/CounsellingAnswerPanel.tsx');
+  const baseProps = {
+    error: '',
+    countryStatus: 'ready' as const,
+    currency: 'INR',
+    onCurrencyChange: () => {},
+    fxStatus: 'ready' as const,
+    onRetryFx: () => {},
+    onRetryCountries: () => {},
+    onAnswer: () => true,
+  };
+  const profile: StudentProfile = {
+    ...emptyCounsellingProfile(),
+    studentName: 'Asha Rao',
+    destination: 'India',
+    level: 'MBA',
+  };
+  const step = buildCounsellingPlan(profile, CONTEXT).find((item) => item.id === 'flow:course')!;
+  const html = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step,
+    profile,
+  }));
+  assert.match(html, /Finance/);
+  assert.match(html, /General Management/);
+  assert.match(html, /__custom__/);
+  assert.match(html, /Other \(custom answer\)/);
+  assert.doesNotMatch(html, /Engineering/);
+});
+
 test('the chat transcript offers an edit control for every current answer', async () => {
   const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
   const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');

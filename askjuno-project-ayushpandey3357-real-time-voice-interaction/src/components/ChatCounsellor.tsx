@@ -121,7 +121,12 @@ import {
 } from '../lib/academicLevel';
 import {
   BACHELOR_DEGREE_OPTIONS,
-  MASTER_DEGREE_OPTIONS,
+  canonicalDegreeName,
+  degreeOptionsForLevel,
+  targetFieldOptions,
+  targetFieldPlaceholder,
+  targetFieldQuestion,
+  targetFieldSelection,
   targetSpecialisationExamples,
   targetSpecialisationPlaceholder,
   targetSpecialisationQuestion,
@@ -455,13 +460,12 @@ function buildOpeningMessage(
           chips: LEVEL_OPTIONS.map((item) => ({ label: item.label, value: item.value })),
         };
       case 'programme-name': {
-        const degreeExamples = profile.level === 'MBA'
-          ? ['MBA', 'PGDM']
-          : profile.level === "Master's" || profile.level === 'PG Diploma'
-            ? MASTER_DEGREE_OPTIONS.filter((degree) => degree !== 'Other').slice(0, 4)
-            : profile.level === 'PhD'
-              ? ['PhD in Computer Science', 'PhD in Management']
-              : BACHELOR_DEGREE_OPTIONS.filter((degree) => degree !== 'Other').slice(0, 4);
+        const degreeChoices = degreeOptionsForLevel(profile.level).filter((degree) => degree !== 'Other');
+        const degreeExamples = degreeChoices.length > 0
+          ? degreeChoices.slice(0, 4)
+          : profile.level === 'PhD'
+            ? ['PhD in Computer Science', 'PhD in Management']
+            : BACHELOR_DEGREE_OPTIONS.filter((degree) => degree !== 'Other').slice(0, 4);
         return {
           role: 'juno',
           text:
@@ -476,19 +480,26 @@ function buildOpeningMessage(
           },
         };
       }
-      case 'course':
+      case 'course': {
+        const fields = targetFieldOptions(profile.level, profile.programmeName);
         return {
           role: 'juno',
           text:
             role === 'parent'
-              ? `Which course or specialisation within ${profile.level} is your student interested in?`
-              : `Which course or specialisation are you interested in for ${profile.level}?`,
+              ? targetFieldQuestion(profile.level, profile.programmeName).replace(/\bare you\b/, 'is your student')
+              : targetFieldQuestion(profile.level, profile.programmeName),
           step: 'course',
           chips: [
-            ...COURSES.map((value) => ({ label: value, value })),
+            ...fields.map((field) => ({ label: field.label, value: field.value })),
             { label: 'Not Sure Yet', value: 'not-sure' },
           ],
+          input: {
+            type: 'text',
+            placeholder: targetFieldPlaceholder(profile.level, profile.programmeName),
+            submitLabel: 'Continue',
+          },
         };
+      }
       case 'specialization': {
         const examples = targetSpecialisationExamples(profile.level, profile.course);
         const isManagement = profile.level === 'MBA' || profile.course === 'Management';
@@ -1251,9 +1262,13 @@ export function ChatCounsellor({
     let nextProfile: StudentProfile = {
       ...profile,
       level,
-      ...(level === 'MBA' ? { course: 'Management' } : {}),
-      ...(levelChanged ? { specialization: '', specializationSkipped: false } : {}),
-      ...(level !== 'Other' ? { programmeName: undefined } : {}),
+      // A target degree/field belongs to the level it was chosen for. Clear it
+      // on any level change so an MBA or B.Tech answer cannot leak into the
+      // new pathway; the MBA track keeps its own broad Management category.
+      ...(levelChanged
+        ? { programmeName: undefined, course: '' as StudentProfile['course'], specialization: '', specializationSkipped: false }
+        : {}),
+      ...(level === 'MBA' ? { course: 'Management' as StudentProfile['course'] } : {}),
     };
     if (usesConditionalOnboarding(profile)) {
       if (levelChanged) nextProfile = resetAcademicsForLevel(nextProfile, level, UNKNOWN_REQUIREMENTS);
@@ -1295,15 +1310,27 @@ export function ChatCounsellor({
       return;
     }
     const level = levelForProgrammeName(value);
+    const previousDegree = canonicalDegreeName(profile.programmeName);
+    const nextDegree = canonicalDegreeName(value);
+    const degreeChanged = previousDegree !== nextDegree;
     let nextProfile: StudentProfile = {
       ...profile,
       programmeName: value,
       level,
-      ...(level === 'MBA' ? { course: 'Management' } : {}),
-      ...(level !== profile.level ? { specialization: '', specializationSkipped: false } : {}),
+      ...(level === 'MBA' ? { course: 'Management' as StudentProfile['course'] } : {}),
+      ...(degreeChanged ? { course: '' as StudentProfile['course'], specialization: '', specializationSkipped: false } : {}),
     };
     if (usesConditionalOnboarding(profile) && level !== profile.level) {
       nextProfile = resetAcademicsForLevel(nextProfile, level, UNKNOWN_REQUIREMENTS);
+    }
+    // resetAcademicsForLevel clears a degree name on a level change; restore
+    // the degree that was just chosen and re-apply its dependent values.
+    nextProfile = { ...nextProfile, programmeName: value, level };
+    if (level === 'MBA') nextProfile.course = 'Management';
+    else if (degreeChanged) {
+      nextProfile.course = '';
+      nextProfile.specialization = '';
+      nextProfile.specializationSkipped = false;
     }
     setProfile(nextProfile);
     setError('');
@@ -1329,13 +1356,31 @@ export function ChatCounsellor({
       });
       return;
     }
+    const option = matchSpokenChoice(
+      value,
+      targetFieldOptions(profile.level, profile.programmeName).map((field) => ({
+        label: field.label,
+        value: field.value,
+      })),
+    );
+    const selection = targetFieldSelection(
+      profile.level,
+      profile.programmeName,
+      option?.value ?? value,
+      profile.course,
+    );
+    if (!selection) {
+      setError('Choose one of the fields shown, or type your own.');
+      return;
+    }
     const nextProfile: StudentProfile = {
       ...profile,
-      course: value as StudentProfile['course'],
-      ...(value !== profile.course ? { specialization: '', specializationSkipped: false } : {}),
+      course: selection.course,
+      specialization: selection.specialization,
+      specializationSkipped: false,
     };
     setProfile(nextProfile);
-    push({ role: 'user', text: value });
+    push({ role: 'user', text: selection.specialization || selection.course });
     junoSays(650, openingMessage(nextProfile, role, 'course'));
   };
 
@@ -1358,11 +1403,12 @@ export function ChatCounsellor({
     }
     push({ role: 'user', text: "I'll Choose Myself" });
     if (!profile.course) {
+      const fields = targetFieldOptions(profile.level, profile.programmeName);
       junoSays(550, {
         role: 'juno',
-        text: 'Sure — choose the course area you would like to explore:',
+        text: 'Sure — choose the field you would like to explore:',
         step: 'course',
-        chips: COURSES.map((c) => ({ label: c, value: c })),
+        chips: fields.map((field) => ({ label: field.label, value: field.value })),
       });
     } else {
       const nextProfile: StudentProfile = { ...profile, specializationSkipped: true };
@@ -2419,7 +2465,13 @@ export function ChatCounsellor({
     } else if (field === 'level') {
       question.chips = LEVELS.map((item) => ({ label: item, value: item }));
     } else if (field === 'course') {
-      question.chips = COURSES.map((item) => ({ label: item, value: item }));
+      const fields = targetFieldOptions(profile.level, profile.programmeName);
+      question.chips = fields.map((item) => ({ label: item.label, value: item.value }));
+      question.input = {
+        type: 'text',
+        placeholder: targetFieldPlaceholder(profile.level, profile.programmeName),
+        submitLabel: 'Update',
+      };
     } else if (field === 'accommodation') {
       question.chips = ACCOMMODATION_OPTIONS.map((item) => ({ label: item, value: item }));
     } else {
@@ -2531,10 +2583,14 @@ export function ChatCounsellor({
           englishProficiency: profile.profileFitAnswers?.englishProficiency || '',
         };
       }
-      // Keep the programme name only for an explicitly named "Other" programme.
-      // A named postgraduate programme must not survive a move to an
-      // undergraduate level.
-      if (nextLevel !== 'Other') {
+      // A named degree/course belongs to the level it was chosen for. Clear it
+      // when the level changes so an old MBA or B.Tech choice cannot survive.
+      if (nextLevel !== profile.level) {
+        nextProfile.programmeName = undefined;
+        nextProfile.course = '';
+        nextProfile.specialization = '';
+        nextProfile.specializationSkipped = false;
+      } else if (nextLevel !== 'Other') {
         nextProfile.programmeName = undefined;
       }
       if (nextLevel === 'MBA') {
@@ -2542,9 +2598,18 @@ export function ChatCounsellor({
       }
       nextProfile.level = nextLevel;
     } else if (field === 'course') {
-      const option = matchSpokenChoice(value, COURSES.map((item) => ({ label: item, value: item })));
-      if (!option) return invalid('Choose one of the course options shown.');
-      nextProfile.course = option.value as StudentProfile['course'];
+      const fields = targetFieldOptions(profile.level, profile.programmeName);
+      const option = matchSpokenChoice(value, fields.map((item) => ({ label: item.label, value: item.value })));
+      const selection = targetFieldSelection(
+        profile.level,
+        profile.programmeName,
+        option?.value ?? value,
+        profile.course,
+      );
+      if (!selection) return invalid('Choose one of the field options shown, or type your own.');
+      nextProfile.course = selection.course;
+      nextProfile.specialization = selection.specialization;
+      nextProfile.specializationSkipped = false;
     } else if (field === 'marks') {
       const result = validateMarks(Number(value));
       if (!result.valid) return invalid(result.error || 'Enter valid marks.');
@@ -3167,6 +3232,7 @@ export function ChatCounsellor({
     if (msg.step === 'accommodation-budget') return onAccommodationBudget(value);
     if (msg.step === 'details-form') return onDetailsForm(value);
     if (msg.step === 'programme-name') return onProgrammeName(value);
+    if (msg.step === 'course') return onCourse(value);
     if (msg.step === 'specialization') {
       const nextProfile = { ...profile, specialization: value.trim(), specializationSkipped: false };
       setProfile(nextProfile);

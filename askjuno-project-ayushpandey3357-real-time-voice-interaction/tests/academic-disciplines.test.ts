@@ -9,8 +9,12 @@ import {
   class12SubjectPrompt,
   degreeFieldExamples,
   degreeFieldLevel,
+  degreeOptionsForLevel,
   graduateEntranceOptions,
   graduateEntranceScoreApplicable,
+  targetDegreeForProfile,
+  targetFieldOptions,
+  targetFieldSelection,
   targetSpecialisationExamples,
   targetSpecialisationPlaceholder,
   targetSpecialisationQuestion,
@@ -22,6 +26,7 @@ import {
   applyCounsellingEdit,
   buildCounsellingPlan,
   emptyCounsellingProfile,
+  prepareCounsellingProfile,
 } from '../src/lib/counsellingFlow.ts';
 import { academicPrompt, answerAcademicQuestion, examPlaceholder } from '../src/lib/academicLevel.ts';
 import { COURSES } from '../src/data.ts';
@@ -459,4 +464,187 @@ test('switching into or out of MBA clears an unrelated course and specialisation
   const sameTrack = changeQuestionnaireLevel(master, 'PhD');
   assert.equal(sameTrack.course, 'Computer Science');
   assert.equal(sameTrack.specialization, 'Artificial Intelligence');
+});
+
+
+// ---------------------------------------------------------------------------
+// Course/field options must follow the target degree in every counselling
+// entry point, not only in the later specialisation question.
+// ---------------------------------------------------------------------------
+
+const MBA_FIELD_LIST = [
+  'Finance',
+  'Marketing',
+  'Human Resource Management',
+  'Business Analytics',
+  'Operations Management',
+  'International Business',
+  'Entrepreneurship',
+  'Supply Chain Management',
+  'Healthcare Management',
+  'Information Systems',
+  'General Management',
+];
+
+function optionValuesFor(profile: StudentProfile, stepId: string): string[] {
+  const step = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === stepId);
+  return step?.options?.map((option) => option.value) ?? [];
+}
+
+test('an MBA pathway shows MBA specialisations as the course/field choices', () => {
+  let profile = { ...emptyCounsellingProfile(), studentName: 'Asha Rao', destination: 'India' as const };
+  const levelResult = applyCounsellingAnswer(profile, 'flow:level', { value: 'MBA' }, STUDENT);
+  assert.equal(levelResult.ok, true);
+  if (!levelResult.ok) return;
+  profile = levelResult.profile;
+  const step = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === 'flow:course');
+  assert.equal(step?.id, 'flow:course');
+  assert.equal(step?.allowCustom, true, 'the twelfth MBA option is a custom answer');
+  const values = step?.options?.map((option) => option.value) ?? [];
+  for (const field of MBA_FIELD_LIST) assert.ok(values.includes(field), `MBA should offer ${field}`);
+  for (const generic of ['Engineering', 'Computer Science', 'Medical', 'Arts']) {
+    assert.equal(values.includes(generic), false, `MBA must not offer ${generic}`);
+  }
+
+  const applied = applyCounsellingAnswer(profile, 'flow:course', { value: 'Finance' }, STUDENT);
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  assert.equal(applied.profile.course, 'Management');
+  assert.equal(applied.profile.specialization, 'Finance');
+  assert.equal(applied.profile.specializationSkipped, false);
+});
+
+test('MBA custom fields still work and map onto the existing API course', () => {
+  let profile = { ...emptyCounsellingProfile(), studentName: 'Asha Rao', destination: 'India' as const, level: 'MBA' as const };
+  const applied = applyCounsellingAnswer(profile, 'flow:course', { value: 'FinTech' }, STUDENT);
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  assert.equal(applied.profile.course, 'Management');
+  assert.equal(applied.profile.specialization, 'FinTech', 'a custom answer stays in the separate specialisation field');
+});
+
+test('a B.Tech pathway never shows MBA or commerce specialisations', () => {
+  let profile = { ...emptyCounsellingProfile(), studentName: 'Asha Rao', destination: 'India' as const };
+  let result = applyCounsellingAnswer(profile, 'flow:level', { value: "Bachelor's" }, STUDENT);
+  assert.equal(result.ok, true); if (!result.ok) return; profile = result.profile;
+
+  const degreeStep = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === 'flow:degree');
+  assert.equal(degreeStep?.id, 'flow:degree');
+  assert.ok(degreeStep?.options?.some((option) => option.value === 'B.Tech'));
+  assert.ok(degreeStep?.options?.some((option) => option.value === 'B.Com'));
+  assert.ok(degreeStep?.options?.some((option) => option.value === 'MBBS'));
+  assert.equal(degreeStep?.options?.some((option) => option.value === 'MBA'), false, 'MBA is its own level');
+
+  result = applyCounsellingAnswer(profile, 'flow:degree', { value: 'B.Tech' }, STUDENT);
+  assert.equal(result.ok, true); if (!result.ok) return; profile = result.profile;
+  const fieldStep = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === 'flow:course');
+  assert.equal(fieldStep?.id, 'flow:course');
+  const values = fieldStep?.options?.map((option) => option.value) ?? [];
+  for (const engineering of ['Computer Science', 'Information Technology', 'Mechanical Engineering', 'Civil Engineering', 'Electrical Engineering']) {
+    assert.ok(values.includes(engineering), `B.Tech should offer ${engineering}`);
+  }
+  for (const unrelated of ['Finance', 'Marketing', 'Accounting', 'Taxation', 'General Medicine', 'Corporate Law']) {
+    assert.equal(values.includes(unrelated), false, `B.Tech must not offer ${unrelated}`);
+  }
+
+  result = applyCounsellingAnswer(profile, 'flow:course', { value: 'Mechanical Engineering' }, STUDENT);
+  assert.equal(result.ok, true); if (!result.ok) return;
+  assert.equal(result.profile.course, 'Engineering');
+  assert.equal(result.profile.specialization, 'Mechanical Engineering');
+});
+
+test('B.Com shows commerce and accounting fields, not engineering branches', () => {
+  let profile = { ...emptyCounsellingProfile(), studentName: 'Asha Rao', destination: 'India' as const, level: "Bachelor's" as const, programmeName: 'B.Com' };
+  const step = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === 'flow:course');
+  assert.equal(step?.id, 'flow:course');
+  const values = step?.options?.map((option) => option.value) ?? [];
+  for (const commerce of ['Accounting', 'Finance', 'Taxation', 'Banking']) {
+    assert.ok(values.includes(commerce), `B.Com should offer ${commerce}`);
+  }
+  for (const engineering of ['Mechanical Engineering', 'Civil Engineering', 'Computer Science', 'Electrical Engineering']) {
+    assert.equal(values.includes(engineering), false, `B.Com must not offer ${engineering}`);
+  }
+  const applied = applyCounsellingAnswer(profile, 'flow:course', { value: 'Accounting' }, STUDENT);
+  assert.equal(applied.ok, true);
+  if (applied.ok) {
+    assert.equal(applied.profile.course, 'Commerce');
+    assert.equal(applied.profile.specialization, 'Accounting');
+  }
+});
+
+test('every supported degree gets relevant field options and the correct API category', () => {
+  const cases: [string, string, string, string[]][] = [
+    ["Bachelor's", 'BBA', 'Management', ['Marketing', 'Finance']],
+    ["Bachelor's", 'BCA', 'Computer Science', ['Computer Science', 'Data Science']],
+    ["Bachelor's", 'BA', 'Arts', ['Economics', 'Psychology']],
+    ["Bachelor's", 'BSc', 'Science', ['Physics', 'Chemistry']],
+    ["Bachelor's", 'MBBS', 'Medical', ['General Medicine', 'Surgery']],
+    ["Bachelor's", 'LLB', 'Law', ['Corporate Law', 'Criminal Law']],
+    ["Master's", 'M.Tech', 'Engineering', ['Computer Science', 'Mechanical Engineering']],
+    ["Master's", 'MCA', 'Computer Science', ['Data Science', 'Artificial Intelligence']],
+    ["Master's", 'MSc', 'Science', ['Physics', 'Statistics']],
+    ["Master's", 'MA', 'Arts', ['Economics', 'English']],
+    ["Master's", 'M.Com', 'Commerce', ['Accounting', 'Taxation']],
+    ["Master's", 'LLM', 'Law', ['Corporate Law', 'International Law']],
+  ];
+  for (const [level, degree, category, expected] of cases) {
+    assert.equal(targetDegreeForProfile(level, degree), degree);
+    const options = targetFieldOptions(level, degree);
+    assert.ok(options.length > 0, `${degree} should have field options`);
+    for (const field of expected) assert.ok(options.some((option) => option.value === field), `${degree} should offer ${field}`);
+    assert.ok(options.every((option) => option.course === category), `${degree} should map to ${category}`);
+    const selection = targetFieldSelection(level, degree, expected[0]);
+    assert.deepEqual(selection, { course: category, specialization: expected[0] });
+  }
+});
+
+test('changing the degree clears the old course and specialisation before rebuilding the field list', () => {
+  let profile = {
+    ...emptyCounsellingProfile(),
+    studentName: 'Asha Rao',
+    destination: 'India' as const,
+    level: "Bachelor's" as const,
+    programmeName: 'B.Tech',
+    course: 'Engineering' as const,
+    specialization: 'Mechanical Engineering',
+  };
+  const edited = applyCounsellingEdit(profile, 'flow:degree', { value: 'B.Com' }, STUDENT);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.profile.programmeName, 'B.Com');
+  assert.equal(edited.profile.course, '');
+  assert.equal(edited.profile.specialization, '');
+  assert.ok(edited.clearedStepIds.includes('flow:course'));
+  assert.equal(edited.nextStepId, 'flow:course');
+  const values = optionValuesFor(edited.profile, 'flow:course');
+  assert.ok(values.includes('Accounting'));
+  assert.equal(values.includes('Mechanical Engineering'), false);
+});
+
+test('stored legacy MBA/engineering selections are normalised, not merely hidden', () => {
+  const prepared = prepareCounsellingProfile({
+    ...emptyCounsellingProfile(),
+    level: 'MBA',
+    course: 'Engineering',
+    specialization: 'Mechanical Engineering',
+  });
+  assert.equal(prepared.level, 'MBA');
+  assert.equal(prepared.course, '');
+  assert.equal(prepared.specialization, '');
+
+  const withoutCourse = prepareCounsellingProfile({
+    ...emptyCounsellingProfile(),
+    level: 'MBA',
+    course: '',
+    specialization: 'Finance',
+  });
+  assert.equal(withoutCourse.course, 'Management', 'the API subject is restored from the degree');
+  assert.equal(withoutCourse.specialization, 'Finance');
+});
+
+test('the degree selector is available only where a level really has multiple degrees', () => {
+  assert.deepEqual(degreeOptionsForLevel("Bachelor's"), [...BACHELOR_DEGREE_OPTIONS]);
+  assert.deepEqual(degreeOptionsForLevel("Master's"), [...MASTER_DEGREE_OPTIONS]);
+  assert.deepEqual(degreeOptionsForLevel('MBA'), ['MBA']);
+  assert.deepEqual(degreeOptionsForLevel('PhD'), []);
 });

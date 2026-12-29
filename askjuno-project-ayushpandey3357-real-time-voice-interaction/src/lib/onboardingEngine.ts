@@ -1141,6 +1141,9 @@ export function resetAcademicsForLevel(
   const base: StudentProfile = {
     ...profile,
     level,
+    // A named degree belongs to the level it was chosen for. Preserve it only
+    // when the level itself is unchanged.
+    ...(profile.level !== level ? { programmeName: undefined } : {}),
     ...(mbaBoundary
       ? { course: '' as StudentProfile['course'], specialization: '', specializationSkipped: false }
       : {}),

@@ -19,6 +19,7 @@ import {
 import type { StudentProfile } from '../types.ts';
 
 const CHIP_LIMIT = 9;
+const CUSTOM_OPTION = '__custom__';
 
 export function AnswerPanel({
   step,
@@ -175,7 +176,13 @@ export function AnswerPanel({
             <select
               value={initialSelected[0] || ''}
               onChange={(event) => {
-                if (event.target.value) submit({ value: event.target.value });
+                const value = event.target.value;
+                if (value === CUSTOM_OPTION) {
+                  setCustomMode(true);
+                  setText('');
+                  return;
+                }
+                if (value) submit({ value });
               }}
               aria-label={step.question}
               className="min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm"
@@ -186,6 +193,7 @@ export function AnswerPanel({
                   {option.label}
                 </option>
               ))}
+              {step.allowCustom && <option value={CUSTOM_OPTION}>Other (custom answer)</option>}
             </select>
           </div>
           {errorBlock}

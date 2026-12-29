@@ -12,8 +12,17 @@
 // colleges and the rest of the app keep working), and reports progress.
 // ============================================================================
 
-import { ACCOMMODATION_OPTIONS, COURSES } from '../data.ts';
+import { ACCOMMODATION_OPTIONS } from '../data.ts';
 import {
+  canonicalDegreeName,
+  degreeOptionsForLevel,
+  targetDegreeForProfile,
+  targetFieldHelper,
+  targetFieldOptions,
+  targetFieldPlaceholder,
+  targetFieldQuestion,
+  targetFieldSelection,
+  sanitiseAcademicTarget,
   targetSpecialisationExamples,
   targetSpecialisationPlaceholder,
   targetSpecialisationQuestion,
@@ -171,7 +180,7 @@ export function prepareCounsellingProfile(
 ): StudentProfile {
   const profile = prepareQuestionnaireProfile(raw, requirements);
   const stored = raw && typeof raw === 'object' ? raw : {};
-  return {
+  const normalised: StudentProfile = {
     ...profile,
     preferredCountries: Array.isArray(stored.preferredCountries)
       ? stored.preferredCountries.filter((country): country is string => typeof country === 'string' && Boolean(country.trim()))
@@ -182,6 +191,7 @@ export function prepareCounsellingProfile(
     totalBudgetSkipped: stored.totalBudgetSkipped === true,
     scholarshipAnswered: stored.scholarshipAnswered === true,
   };
+  return sanitiseAcademicTarget(normalised);
 }
 
 function optionsFrom(values: string[]): CounsellingOption[] {
@@ -365,23 +375,99 @@ function levelStep(ctx: CounsellingContext): CounsellingStep {
   };
 }
 
-function courseStep(): CounsellingStep {
+/**
+ * Degree/programme question for Bachelor's and Master's pathways. The level
+ * alone cannot tell us whether the student means B.Tech, B.Com or BA, and
+ * guessing would show the wrong field list. Legacy profiles that already have
+ * a broad course keep their existing flow; a degree choice replaces that broad
+ * answer with the degree's fields.
+ */
+function degreeStep(profile: StudentProfile): CounsellingStep | null {
+  if (profile.level !== "Bachelor's" && profile.level !== "Master's") return null;
+  // Legacy profiles already have a broad course but no degree. Keep their
+  // existing flow instead of interrupting it; new pathways ask the degree
+  // before the field, and an answered degree remains editable afterwards.
+  if (!String(profile.programmeName || '').trim() && profile.course) return null;
+  const options = degreeOptionsForLevel(profile.level).filter((degree) => degree !== 'Other');
+  if (options.length === 0) return null;
+  return {
+    id: 'flow:degree',
+    phase: 'study',
+    question: 'Which degree or programme are you pursuing?',
+    helper: 'The field options in the next question follow this degree.',
+    kind: 'single',
+    options: optionsFrom(options),
+    allowCustom: true,
+    placeholder: 'Type your degree or programme name',
+    isAnswered: (current) => Boolean(String(current.programmeName || '').trim()),
+    answerText: (current) => String(current.programmeName || '').trim(),
+    selectedValues: (current) => {
+      const value = String(current.programmeName || '').trim();
+      return value ? [value] : [];
+    },
+    apply: (current, input, ctx) => {
+      const value = clean(input.value, 100);
+      if (!value) return fail('Choose a degree or type your programme name.');
+      const canonical = canonicalDegreeName(value);
+      let next: StudentProfile = {
+        ...current,
+        programmeName: canonical ?? value,
+        course: '',
+        specialization: '',
+        specializationSkipped: false,
+      };
+      if (canonical === 'MBA' && current.level !== 'MBA') {
+        next = changeQuestionnaireLevel(
+          { ...next, programmeName: 'MBA' },
+          'MBA',
+          ctx?.requirements ?? UNKNOWN_REQUIREMENTS,
+        );
+        next = { ...next, programmeName: 'MBA', course: '', specialization: '', specializationSkipped: false };
+      }
+      return ok(next);
+    },
+  };
+}
+
+function courseStep(profile: StudentProfile): CounsellingStep {
+  const degree = targetDegreeForProfile(profile.level, profile.programmeName);
+  const fieldOptions = targetFieldOptions(profile.level, profile.programmeName);
   return {
     id: 'flow:course',
     phase: 'study',
-    question: 'Which course or field are you most interested in?',
-    helper: 'This narrows the live programmes we fetch from MeetUniversity.',
+    question: targetFieldQuestion(profile.level, profile.programmeName),
+    helper: targetFieldHelper(profile.level, profile.programmeName),
     kind: 'single',
-    options: COURSES.map((course) => ({ label: course, value: course })),
-    isAnswered: (profile) => Boolean(profile.course),
-    answerText: (profile) => String(profile.course || ''),
-    selectedValues: (profile) => (profile.course ? [String(profile.course)] : []),
-    apply: (profile, input) => {
-      const course = clean(input.value, 80);
-      if (!COURSES.includes(course as (typeof COURSES)[number])) {
-        return fail('Choose one of the course areas shown.');
-      }
-      return ok({ ...profile, course: course as StudentProfile['course'] });
+    options: fieldOptions.map((option) => ({ label: option.label, value: option.value })),
+    allowCustom: true,
+    placeholder: targetFieldPlaceholder(profile.level, profile.programmeName),
+    isAnswered: (current) =>
+      degree ? Boolean(String(current.specialization || '').trim()) : Boolean(current.course),
+    answerText: (current) => {
+      const specialization = String(current.specialization || '').trim();
+      return degree ? specialization || String(current.course || '') : String(current.course || '');
+    },
+    selectedValues: (current) => {
+      const specialization = String(current.specialization || '').trim();
+      if (degree) return specialization ? [specialization] : [];
+      return current.course ? [String(current.course)] : [];
+    },
+    apply: (current, input) => {
+      const value = clean(input.value, 100);
+      if (!value) return fail('Choose one of the fields shown or type your own.');
+      const selection = targetFieldSelection(
+        current.level,
+        current.programmeName,
+        value,
+        current.course,
+      );
+      if (!selection) return fail('Choose one of the fields shown or type your own.');
+      return ok({
+        ...current,
+        course: selection.course,
+        specialization: selection.specialization,
+        specializationSkipped: false,
+      });
     },
   };
 }
@@ -657,7 +743,10 @@ export function buildCounsellingPlan(
     steps.push(countriesStep(ctx));
   }
 
-  steps.push(levelStep(ctx), courseStep(), specializationStep(profile));
+  steps.push(levelStep(ctx));
+  const degree = degreeStep(profile);
+  if (degree) steps.push(degree);
+  steps.push(courseStep(profile), specializationStep(profile));
 
   const academicQuestions = profile.level
     ? getActiveQuestions(profile, requirements).filter(
@@ -755,14 +844,22 @@ function resetDependentAnswers(
 ): StudentProfile {
   let result = next;
 
-  // MBA is a separate degree track: a course or specialisation chosen for a
-  // Master's programme cannot carry over when the student switches into (or
-  // out of) an MBA.
-  if (
-    stepId === 'flow:level' &&
-    previous.level !== next.level &&
-    (previous.level === 'MBA' || next.level === 'MBA')
-  ) {
+  // A degree belongs to one programme level. Changing the level drops the
+  // named degree, and crossing an MBA boundary also drops the broad course and
+  // its specialisation so the new pathway starts clean.
+  if (stepId === 'flow:level' && previous.level !== next.level) {
+    result = {
+      ...result,
+      programmeName: undefined,
+      ...(previous.level === 'MBA' || next.level === 'MBA'
+        ? { course: '' as StudentProfile['course'], specialization: '', specializationSkipped: false }
+        : {}),
+    };
+  }
+
+  // A new degree has a different field vocabulary, so an old course or
+  // specialisation cannot silently become a B.Com or MBA answer.
+  if (stepId === 'flow:degree' && previous.programmeName !== next.programmeName) {
     result = {
       ...result,
       course: '',
@@ -877,6 +974,9 @@ export function counsellingSummary(
           ? [{ label: 'Preferred countries', value: countryRow, stepId: 'flow:countries' }]
           : []),
         { label: 'Education level', value: profile.level || 'Not provided', stepId: 'flow:level' },
+        ...(degreeStep(profile)
+          ? [{ label: 'Degree / programme', value: String(profile.programmeName || '') || 'Not provided', stepId: 'flow:degree' }]
+          : []),
         { label: 'Course', value: profile.course || 'Not provided', stepId: 'flow:course' },
         {
           label: 'Specialisation',

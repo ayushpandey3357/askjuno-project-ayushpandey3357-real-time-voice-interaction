@@ -25,6 +25,7 @@ import {
 import { EMPTY_PROFILE_FIT_ANSWERS } from './valueFirst.ts';
 import type { AudienceRole } from './roles.ts';
 import { COURSES } from '../data.ts';
+import { sanitiseAcademicTarget } from './academicDisciplines.ts';
 
 export type QuestionnairePageId = 'student' | 'studies' | 'academic' | 'budget' | 'preferences';
 
@@ -245,8 +246,9 @@ export function prepareQuestionnaireProfile(
   } else {
     merged.onboardingAnswers = { ...merged.onboardingAnswers };
   }
-  if (!usesConditionalOnboarding(merged)) return merged;
-  return rebuildOnboardingProfile(merged, requirements);
+  const aligned = sanitiseAcademicTarget(merged);
+  if (!usesConditionalOnboarding(aligned)) return aligned;
+  return rebuildOnboardingProfile(aligned, requirements);
 }
 
 export function normalizeCountryLookupItems(items: unknown[] | null | undefined): string[] {

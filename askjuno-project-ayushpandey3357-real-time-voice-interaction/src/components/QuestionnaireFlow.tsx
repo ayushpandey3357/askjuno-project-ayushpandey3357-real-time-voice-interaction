@@ -18,8 +18,15 @@ import {
 import { Badge, Button, Card } from './ui';
 import { UniversityResultsPage } from './UniversityResultsPage';
 import { api } from '../lib/api';
-import { COURSES } from '../data';
-import { targetSpecialisationPlaceholder } from '../lib/academicDisciplines';
+import {
+  canonicalDegreeName,
+  degreeOptionsForLevel,
+  targetCourseCategory,
+  targetDegreeForProfile,
+  targetFieldOptions,
+  targetFieldSelection,
+  targetSpecialisationPlaceholder,
+} from '../lib/academicDisciplines';
 import { getLiveFxRates, loadLiveFxRates } from '../lib/fx';
 import {
   QUESTIONNAIRE_BUDGET_MODES,
@@ -275,6 +282,7 @@ export function QuestionnaireFlow({
   const [compareColleges, setCompareColleges] = useState<Record<string, College>>(boot.compareColleges);
   const [draft, setDraft] = useState<OnboardingAnswers>(boot.profile.onboardingAnswers || {});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [customDegreeMode, setCustomDegreeMode] = useState(false);
   const [pageErrors, setPageErrors] = useState<string[]>([]);
   const [storageError, setStorageError] = useState('');
 
@@ -465,9 +473,100 @@ export function QuestionnaireFlow({
   const handleLevelChange = (level: ProgrammeLevel) => {
     setPageErrors([]);
     setFieldErrors({});
+    setCustomDegreeMode(false);
     const next = changeQuestionnaireLevel(profile, level, requirements);
     setProfile(next);
     setDraft((current) => ({ ...current, ...(next.onboardingAnswers || {}) }));
+  };
+
+  const degreeOptions = degreeOptionsForLevel(profile.level).filter((degree) => degree !== 'Other');
+  const showDegreeQuestion = degreeOptions.length > 0 && profile.level !== 'MBA';
+  const currentDegree = String(profile.programmeName || '').trim();
+  const degreeIsCustom = customDegreeMode || Boolean(currentDegree && !degreeOptions.includes(currentDegree));
+  const degreeSelectValue = degreeIsCustom ? '__custom__' : currentDegree;
+
+  const applyDegree = (value: string) => {
+    const nextDegree = value.trim();
+    if (!nextDegree) {
+      setProfile((current) => ({
+        ...current,
+        programmeName: '',
+        course: '',
+        specialization: '',
+        specializationSkipped: false,
+      }));
+      return;
+    }
+    const canonical = canonicalDegreeName(nextDegree);
+    let next: StudentProfile = {
+      ...profile,
+      programmeName: canonical ?? nextDegree,
+      course: '',
+      specialization: '',
+      specializationSkipped: false,
+    };
+    if (canonical === 'MBA' && profile.level !== 'MBA') {
+      next = changeQuestionnaireLevel({ ...next, programmeName: 'MBA' }, 'MBA', requirements);
+      next = { ...next, programmeName: 'MBA', course: '', specialization: '', specializationSkipped: false };
+    }
+    setProfile(next);
+  };
+
+  const handleDegreeSelect = (value: string) => {
+    setPageErrors([]);
+    if (value === '__custom__') {
+      setCustomDegreeMode(true);
+      applyDegree('');
+      return;
+    }
+    setCustomDegreeMode(false);
+    applyDegree(value);
+  };
+
+  const handleDegreeText = (value: string) => {
+    setPageErrors([]);
+    setCustomDegreeMode(true);
+    applyDegree(value);
+  };
+
+  const targetDegree = targetDegreeForProfile(profile.level, profile.programmeName);
+  const fieldOptions = targetFieldOptions(profile.level, profile.programmeName);
+  const currentField = targetDegree
+    ? String(profile.specialization || '').trim()
+    : String(profile.course || '');
+  const fieldIsCustom = Boolean(currentField) && !fieldOptions.some((option) => option.value === currentField);
+  const fieldSelectValue = fieldIsCustom ? '__custom__' : currentField;
+
+  const handleFieldSelect = (value: string) => {
+    setPageErrors([]);
+    setFieldErrors({});
+    if (value === '__custom__') {
+      const course = targetDegree ? targetCourseCategory(profile.programmeName) ?? profile.course : 'Other';
+      setProfile((current) => ({
+        ...current,
+        course,
+        specialization: '',
+        specializationSkipped: false,
+      }));
+      return;
+    }
+    if (!value) {
+      setProfile((current) => ({ ...current, course: '', specialization: '', specializationSkipped: false }));
+      return;
+    }
+    const selection = targetFieldSelection(
+      profile.level,
+      profile.programmeName,
+      value,
+      profile.course,
+    );
+    if (!selection) return;
+    setProfile((current) => ({
+      ...current,
+      course: selection.course,
+      specialization: selection.specialization,
+      specializationSkipped: false,
+    }));
   };
 
   const handleDestinationChange = (destination: Destination) => {
@@ -795,20 +894,44 @@ export function QuestionnaireFlow({
         {page.id === 'studies' && (
           <>
             <div className="grid gap-4 sm:grid-cols-2">
+              {showDegreeQuestion && (
+                <div>
+                  <label htmlFor="q-degree" className="block text-sm font-medium text-neutral-800">Degree or programme</label>
+                  <select
+                    id="q-degree"
+                    value={degreeSelectValue}
+                    onChange={(event) => handleDegreeSelect(event.target.value)}
+                    className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
+                  >
+                    <option value="">Select a degree…</option>
+                    {degreeOptions.map((degree) => <option key={degree} value={degree}>{degree}</option>)}
+                    <option value="__custom__">Other (type below)</option>
+                  </select>
+                  {degreeIsCustom && (
+                    <input
+                      type="text"
+                      value={currentDegree}
+                      onChange={(event) => handleDegreeText(event.target.value)}
+                      placeholder="e.g. B.F.A or Bachelor of Design"
+                      aria-label="Degree or programme name"
+                      className="mt-2 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
+                    />
+                  )}
+                </div>
+              )}
               <div>
-                <label htmlFor="q-course" className="block text-sm font-medium text-neutral-800">Preferred course or programme</label>
+                <label htmlFor="q-course" className="block text-sm font-medium text-neutral-800">
+                  {targetDegree ? 'Preferred field or specialisation' : 'Preferred course or programme'}
+                </label>
                 <select
                   id="q-course"
-                  value={profile.course || ''}
-                  onChange={(event) => setProfile((current) => {
-                    const course = event.target.value as StudentProfile['course'];
-                    if (course === current.course) return current;
-                    return { ...current, course, specialization: '', specializationSkipped: false };
-                  })}
+                  value={fieldSelectValue}
+                  onChange={(event) => handleFieldSelect(event.target.value)}
                   className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
                 >
-                  <option value="">Select a course…</option>
-                  {COURSES.map((course) => <option key={course} value={course}>{course}</option>)}
+                  <option value="">Select a field…</option>
+                  {fieldOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  <option value="__custom__">Other (type below)</option>
                 </select>
               </div>
               <div>

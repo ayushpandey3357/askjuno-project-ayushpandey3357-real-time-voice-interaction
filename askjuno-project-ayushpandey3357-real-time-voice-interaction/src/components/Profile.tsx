@@ -9,12 +9,11 @@ import { Save, Upload, Trash2, Check } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Card, Button, LoadingState } from './ui';
-import { ACCOMMODATION_OPTIONS } from '../data';
+import { ACCOMMODATION_OPTIONS, COURSES } from '../data';
 import { academicStage, examPlaceholder, qualificationPlaceholder } from '../lib/academicLevel';
-import type { ProgrammeLevel, CourseCategory } from '../types';
+import type { ProgrammeLevel } from '../types';
 
 const PROGRAMMES: ProgrammeLevel[] = ['Diploma', "Bachelor's", 'MBA', "Master's", 'PG Diploma', 'PhD'];
-const COURSES: CourseCategory[] = ['Engineering', 'Computer Science', 'Management', 'Medical', 'Arts', 'Commerce', 'Science', 'Law', 'Other'];
 
 export function Profile() {
   const { user, refresh } = useAuth();

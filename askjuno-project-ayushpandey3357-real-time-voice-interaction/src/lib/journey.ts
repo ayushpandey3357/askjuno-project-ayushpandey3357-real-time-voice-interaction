@@ -101,7 +101,11 @@ export function getNextJourneyStep(profile: StudentProfile): JourneyStep {
   if (profile.destination === 'Not Sure' && !profile.destinationRoute) return 'destination-guide';
   if (!profile.location) return 'location';
   if (!profile.level) return 'programme';
-  if (profile.level === 'Other' && !profile.programmeName) return 'programme-name';
+  const needsDegreeName =
+    (profile.level === "Bachelor's" || profile.level === "Master's") &&
+    !profile.programmeName &&
+    !profile.course;
+  if ((profile.level === 'Other' || needsDegreeName) && !profile.programmeName) return 'programme-name';
   if (!profile.course) return 'course';
   if (!profile.specialization && !profile.specializationSkipped) return 'specialization';
   if (!profile.budget && !profile.budgetSkipped) return 'budget';

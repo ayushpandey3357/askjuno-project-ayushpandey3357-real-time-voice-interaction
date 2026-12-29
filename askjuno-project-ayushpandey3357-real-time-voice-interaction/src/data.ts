@@ -72,11 +72,14 @@ export const LEVEL_OPTIONS: { label: string; value: ProgrammeLevel }[] = [
 export const MBA_SPECIALIZATIONS = [
   'Finance',
   'Marketing',
-  'Business Analytics',
-  'International Business',
   'Human Resource Management',
+  'Business Analytics',
   'Operations Management',
+  'International Business',
   'Entrepreneurship',
+  'Supply Chain Management',
+  'Healthcare Management',
+  'Information Systems',
   'General Management',
 ];
 

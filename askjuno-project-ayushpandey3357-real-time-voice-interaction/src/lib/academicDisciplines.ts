@@ -8,7 +8,8 @@
 // branches. Unknown degrees deliberately get no curated examples.
 // ============================================================================
 
-import { MBA_SPECIALIZATIONS } from '../data.ts';
+import { COURSES, MBA_SPECIALIZATIONS } from '../data.ts';
+import type { CourseCategory, StudentProfile } from '../types.ts';
 
 export type DegreeFieldLevel = 'undergraduate' | 'postgraduate';
 
@@ -22,6 +23,7 @@ export const BACHELOR_DEGREE_OPTIONS = [
   'BCA',
   'B.Arch',
   'B.Pharm',
+  'MBBS',
   'LLB',
   'B.Ed',
   'B.Des',
@@ -69,6 +71,20 @@ const BACHELOR_FIELDS: Record<string, readonly string[]> = {
   BCA: ['Computer Science', 'Information Technology', 'Software Engineering', 'Data Science', 'Cybersecurity'],
   'B.Arch': ['Architecture', 'Urban Planning', 'Interior Design', 'Landscape Architecture'],
   'B.Pharm': ['Pharmacy', 'Pharmaceutical Chemistry', 'Pharmacology', 'Clinical Pharmacy'],
+  MBBS: [
+    'General Medicine',
+    'Surgery',
+    'Pediatrics',
+    'Obstetrics & Gynecology',
+    'Psychiatry',
+    'Radiology',
+    'Anesthesiology',
+    'Dermatology',
+    'Orthopedics',
+    'Ophthalmology',
+    'ENT',
+    'Community Medicine',
+  ],
   LLB: ['Corporate Law', 'Criminal Law', 'Constitutional Law', 'International Law'],
   'B.Ed': ['Education', 'Pedagogy', 'Special Education', 'Educational Leadership'],
   'B.Des': ['Graphic Design', 'Product Design', 'UX/UI Design', 'Fashion Design', 'Interior Design'],
@@ -103,6 +119,7 @@ const DEGREE_ALIASES: { canonical: string; aliases: string[] }[] = [
   { canonical: 'B.Com', aliases: ['bcom', 'b com', 'bachelor of commerce'] },
   { canonical: 'B.Arch', aliases: ['barch', 'b arch', 'bachelor of architecture'] },
   { canonical: 'B.Pharm', aliases: ['bpharm', 'b pharm', 'bachelor of pharmacy'] },
+  { canonical: 'MBBS', aliases: ['mbbs', 'm b b s', 'bachelor of medicine', 'bachelor of surgery'] },
   { canonical: 'B.Ed', aliases: ['bed', 'b ed', 'bachelor of education'] },
   { canonical: 'B.Des', aliases: ['bdes', 'b des', 'bachelor of design'] },
   { canonical: 'LLB', aliases: ['llb', 'bachelor of laws'] },
@@ -199,6 +216,204 @@ export function degreeFieldPrompt(prefix: 'bachelor' | 'master', degree?: string
 
 export function degreeFieldHelp(degree?: string): string | undefined {
   return degreeFieldExamples(degree).length > 0 ? 'Choose the closest field, or type your own.' : undefined;
+}
+
+/**
+ * The broad MeetUniversity subject category a target degree belongs to. The
+ * API keeps course and specialisation as separate search parameters, so the
+ * exact degree/field stays in `specialization` while this category becomes
+ * `course` (and later the portal's `subject` query).
+ */
+const DEGREE_COURSE_CATEGORY: Record<string, CourseCategory> = {
+  'B.Tech': 'Engineering',
+  'B.E.': 'Engineering',
+  'M.Tech': 'Engineering',
+  'M.E.': 'Engineering',
+  'B.Arch': 'Engineering',
+  'M.Arch': 'Engineering',
+  'BBA': 'Management',
+  MBA: 'Management',
+  'B.Com': 'Commerce',
+  'M.Com': 'Commerce',
+  BCA: 'Computer Science',
+  MCA: 'Computer Science',
+  BA: 'Arts',
+  MA: 'Arts',
+  BSc: 'Science',
+  MSc: 'Science',
+  MBBS: 'Medical',
+  'B.Pharm': 'Medical',
+  'M.Pharm': 'Medical',
+  LLB: 'Law',
+  LLM: 'Law',
+  'B.Ed': 'Arts',
+  'M.Ed': 'Arts',
+  'B.Des': 'Arts',
+};
+
+/** Degree choices that belong to a programme level. */
+export function degreeOptionsForLevel(level?: string): string[] {
+  if (level === "Bachelor's") return [...BACHELOR_DEGREE_OPTIONS];
+  if (level === "Master's") return [...MASTER_DEGREE_OPTIONS];
+  if (level === 'MBA') return ['MBA'];
+  return [];
+}
+
+/**
+ * Degree behind the target programme. An explicit programme name wins; an MBA
+ * level is itself a degree. A broad Bachelor's/Master's level is not enough to
+ * infer B.Tech, B.Com, etc., so those return null until the student picks one.
+ */
+export function targetDegreeForProfile(level?: string, programmeName?: string): string | null {
+  // An MBA level is always the MBA pathway, even if an older profile still
+  // carries a stale programme name from another degree.
+  if (level === 'MBA') return 'MBA';
+  return canonicalDegreeName(programmeName);
+}
+
+export function targetCourseCategory(degree?: string): CourseCategory | null {
+  const canonical = canonicalDegreeName(degree);
+  return canonical ? DEGREE_COURSE_CATEGORY[canonical] ?? null : null;
+}
+
+export interface TargetFieldOption {
+  label: string;
+  value: string;
+  course: CourseCategory;
+  /** True for the legacy broad course list (no degree selected yet). */
+  broad?: boolean;
+}
+
+/**
+ * Course/field options for the target programme. This is the single source
+ * used by the conversational flow, the questionnaire and the legacy chat:
+ * - MBA → MBA specialisations
+ * - B.Tech/B.Com/… → fields belonging to that degree
+ * - no degree yet → the broad course categories used to narrow a pathway
+ */
+export function targetFieldOptions(
+  level?: string,
+  programmeName?: string,
+): TargetFieldOption[] {
+  const degree = targetDegreeForProfile(level, programmeName);
+  if (degree) {
+    const course = targetCourseCategory(degree);
+    if (course) {
+      return degreeFieldExamples(degree).map((value) => ({
+        label: value,
+        value,
+        course,
+      }));
+    }
+  }
+  return COURSES.map((course) => ({
+    label: course,
+    value: course,
+    course,
+    broad: true,
+  }));
+}
+
+export function targetFieldQuestion(level?: string, programmeName?: string): string {
+  const degree = targetDegreeForProfile(level, programmeName);
+  if (degree === 'MBA') return 'Which MBA specialisation are you most interested in?';
+  if (degree) return `Which ${degree} field or specialisation are you most interested in?`;
+  return 'Which course or field are you most interested in?';
+}
+
+export function targetFieldHelper(level?: string, programmeName?: string): string {
+  const degree = targetDegreeForProfile(level, programmeName);
+  if (degree) {
+    return `These options follow ${degree}. Choose one, or type your own field.`;
+  }
+  return 'This narrows the live programmes we fetch from MeetUniversity.';
+}
+
+export function targetFieldPlaceholder(level?: string, programmeName?: string): string {
+  const degree = targetDegreeForProfile(level, programmeName);
+  if (degree === 'MBA') return 'For example, Finance or Business Analytics';
+  if (degree) return `For example, ${degreeFieldExamples(degree).slice(0, 2).join(' or ') || 'your field'}`;
+  return 'Type a course or field';
+}
+
+/**
+ * Remove legacy answers that contradict the selected target degree. The old
+ * generic course list could leave MBA + Engineering or B.Tech + Management in
+ * storage; dropping those values here means the summary, API query and the
+ * next question all see one coherent pathway instead of merely hiding it.
+ */
+export function sanitiseAcademicTarget(profile: StudentProfile): StudentProfile {
+  const degree = targetDegreeForProfile(profile.level, profile.programmeName);
+  if (!degree) return profile;
+  const expectedCourse = targetCourseCategory(degree);
+  if (expectedCourse && profile.course && profile.course !== expectedCourse) {
+    return {
+      ...profile,
+      course: '',
+      specialization: '',
+      specializationSkipped: false,
+    };
+  }
+  const specialization = String(profile.specialization || '').trim();
+  if (specialization && (specialization === profile.course || (COURSES as readonly string[]).includes(specialization))) {
+    return {
+      ...profile,
+      specialization: '',
+      specializationSkipped: false,
+    };
+  }
+  // A saved specialisation without its broad subject would reach the portal
+  // with an empty `subject` search parameter. Restore the degree's existing
+  // category instead of inventing a new API field.
+  if (expectedCourse && specialization && !profile.course) {
+    return { ...profile, course: expectedCourse };
+  }
+  return profile;
+}
+
+function inferCourseCategory(value: string): CourseCategory | null {
+  const text = value.toLowerCase();
+  if (/engineer|mechanical|civil|electrical|electronics|aerospace|chemical|robotic|vlsi/.test(text)) return 'Engineering';
+  if (/computer|software|data science|artificial intelligence|\bai\b|machine learning|cyber|information technology|\bit\b/.test(text)) return 'Computer Science';
+  if (/management|business|finance|marketing|human resource|operations|entrepreneur|supply chain|healthcare management/.test(text)) return 'Management';
+  if (/medical|medicine|health|pharm|mbbs|surgery|nursing|physio|clinical|biomedical/.test(text)) return 'Medical';
+  if (/law|legal|llb|llm|corporate|constitutional|criminal/.test(text)) return 'Law';
+  if (/commerce|accounting|tax|bank|audit|economics/.test(text)) return 'Commerce';
+  if (/physics|chemistry|biology|science|mathematics|maths|statistics|environment/.test(text)) return 'Science';
+  if (/arts|english|history|psychology|sociology|geography|philosophy|political|design|education/.test(text)) return 'Arts';
+  return null;
+}
+
+/**
+ * Map a field option (or a custom answer) to the two values the rest of the
+ * app expects: the broad API `course` and the specific `specialization`.
+ */
+export function targetFieldSelection(
+  level?: string,
+  programmeName?: string,
+  rawValue?: string,
+  fallbackCourse?: string,
+): { course: CourseCategory; specialization: string } | null {
+  const value = String(rawValue || '').trim();
+  if (!value) return null;
+  const degree = targetDegreeForProfile(level, programmeName);
+  const option = targetFieldOptions(level, programmeName).find(
+    (item) => item.value.toLowerCase() === value.toLowerCase(),
+  );
+  if (option) {
+    return { course: option.course, specialization: option.value };
+  }
+  // A broad course answer remains valid for legacy profiles that have no
+  // target degree yet; its specialisation is collected by the next question.
+  if (!degree && (COURSES as string[]).includes(value)) {
+    return { course: value as CourseCategory, specialization: '' };
+  }
+  const course = degree
+    ? targetCourseCategory(degree)
+    : (fallbackCourse && (COURSES as string[]).includes(fallbackCourse)
+      ? fallbackCourse as CourseCategory
+      : inferCourseCategory(value) ?? 'Other');
+  return { course: course ?? 'Other', specialization: value };
 }
 
 const COURSE_SPECIALISATIONS: Record<string, readonly string[]> = {
