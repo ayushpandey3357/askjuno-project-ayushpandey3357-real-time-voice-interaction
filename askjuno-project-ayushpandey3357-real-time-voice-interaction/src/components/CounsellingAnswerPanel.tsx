@@ -44,11 +44,27 @@ export function AnswerPanel({
   onAnswer: (input: CounsellingAnswerInput) => boolean;
 }) {
   const initialSelected = step.selectedValues?.(profile) ?? [];
-  const [selected, setSelected] = useState<string[]>(initialSelected);
-  const [text, setText] = useState('');
-  const [customMode, setCustomMode] = useState(false);
   const options = step.options ?? [];
   const isCountryStep = step.id === 'flow:countries';
+  const initialText = (() => {
+    if (step.id === 'flow:tuition-budget') {
+      const value = profile.budgetInput ?? profile.budget;
+      return value === '' || value === undefined ? '' : String(value);
+    }
+    if (step.id === 'flow:total-budget') {
+      return profile.totalBudgetSkipped ? '' : String(profile.totalBudget ?? '');
+    }
+    if (step.id === 'flow:specialization' && profile.specializationSkipped) return '';
+    if (step.id === 'flow:accommodation' && profile.accommodationSkipped) return '';
+    if (step.onboardingId) return String(profile.onboardingAnswers?.[step.onboardingId] || '');
+    return step.answerText(profile) || initialSelected[0] || '';
+  })();
+  const initialCustom = initialSelected.some(
+    (value) => options.length > 0 && !options.some((option) => option.value === value),
+  );
+  const [selected, setSelected] = useState<string[]>(initialSelected);
+  const [text, setText] = useState(initialText);
+  const [customMode, setCustomMode] = useState(initialCustom);
 
   const submit = (input: CounsellingAnswerInput) => {
     const accepted = onAnswer(input);
@@ -157,7 +173,7 @@ export function AnswerPanel({
           {helper}
           <div className="flex items-center gap-2">
             <select
-              value=""
+              value={initialSelected[0] || ''}
               onChange={(event) => {
                 if (event.target.value) submit({ value: event.target.value });
               }}
@@ -182,17 +198,29 @@ export function AnswerPanel({
       <div className="space-y-2" data-step={step.id}>
         {helper}
         <div className="flex flex-wrap gap-2">
-          {options.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => submit({ value: option.value })}
-              className="rounded-full border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700"
-            >
-              <span>{option.label}</span>
-              {option.hint && <span className="ml-1 text-[10px] text-neutral-400">({option.hint})</span>}
-            </button>
-          ))}
+          {options.map((option) => {
+            const active = initialSelected.includes(option.value);
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                data-selected={active ? 'true' : undefined}
+                onClick={() => submit({ value: option.value })}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-neutral-300 bg-white text-neutral-700 hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700'
+                }`}
+              >
+                {active && <Check className="size-3" />}
+                <span>{option.label}</span>
+                {option.hint && (
+                  <span className={`text-[10px] ${active ? 'text-indigo-100' : 'text-neutral-400'}`}>({option.hint})</span>
+                )}
+              </button>
+            );
+          })}
           {step.allowCustom && (
             <button
               type="button"

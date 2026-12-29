@@ -272,3 +272,135 @@ test('a live scholarship row renders every required card field', async () => {
   assert.match(html, /31 Jan 2027/);
   assert.match(html, /https:\/\/www\.tum\.de\/en\/studies\/fees-and-financial-aid/);
 });
+
+test('the answer panel pre-populates the previous answer when a question is reopened', async () => {
+  const { AnswerPanel } = await vite.ssrLoadModule('/src/components/CounsellingAnswerPanel.tsx');
+
+  const baseProps = {
+    error: '',
+    countryStatus: 'ready' as const,
+    currency: 'INR',
+    onCurrencyChange: () => {},
+    fxStatus: 'ready' as const,
+    onRetryFx: () => {},
+    onRetryCountries: () => {},
+    onAnswer: () => true,
+  };
+
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' });
+  profile = answer(profile, 'flow:destination', { value: 'Abroad' });
+  profile = answer(profile, 'flow:countries', { values: ['Canada'], value: 'Canada' });
+  profile = answer(profile, 'flow:level', { value: "Master's" });
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' });
+  profile = answer(profile, 'flow:specialization', { value: 'Artificial Intelligence' });
+
+  const plan = buildCounsellingPlan(profile, CONTEXT);
+  const levelStep = plan.find((step) => step.id === 'flow:level')!;
+  const levelHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: levelStep,
+    profile,
+  }));
+  assert.equal((levelHtml.match(/data-selected="true"/g) ?? []).length, 1);
+  assert.match(levelHtml, /Master&#x27;s|Master's/);
+
+  const courseStep = plan.find((step) => step.id === 'flow:course')!;
+  const courseHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: courseStep,
+    profile,
+  }));
+  assert.equal((courseHtml.match(/data-selected="true"/g) ?? []).length, 1);
+  assert.match(courseHtml, /Computer Science/);
+
+  const nameStep = plan.find((step) => step.id === 'flow:student-name')!;
+  const nameHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: nameStep,
+    profile,
+  }));
+  assert.match(nameHtml, /value="Asha Rao"/);
+
+  const specialisationStep = plan.find((step) => step.id === 'flow:specialization')!;
+  const specialisationHtml = renderToStaticMarkup(createElement(AnswerPanel, {
+    ...baseProps,
+    step: specialisationStep,
+    profile,
+  }));
+  assert.match(specialisationHtml, /value="Artificial Intelligence"/);
+});
+
+test('the chat transcript offers an edit control for every current answer', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' });
+  profile = answer(profile, 'flow:destination', { value: 'Abroad' });
+  profile = answer(profile, 'flow:countries', { values: ['Canada'], value: 'Canada' });
+  profile = answer(profile, 'flow:level', { value: "Master's" });
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' });
+  profile = answer(profile, 'flow:specialization', { value: 'Artificial Intelligence' });
+
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile,
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      { id: 2, role: 'user', text: 'Asha Rao', step: 'flow:student-name' },
+      { id: 3, role: 'user', text: 'Abroad', step: 'flow:destination' },
+      { id: 4, role: 'user', text: 'Canada', step: 'flow:countries' },
+      { id: 5, role: 'user', text: "Master's", step: 'flow:level' },
+      { id: 6, role: 'user', text: 'Computer Science', step: 'flow:course' },
+      { id: 7, role: 'user', text: 'Artificial Intelligence', step: 'flow:specialization' },
+    ],
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    const editButtons = html.match(/aria-label="Edit answer:/g) ?? [];
+    assert.equal(editButtons.length, 6, 'each of the six current answers has its own edit control');
+    assert.match(html, /Edit answer: Which programme level/);
+    assert.match(html, /Edit answer: Which course/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});

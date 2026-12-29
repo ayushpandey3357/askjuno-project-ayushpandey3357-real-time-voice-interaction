@@ -43,6 +43,7 @@ import { getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { normalizeCountryLookupItems } from '../lib/questionnaire';
 import type { AccountState, College, ConversationEntry, ConversationRichCard, StudentProfile } from '../types';
 import {
+  applyCounsellingEdit,
   buildCounsellingPlan,
   clearCounsellingState,
   counsellingSummary,
@@ -224,6 +225,7 @@ export function ConversationalCounsellor({
   const [recommendationIds, setRecommendationIds] = useState<string[]>(boot.recommendationIds);
   const [completed, setCompleted] = useState(boot.completed);
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
+  const [branchingAfterEdit, setBranchingAfterEdit] = useState(false);
   const [answerError, setAnswerError] = useState('');
   const [storageError, setStorageError] = useState('');
   const [accountSaveError, setAccountSaveError] = useState('');
@@ -511,24 +513,49 @@ export function ConversationalCounsellor({
   const answer = useCallback((input: CounsellingAnswerInput): boolean => {
     const step = activeStep;
     if (!step) return false;
-    const result = step.apply(profile, input, ctx);
+    const wasEditing = editingStepId !== null;
+    const result = wasEditing
+      ? applyCounsellingEdit(profile, step.id, input, ctx)
+      : step.apply(profile, input, ctx);
     if (!result.ok) {
       setAnswerError(result.error);
       return false;
     }
     const display = step.answerText(result.profile) || input.value || (input.skipped ? 'Skip for now' : '');
+    const nextStepAfterAnswer = getNextCounsellingStep(result.profile, ctx);
+    const continueBranch = wasEditing || branchingAfterEdit;
     setAnswerError('');
     setEditingStepId(null);
     setProfile(result.profile);
     if (result.profile.budgetCurrency && step.currencyPicker) {
       setBudgetCurrency(result.profile.budgetCurrency);
     }
-    setMessages((previous) => [
-      ...previous,
-      { id: nextMessageId(previous), role: 'user', text: display || 'Skip for now', step: step.id },
-    ]);
+    if (!nextStepAfterAnswer) setBranchingAfterEdit(false);
+    setMessages((previous) => {
+      const next = [
+        ...previous,
+        { id: nextMessageId(previous), role: 'user' as const, text: display || 'Skip for now', step: step.id },
+      ];
+      // Reopening an earlier answer starts a fresh branch at the end of the
+      // conversation. Add every following question there even when an older
+      // copy exists above, so the student continues from the correction and
+      // reset questions are asked again in order.
+      if (continueBranch && nextStepAfterAnswer && nextStepAfterAnswer.id !== step.id) {
+        next.push({ ...questionMessage(nextStepAfterAnswer), id: nextMessageId(next) });
+      } else if (continueBranch && !nextStepAfterAnswer) {
+        // The edited branch leaves no follow-up question: replace the old
+        // summary with a fresh one after the corrected answer so it reflects
+        // the new profile.
+        const withoutSummary = next.filter((message) => message.step !== SUMMARY_STEP);
+        return [
+          ...withoutSummary,
+          { ...summaryMessage(result.profile, ctx), id: nextMessageId(withoutSummary) },
+        ];
+      }
+      return next;
+    });
     return true;
-  }, [activeStep, profile, ctx]);
+  }, [activeStep, profile, ctx, editingStepId, branchingAfterEdit]);
 
   const onVoiceTranscript = useCallback((transcript: string): boolean => {
     if (!activeStep) return false;
@@ -562,12 +589,22 @@ export function ConversationalCounsellor({
   }, [activeStep, answer, budgetCurrency]);
 
   const beginEdit = useCallback((stepId: string) => {
+    if (editingStepId === stepId) return;
     const step = findCounsellingStep(profile, stepId, ctx);
     if (!step) {
       setAnswerError('That answer is no longer part of your current plan. Finish the current question first.');
       return;
     }
+    if (step.id === 'flow:total-budget') {
+      // The stored total is already converted to INR, so show it in INR rather
+      // than pre-filling the amount while a foreign currency is still selected.
+      setBudgetCurrency('INR');
+    } else if (step.currencyPicker) {
+      setBudgetCurrency(profile.budgetCurrency || 'INR');
+    }
     setEditingStepId(stepId);
+    setBranchingAfterEdit(true);
+    setCompleted(false);
     setAnswerError('');
     setShowReview(false);
     setMessages((previous) => [
@@ -588,7 +625,7 @@ export function ConversationalCounsellor({
           : undefined,
       },
     ]);
-  }, [profile, ctx]);
+  }, [profile, ctx, editingStepId]);
 
   const startOver = useCallback(() => {
     if (!window.confirm('Clear your answers and start the conversation again? Your saved colleges stay saved.')) return;
@@ -597,6 +634,7 @@ export function ConversationalCounsellor({
     const firstStep = getNextCounsellingStep(fresh, freshCtx);
     setProfile(fresh);
     setEditingStepId(null);
+    setBranchingAfterEdit(false);
     setAnswerError('');
     setCompleted(false);
     setRecommendationIds([]);
@@ -694,6 +732,18 @@ export function ConversationalCounsellor({
   const activeIndex = activeQuestion
     ? messages.findIndex((message) => message.id === activeQuestion.id)
     : -1;
+
+  // Each step can have several answer bubbles after edits. Only the most recent
+  // one reflects the profile; older copies stay visible as history but are not
+  // offered for editing again.
+  const latestAnswerIdByStep = useMemo(() => {
+    const latest = new Map<string, number>();
+    messages.forEach((message) => {
+      if (message.role === 'user' && message.step) latest.set(message.step, message.id);
+    });
+    return latest;
+  }, [messages]);
+  const stepById = useMemo(() => new Map(plan.map((step) => [step.id, step])), [plan]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
@@ -806,6 +856,12 @@ export function ConversationalCounsellor({
           >
             {messages.map((message, index) => {
               const current = isActiveQuestion(message);
+              const answerStep = message.role === 'user' && message.step ? stepById.get(message.step) : null;
+              const isLatestAnswer =
+                message.role === 'user' && Boolean(message.step) && latestAnswerIdByStep.get(message.step!) === message.id;
+              const isCurrentAnswer = isLatestAnswer && Boolean(answerStep?.isAnswered(profile));
+              const canEdit = isCurrentAnswer && editingStepId !== message.step;
+              const isEarlierAnswer = message.role === 'user' && Boolean(message.step) && !isCurrentAnswer;
               return (
                 <div
                   key={message.id}
@@ -821,19 +877,52 @@ export function ConversationalCounsellor({
                   </div>
                   <div className="flex max-w-[88%] min-w-0 flex-col gap-3">
                     {message.text && (
-                      <div
-                        className={`whitespace-pre-line rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                          message.role === 'juno'
-                            ? 'rounded-tl-sm bg-indigo-50 text-neutral-800'
-                            : 'rounded-tr-sm bg-neutral-100 text-neutral-800'
-                        }`}
-                      >
-                        {message.text}
+                      <div className={`flex items-start gap-1.5 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                        <div
+                          className={`whitespace-pre-line rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                            message.role === 'juno'
+                              ? 'rounded-tl-sm bg-indigo-50 text-neutral-800'
+                              : isEarlierAnswer
+                                ? 'rounded-tr-sm bg-neutral-100/70 text-neutral-500'
+                                : 'rounded-tr-sm bg-neutral-100 text-neutral-800'
+                          }`}
+                        >
+                          {message.text}
+                        </div>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => beginEdit(message.step!)}
+                            className="mt-1 grid size-7 shrink-0 place-items-center rounded-full border border-neutral-200 bg-white text-neutral-400 transition hover:border-indigo-400 hover:text-indigo-600"
+                            aria-label={`Edit answer: ${answerStep?.question ?? 'previous answer'}`}
+                            title="Edit this answer"
+                          >
+                            <Pencil className="size-3.5" />
+                          </button>
+                        )}
                       </div>
+                    )}
+
+                    {isEarlierAnswer && (
+                      <span className={`self-end text-[10px] font-medium uppercase tracking-wide text-neutral-400 ${
+                        message.role === 'user' ? '' : 'self-start'
+                      }`}>
+                        Previous answer
+                      </span>
                     )}
 
                     {message.richCard && (
                       <SummaryEvidence card={message.richCard} />
+                    )}
+
+                    {current && activeStep && editingStepId === activeStep.id && (
+                      <p
+                        role="status"
+                        className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800"
+                      >
+                        <Pencil className="size-3" /> Editing a previous answer — choose a new option or submit to save
+                        the change.
+                      </p>
                     )}
 
                     {current && activeStep && (

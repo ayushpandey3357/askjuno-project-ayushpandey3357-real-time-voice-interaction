@@ -27,6 +27,7 @@ import {
 import {
   applyOnboardingAnswer,
   getActiveQuestions,
+  rebuildOnboardingProfile,
   UNKNOWN_REQUIREMENTS,
   type OnboardingQuestion,
   type ProgrammeRequirements,
@@ -82,6 +83,14 @@ export interface CounsellingStep {
 export type CounsellingApplyResult =
   | { ok: true; profile: StudentProfile }
   | { ok: false; error: string };
+
+export interface CounsellingEditResult {
+  ok: true;
+  profile: StudentProfile;
+  /** Downstream answers that the edit made irrelevant and are now asked again. */
+  clearedStepIds: string[];
+  nextStepId: string | null;
+}
 
 export interface CounsellingProgress {
   answered: number;
@@ -256,6 +265,7 @@ function destinationStep(): CounsellingStep {
     ],
     isAnswered: (profile) => ['India', 'Abroad', 'Both'].includes(String(profile.destination || '')),
     answerText: (profile) => String(profile.destination || ''),
+    selectedValues: (profile) => (profile.destination ? [String(profile.destination)] : []),
     apply: (profile, input) => {
       const destination = input.value as Destination;
       if (!['India', 'Abroad', 'Both'].includes(destination)) {
@@ -337,6 +347,7 @@ function levelStep(ctx: CounsellingContext): CounsellingStep {
     options: QUESTIONNAIRE_LEVELS.map((item) => ({ label: item.label, value: item.value })),
     isAnswered: (profile) => Boolean(profile.level),
     answerText: (profile) => String(profile.level || ''),
+    selectedValues: (profile) => (profile.level ? [String(profile.level)] : []),
     apply: (profile, input) => {
       const level = input.value as ProgrammeLevel;
       if (!QUESTIONNAIRE_LEVELS.some((item) => item.value === level)) {
@@ -359,6 +370,7 @@ function courseStep(): CounsellingStep {
     options: COURSES.map((course) => ({ label: course, value: course })),
     isAnswered: (profile) => Boolean(profile.course),
     answerText: (profile) => String(profile.course || ''),
+    selectedValues: (profile) => (profile.course ? [String(profile.course)] : []),
     apply: (profile, input) => {
       const course = clean(input.value, 80);
       if (!COURSES.includes(course as (typeof COURSES)[number])) {
@@ -386,6 +398,10 @@ function specializationStep(profile: StudentProfile): CounsellingStep {
     isAnswered: (profile) => Boolean(String(profile.specialization || '').trim()) || profile.specializationSkipped === true,
     answerText: (profile) =>
       String(profile.specialization || '').trim() || (profile.specializationSkipped ? 'Open to all' : ''),
+    selectedValues: (profile) => {
+      const value = String(profile.specialization || '').trim();
+      return value ? [value] : [];
+    },
     apply: (profile, input) => {
       const value = input.skipped ? '' : clean(input.value, 100);
       if (!value) {
@@ -480,6 +496,7 @@ function accommodationStep(): CounsellingStep {
     optional: true,
     isAnswered: (profile) => Boolean(profile.accommodation) || profile.accommodationSkipped === true,
     answerText: (profile) => String(profile.accommodation || '') || (profile.accommodationSkipped ? 'Not decided yet' : ''),
+    selectedValues: (profile) => (profile.accommodation ? [String(profile.accommodation)] : []),
     apply: (profile, input) => {
       const value = clean(input.value, 60);
       if (input.skipped || !value) {
@@ -507,6 +524,7 @@ function intakeStep(): CounsellingStep {
     options: optionsFrom(INTAKE_OPTIONS),
     isAnswered: (profile) => Boolean(String(profile.preferredIntake || '').trim()),
     answerText: (profile) => String(profile.preferredIntake || ''),
+    selectedValues: (profile) => (profile.preferredIntake ? [String(profile.preferredIntake)] : []),
     apply: (profile, input) => {
       if (!INTAKE_OPTIONS.includes(input.value)) return fail('Choose one of the intake options shown.');
       return ok({ ...profile, preferredIntake: input.value });
@@ -527,6 +545,7 @@ function scholarshipStep(): CounsellingStep {
     ],
     isAnswered: (profile) => profile.scholarshipAnswered === true,
     answerText: (profile) => (profile.needsScholarship ? 'Scholarship support needed' : 'Self-funded'),
+    selectedValues: (profile) => (profile.scholarshipAnswered ? [profile.needsScholarship ? 'Yes' : 'No'] : []),
     apply: (profile, input) => {
       if (!['Yes', 'No'].includes(input.value)) return fail('Choose yes or no.');
       const needs = input.value === 'Yes';
@@ -682,6 +701,102 @@ export function applyCounsellingAnswer(
   const step = findCounsellingStep(profile, stepId, ctx);
   if (!step) return fail('That question is not part of your current journey.');
   return step.apply(profile, input, ctx);
+}
+
+/**
+ * Re-answer a question that already appears in the plan. The answer itself uses
+ * the same step handler as the first time, then answers that depended on it are
+ * reset so the student is asked again instead of the journey restarting.
+ */
+export function applyCounsellingEdit(
+  profile: StudentProfile,
+  stepId: string,
+  input: CounsellingAnswerInput,
+  ctx: CounsellingContext,
+): CounsellingEditResult | { ok: false; error: string } {
+  const previousPlan = buildCounsellingPlan(profile, ctx);
+  const step = previousPlan.find((item) => item.id === stepId);
+  if (!step) return { ok: false, error: 'That question is not part of your current journey.' };
+
+  const applied = step.apply(profile, input, ctx);
+  if (!applied.ok) return { ok: false, error: applied.error };
+
+  let nextProfile = resetDependentAnswers(profile, applied.profile, stepId);
+  nextProfile = pruneInactiveOnboardingAnswers(nextProfile, ctx);
+
+  const nextPlan = buildCounsellingPlan(nextProfile, ctx);
+  const nextById = new Map(nextPlan.map((item) => [item.id, item]));
+  const editedIndex = previousPlan.findIndex((item) => item.id === stepId);
+  const clearedStepIds: string[] = [];
+
+  // An answer is stale when it used to be part of the plan but is now either
+  // gone (conditional question no longer applies) or unanswered (reset above).
+  previousPlan.slice(editedIndex + 1).forEach((previousStep) => {
+    if (!previousStep.isAnswered(profile)) return;
+    const nextStep = nextById.get(previousStep.id);
+    if (!nextStep || !nextStep.isAnswered(nextProfile)) clearedStepIds.push(previousStep.id);
+  });
+
+  return {
+    ok: true,
+    profile: nextProfile,
+    clearedStepIds,
+    nextStepId: nextPlan.find((item) => !item.isAnswered(nextProfile))?.id ?? null,
+  };
+}
+
+function resetDependentAnswers(
+  previous: StudentProfile,
+  next: StudentProfile,
+  stepId: string,
+): StudentProfile {
+  let result = next;
+
+  // MBA is a separate degree track: a course or specialisation chosen for a
+  // Master's programme cannot carry over when the student switches into (or
+  // out of) an MBA.
+  if (
+    stepId === 'flow:level' &&
+    previous.level !== next.level &&
+    (previous.level === 'MBA' || next.level === 'MBA')
+  ) {
+    result = {
+      ...result,
+      course: '',
+      specialization: '',
+      specializationSkipped: false,
+    };
+  }
+
+  // A specialisation belongs to the field of study, so changing the course
+  // invalidates the old choice and asks the specialisation question again.
+  if (stepId === 'flow:course' && previous.course !== next.course) {
+    result = {
+      ...result,
+      specialization: '',
+      specializationSkipped: false,
+    };
+  }
+
+  return result;
+}
+
+/**
+ * Keep only onboarding answers that still belong to the active pathway. The
+ * stored answer for another level can be misleading in summaries and reports
+ * even though its question is no longer rendered, so an edit removes it.
+ */
+function pruneInactiveOnboardingAnswers(profile: StudentProfile, ctx: CounsellingContext): StudentProfile {
+  if (!profile.onboardingAnswers) return profile;
+  const questionIds = new Set(
+    getActiveQuestions(profile, ctx.requirements ?? UNKNOWN_REQUIREMENTS).map((question) => question.id),
+  );
+  const answers = Object.entries(profile.onboardingAnswers).filter(([id]) => questionIds.has(id));
+  if (answers.length === Object.keys(profile.onboardingAnswers).length) return profile;
+  return rebuildOnboardingProfile(
+    { ...profile, onboardingAnswers: Object.fromEntries(answers) },
+    ctx.requirements ?? UNKNOWN_REQUIREMENTS,
+  );
 }
 
 export function getCounsellingProgress(

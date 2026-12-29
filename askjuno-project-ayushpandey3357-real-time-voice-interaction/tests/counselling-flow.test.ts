@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyCounsellingAnswer,
+  applyCounsellingEdit,
   buildCounsellingPlan,
   counsellingSummary,
   emptyCounsellingProfile,
@@ -383,4 +384,127 @@ test('editing an earlier answer never duplicates the question list', () => {
   assert.equal(new Set(after).size, after.length);
   assert.ok(after.includes('flow:countries'));
   assert.equal(edited.course, 'Engineering', 'later answers survive an edit');
+});
+
+test('editing the programme level resets the old course and specialisation branch', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'Abroad' }, ctx);
+  profile = answer(profile, 'flow:countries', { values: ['Canada'], value: 'Canada' }, ctx);
+  profile = answer(profile, 'flow:level', { value: "Master's" }, ctx);
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' }, ctx);
+  profile = answer(profile, 'flow:specialization', { value: 'Artificial Intelligence' }, ctx);
+
+  const edited = applyCounsellingEdit(profile, 'flow:level', { value: 'MBA' }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+
+  assert.equal(edited.profile.level, 'MBA');
+  assert.equal(edited.profile.course, '', 'the Master\'s course does not silently carry into an MBA');
+  assert.equal(edited.profile.specialization, '');
+  assert.equal(edited.profile.destination, 'Abroad', 'unrelated answers are preserved');
+  assert.deepEqual(edited.profile.preferredCountries, ['Canada']);
+  assert.ok(edited.clearedStepIds.includes('flow:course'));
+  assert.ok(edited.clearedStepIds.includes('flow:specialization'));
+  assert.equal(edited.nextStepId, 'flow:course');
+  assert.ok(buildCounsellingPlan(edited.profile, ctx).some((step) => step.id === 'flow:course' && !step.isAnswered(edited.profile)));
+});
+
+test('editing the course resets only its dependent specialisation', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'India' }, ctx);
+  profile = answer(profile, 'flow:level', { value: "Master's" }, ctx);
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' }, ctx);
+  profile = answer(profile, 'flow:specialization', { value: 'Artificial Intelligence' }, ctx);
+  profile = answer(profile, 'flow:tuition-budget', { value: '500000', currency: 'INR' }, ctx);
+
+  const edited = applyCounsellingEdit(profile, 'flow:course', { value: 'Management' }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+
+  assert.equal(edited.profile.course, 'Management');
+  assert.equal(edited.profile.specialization, '');
+  assert.equal(edited.profile.level, "Master's", 'the level is upstream and stays');
+  assert.equal(edited.profile.budget, 500000, 'the budget is unrelated and stays');
+  assert.deepEqual(edited.clearedStepIds.filter((id) => id !== 'flow:specialization'), []);
+  assert.equal(edited.nextStepId, 'flow:specialization');
+});
+
+test('editing the destination resets country answers and keeps the rest of the plan', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'Abroad' }, ctx);
+  profile = answer(profile, 'flow:countries', { values: ['Canada', 'Germany'], value: 'Canada, Germany' }, ctx);
+  profile = answer(profile, 'flow:level', { value: "Master's" }, ctx);
+
+  const edited = applyCounsellingEdit(profile, 'flow:destination', { value: 'India' }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+
+  assert.equal(edited.profile.location, 'Open to suggestions');
+  assert.deepEqual(edited.profile.preferredCountries, []);
+  assert.equal(edited.profile.level, "Master's", 'downstream answers that still apply are preserved');
+  assert.ok(edited.clearedStepIds.includes('flow:countries'));
+  assert.equal(edited.nextStepId, 'flow:course', 'the plan continues from the current unanswered question');
+});
+
+test('editing a later answer keeps the completed plan and refreshes its summary', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  let guard = 0;
+  while (true) {
+    const step = nextStep(profile, ctx);
+    if (!step) break;
+    const input = step.id === 'flow:destination' ? { value: 'Abroad' } : defaultInput(step);
+    profile = answer(profile, step.id, input, ctx);
+    guard += 1;
+    if (guard > 120) assert.fail('the conversation did not converge');
+  }
+  assert.equal(isCounsellingComplete(profile, ctx), true);
+
+  const edited = applyCounsellingEdit(profile, 'flow:tuition-budget', { value: '750000', currency: 'INR' }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+
+  assert.equal(isCounsellingComplete(edited.profile, ctx), true);
+  assert.equal(edited.clearedStepIds.length, 0, 'a budget edit does not invalidate later answers');
+  assert.equal(edited.nextStepId, null);
+  assert.equal(edited.profile.studentName, profile.studentName);
+  assert.equal(edited.profile.level, profile.level);
+  assert.equal(edited.profile.specialization, profile.specialization);
+  const budgetRow = counsellingSummary(edited.profile, ctx)
+    .flatMap((section) => section.rows)
+    .find((row) => row.label === 'Annual tuition budget');
+  assert.match(budgetRow?.value ?? '', /7,50,000/);
+});
+
+test('editing the level removes academic answers from the old pathway', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'India' }, ctx);
+  profile = answer(profile, 'flow:level', { value: "Bachelor's" }, ctx);
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' }, ctx);
+  profile = answer(profile, 'flow:specialization', { value: '', skipped: true }, ctx);
+  profile = advanceTo(profile, 'flow:onboarding:currentQualification', ctx);
+  profile = answer(profile, 'flow:onboarding:currentQualification', { value: 'Class 12' }, ctx);
+  profile = advanceTo(profile, 'flow:onboarding:class12Percentage', ctx);
+  profile = answer(profile, 'flow:onboarding:class12Percentage', { value: '88%' }, ctx);
+  assert.equal(profile.onboardingAnswers?.class12Percentage, '88%');
+
+  const edited = applyCounsellingEdit(profile, 'flow:level', { value: "Master's" }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+
+  assert.equal(edited.profile.onboardingAnswers?.class12Percentage, undefined);
+  assert.equal(edited.profile.onboardingAnswers?.class12Board, undefined);
+  assert.ok(edited.clearedStepIds.includes('flow:onboarding:class12Percentage'));
+  const nextPlan = buildCounsellingPlan(edited.profile, ctx);
+  assert.ok(nextPlan.some((step) => step.id === 'flow:onboarding:bachelorDegree'));
+  assert.equal(nextPlan.some((step) => step.id.startsWith('flow:onboarding:class12')), false);
+  assert.equal(edited.profile.course, 'Computer Science', 'the course field still applies to a Master\'s');
 });
