@@ -283,6 +283,13 @@ function englishFollowUps(answers: OnboardingAnswers): OnboardingQuestion[] {
   ];
 }
 
+function customDegreeOptions(options: readonly string[]): string[] {
+  // The answer panel adds its own "Other (custom answer)" entry whenever
+  // allowCustom is set. Removing the base "Other" value keeps that custom
+  // choice unambiguous while preserving every named degree option.
+  return options.filter((degree) => degree !== 'Other');
+}
+
 function buildDegreeBlock(
   profile: StudentProfile,
   prefix: 'bachelor' | 'master',
@@ -323,7 +330,7 @@ function buildDegreeBlock(
       isMaster
         ? "Which Master's degree are you pursuing or have you completed?"
         : "Which Bachelor's degree are you pursuing or have you completed?",
-      isMaster ? [...MASTER_DEGREE_OPTIONS] : [...BACHELOR_DEGREE_OPTIONS],
+      customDegreeOptions(isMaster ? MASTER_DEGREE_OPTIONS : BACHELOR_DEGREE_OPTIONS),
       { allowCustom: true },
     ),
     fieldQuestion,
@@ -582,7 +589,7 @@ export function getActiveQuestions(
         "Master's degree",
         'qualification',
         "Which Master's degree have you completed, or are you pursuing?",
-        [...MASTER_DEGREE_OPTIONS],
+        customDegreeOptions(MASTER_DEGREE_OPTIONS),
         { allowCustom: true, help: "Most doctoral programmes expect a Master's qualification; check each programme." },
       ),
       ...(degreeFieldExamples(answers.masterDegree).length > 0

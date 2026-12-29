@@ -22,6 +22,10 @@ import {
   UNKNOWN_REQUIREMENTS,
 } from '../src/lib/onboardingEngine.ts';
 import { recommend, scoreCollege } from '../src/lib/recommender.ts';
+import {
+  BACHELOR_DEGREE_OPTIONS,
+  MASTER_DEGREE_OPTIONS,
+} from '../src/lib/academicDisciplines.ts';
 import type { College, CountryFitDataset, FxRatesResponse, StudentProfile } from '../src/types.ts';
 
 const FX: FxRatesResponse = {
@@ -349,6 +353,51 @@ test("Master’s and MBA ask only for the Bachelor’s completion year, while a 
   assert.ok(pursuingIds.includes('bachelorUniversity'));
   assert.ok(pursuingIds.includes('bachelorStatus'));
   assert.ok(pursuingIds.includes('bachelorYear'));
+});
+
+test('custom-enabled degree questions expose one custom Other choice', () => {
+  const cases: Array<{
+    level: string;
+    id: string;
+    source: readonly string[];
+    onboardingAnswers?: Record<string, string>;
+  }> = [
+    {
+      level: "Bachelor's",
+      id: 'bachelorDegree',
+      source: BACHELOR_DEGREE_OPTIONS,
+      onboardingAnswers: { currentQualification: "Bachelor's (pursuing)" },
+    },
+    { level: "Master's", id: 'bachelorDegree', source: BACHELOR_DEGREE_OPTIONS },
+    { level: 'PhD', id: 'masterDegree', source: MASTER_DEGREE_OPTIONS },
+  ];
+
+  for (const entry of cases) {
+    const profile = baseProfile({
+      level: entry.level,
+      onboardingAnswers: entry.onboardingAnswers,
+    });
+    const question = getActiveQuestions(profile, UNKNOWN_REQUIREMENTS)
+      .find((item) => item.id === entry.id);
+    assert.ok(question, `${entry.level}: ${entry.id} should be active`);
+    assert.equal(question.allowCustom, true, `${entry.level}: custom degree should remain enabled`);
+    assert.deepEqual(
+      question.options?.map((option) => option.value),
+      entry.source.filter((degree) => degree !== 'Other'),
+      `${entry.level}: all named degrees should remain, without a duplicate Other`,
+    );
+    assert.equal(
+      question.options?.some((option) => option.value === 'Other' || option.label === 'Other'),
+      false,
+      `${entry.level}: plain Other should be left to the custom answer control`,
+    );
+
+    const custom = applyOnboardingAnswer(profile, entry.id, 'Bachelor of Fine Arts', UNKNOWN_REQUIREMENTS);
+    assert.equal(custom.ok, true, `${entry.level}: custom degree should be accepted`);
+    if (custom.ok) {
+      assert.equal(custom.profile.onboardingAnswers?.[entry.id], 'Bachelor of Fine Arts');
+    }
+  }
 });
 
 test('scenario 3b: Master’s work question becomes required only when API requirements demand it', () => {
