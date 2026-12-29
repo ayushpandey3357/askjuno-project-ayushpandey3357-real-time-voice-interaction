@@ -26,7 +26,7 @@ import { CollegeDetails } from './CollegeDetails';
 import { api } from '../lib/api';
 import { displayUniversityName } from '../data';
 import { convertToINR, loadLiveFxRates } from '../lib/fx';
-import { scoreCollege } from '../lib/recommender';
+import { courseMatchesField, courseMatchesLevel, courseMatchesSpecialization, scoreCollege } from '../lib/recommender';
 import { INFORMATION_UNAVAILABLE } from '../lib/countryRecommendation';
 import {
   buildQuestionnaireSummary,
@@ -75,21 +75,6 @@ function eligibilityTone(rec: Recommendation): 'neutral' | 'emerald' | 'amber' {
   return 'neutral';
 }
 
-function courseMatchesLevel(course: CollegeCourse, level: string): boolean {
-  const name = String(course.name || '');
-  const courseLevel = String(course.level || '');
-  if (!level) return true;
-  if (level === 'MBA') return /\bMBA\b|master of business administration/i.test(name);
-  if (level === "Master's") {
-    if (/\bMBA\b|master of business administration/i.test(name)) return false;
-    return courseLevel === "Master's" || /master|msc|\bma\b|m\.tech|pg diploma/i.test(`${courseLevel} ${name}`);
-  }
-  if (level === 'PhD') return courseLevel === 'PhD' || /\bph\.?d\b|doctorate|doctoral/i.test(name);
-  if (level === 'Diploma' || level === 'PG Diploma') return /diploma|certificate/i.test(`${courseLevel} ${name}`);
-  if (level === "Bachelor's") return courseLevel === "Bachelor's" || /\bbachelor|b\.?sc|b\.?tech|b\.?a\b|undergraduate/i.test(name);
-  return true;
-}
-
 function pickPrimaryCourse(college: College, profile: StudentProfile, programmeFilter: string): CollegeCourse | null {
   const details = Array.isArray(college.courseDetails) ? college.courseDetails : [];
   if (details.length === 0) return null;
@@ -97,14 +82,22 @@ function pickPrimaryCourse(college: College, profile: StudentProfile, programmeF
   const withFilter = filter
     ? details.filter((course) => `${course.name || ''} ${course.subject || ''}`.toLowerCase().includes(filter))
     : details;
-  const pool = withFilter.length ? withFilter : details;
-  const levelPool = profile.level ? pool.filter((course) => courseMatchesLevel(course, profile.level)) : [];
-  return levelPool[0] || pool[0] || null;
+  if (filter && withFilter.length === 0) return null;
+  const pool = filter ? withFilter : details;
+  const levelPool = profile.level
+    ? pool.filter((course) => courseMatchesLevel(course, profile.level))
+    : pool;
+  const fieldPool = profile.course && profile.course !== 'Other'
+    ? levelPool.filter((course) => courseMatchesField(course, profile))
+    : levelPool;
+  if (fieldPool.length === 0) return null;
+  return fieldPool.find((course) => courseMatchesSpecialization(course, profile)) || fieldPool[0] || null;
 }
 
 function formatListedTuition(college: College, course: CollegeCourse | null, fxRates: Record<string, number> | null): { listed: string; inr: string } {
-  const fee = Number(course ? course.fee : college.annualFees);
-  const currency = String((course ? course.currency : college.currency) || '').trim().toUpperCase();
+  const hasDetails = Array.isArray(college.courseDetails) && college.courseDetails.length > 0;
+  const fee = Number(course ? course.fee : (hasDetails ? null : college.annualFees));
+  const currency = String((course ? course.currency : (hasDetails ? '' : college.currency)) || '').trim().toUpperCase();
   if (!Number.isFinite(fee) || fee <= 0 || !/^[A-Z]{3}$/.test(currency)) {
     return { listed: NOT_AVAILABLE, inr: '' };
   }
@@ -258,6 +251,7 @@ export function UniversityResultsPage({
           location: profile.location || 'Open to suggestions',
           level: profile.level || '',
           course: profile.course || '',
+          specialization: profile.specialization || '',
           country: filters.country,
           programme: filters.programme,
           tuitionMin,
@@ -296,6 +290,7 @@ export function UniversityResultsPage({
     profile.location,
     profile.level,
     profile.course,
+    profile.specialization,
     filters.country,
     filters.programme,
     filters.tuitionMin,

@@ -844,6 +844,7 @@ app.get('/api/portal/colleges', guestSearchGuard(() => portalEnabled()), wrap(as
     location: clean(req.query.location, 200),
     level: clean(req.query.level, 30),
     course: clean(req.query.course, 80),
+    specialization: clean(req.query.specialization, 100),
   };
 
   if (!portalEnabled()) {
@@ -933,6 +934,7 @@ app.get('/api/portal/university-results', wrap(async (req, res) => {
     location: clean(req.query.location, 200),
     level: clean(req.query.level, 30),
     course: clean(req.query.course, 80),
+    specialization: clean(req.query.specialization, 100),
   };
   const options = {
     country: clean(req.query.country, 100),
@@ -996,6 +998,7 @@ app.get('/api/portal/programme-requirements', wrap(async (req, res) => {
     location: clean(req.query.location, 200),
     level: clean(req.query.level, 30),
     course: clean(req.query.course, 80),
+    specialization: clean(req.query.specialization, 100),
   };
   try {
     const colleges = await fetchPortalColleges(profile, { fullCourseDetails: true });
@@ -1276,10 +1279,11 @@ app.get('/api/colleges/compare', requireAuth, wrap(async (req, res) => {
 // query would make the first request after a restart very slow.
 let liveScholarshipsNextSyncAt = 0;
 let liveScholarshipsFeed = { providerConfigured: false, providerAvailable: false, providerError: null, dataset: null };
+let liveScholarshipsSyncPromise = null;
 const SCHOLARSHIPS_SYNC_TTL_MS = findScholarshipEnabled() ? FIND_SCHOLARSHIP_TTL_MS : SCHOLARSHIPS_CACHE_TTL_MS;
 const SCHOLARSHIPS_PROVIDER_RETRY_MS = 60_000;
 
-async function syncLiveScholarships() {
+async function runLiveScholarshipsSync() {
   if (Date.now() < liveScholarshipsNextSyncAt) return liveScholarshipsFeed;
 
   const feed = await fetchLiveScholarships();
@@ -1365,17 +1369,48 @@ async function syncLiveScholarships() {
   return liveScholarshipsFeed;
 }
 
+// Coalesce concurrent refreshes. The catalogue route can serve existing rows
+// while this promise keeps running, so a slow provider crawl never blocks a
+// page that already has usable data.
+function syncLiveScholarships() {
+  if (Date.now() < liveScholarshipsNextSyncAt) return Promise.resolve(liveScholarshipsFeed);
+  if (liveScholarshipsSyncPromise) return liveScholarshipsSyncPromise;
+  liveScholarshipsSyncPromise = runLiveScholarshipsSync().finally(() => {
+    liveScholarshipsSyncPromise = null;
+  });
+  return liveScholarshipsSyncPromise;
+}
+
 app.get('/api/scholarships', guestSearchGuard((req) => Boolean(typeof req.query.q === 'string' && req.query.q.trim())), wrap(async (req, res) => {
   const { destination, q } = req.query;
   const where = {};
   if (destination === 'Abroad') where.forAbroad = true;
   else if (destination === 'India') where.forAbroad = false;
 
-  let feed;
+  let feed = liveScholarshipsFeed;
   let scholarships;
   try {
-    feed = await syncLiveScholarships();
     scholarships = await prisma.scholarship.findMany({ where });
+    if (scholarships.length === 0) {
+      // No usable local rows: the first load must wait for the provider.
+      feed = await syncLiveScholarships();
+      scholarships = await prisma.scholarship.findMany({ where });
+    } else if (Date.now() >= liveScholarshipsNextSyncAt) {
+      // Stale-while-revalidate: give an already-warm provider a short window to
+      // answer so tests and fast providers keep exact status metadata, but never
+      // hold the page for a multi-page crawl. The refresh continues in the
+      // background and updates the next request.
+      const refresh = syncLiveScholarships().catch((error) => {
+        console.warn('[scholarships] background refresh failed:', error?.message || error);
+        return liveScholarshipsFeed;
+      });
+      await Promise.race([
+        refresh,
+        new Promise((resolve) => setTimeout(resolve, 75)),
+      ]);
+      feed = liveScholarshipsFeed;
+      scholarships = await prisma.scholarship.findMany({ where });
+    }
   } catch (error) {
     liveScholarshipsNextSyncAt = 0;
     console.error(

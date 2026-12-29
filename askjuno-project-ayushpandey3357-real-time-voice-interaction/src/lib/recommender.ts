@@ -105,22 +105,140 @@ function isFresher(profile: StudentProfile): boolean {
   return /fresher|no experience|less than 1|none/i.test(raw);
 }
 
-function courseMatchesLevel(course: CollegeCourse, level: ProgrammeLevel | ''): boolean {
-  if (!level) return true;
+export type CourseRelevance = 'specialisation' | 'course' | 'level' | 'unknown' | 'none';
+export type CourseLevelStatus = 'match' | 'mismatch' | 'unknown';
+
+const KNOWN_COURSE_CATEGORIES = new Set([
+  'Engineering',
+  'Computer Science',
+  'Management',
+  'Medical',
+  'Arts',
+  'Commerce',
+  'Science',
+  'Law',
+]);
+
+// The same category order as the MeetUniversity mapper. The first match wins,
+// so "Data Science" stays Computer Science rather than being reduced to the
+// generic "science" token.
+const COURSE_CATEGORY_PATTERNS: [string, RegExp][] = [
+  ['Computer Science', /computer|software|data|cyber|information technology|\bai\b|artificial intelligence|machine learning|computing/i],
+  ['Engineering', /engineering|mechanical|civil|electrical|aerospace|robotic/i],
+  ['Medical', /medicine|medical|nursing|health|pharma|biolog/i],
+  ['Law', /law|legal/i],
+  ['Management', /business|management|mba|finance|marketing|econom|account/i],
+  ['Commerce', /commerce/i],
+  ['Science', /physics|chemistry|math|statistic|\bscience\b/i],
+  ['Arts', /art\b|design|media|humanit|journal|music/i],
+];
+
+function courseCategory(text: string): string {
+  for (const [category, pattern] of COURSE_CATEGORY_PATTERNS) {
+    if (pattern.test(text)) return category;
+  }
+  return '';
+}
+
+function normalizedLevelFamily(course: CollegeCourse): string {
   const name = String(course.name || '');
-  const courseLevel = course.level || '';
-  if (level === 'MBA') {
-    return (/master/i.test(String(courseLevel)) || courseLevel === 'MBA') && /\bMBA\b|master of business administration/i.test(name);
+  const raw = String(course.level || '').trim();
+  if (/^pg diploma$|post.?graduate diploma|^pgdm$/i.test(raw) || /\bpg\s?diploma\b|post.?graduate diploma/i.test(name)) {
+    return 'pgdip';
   }
-  if (level === "Master's") {
-    // Do not apply MBA admission rules to unrelated Master's programmes.
-    if (/\bMBA\b|master of business administration/i.test(name)) return false;
-    return !courseLevel || /master|pg diploma/i.test(String(courseLevel));
+  if (/^phd$|doctorate|doctoral/i.test(raw) || /\bph\.?\s?d\b|doctorate|doctoral|doctor of philosophy/i.test(name)) {
+    return 'phd';
   }
-  if (level === 'PhD') return courseLevel === 'PhD';
-  if (level === 'Diploma' || level === 'PG Diploma') return /diploma|certificate/i.test(`${courseLevel} ${name}`);
-  if (level === "Bachelor's") return courseLevel === "Bachelor's" || (!courseLevel && !/master|MBA|PhD/i.test(name));
-  return !courseLevel || courseLevel === level;
+  if (/^mba$/i.test(raw) || /\bmba\b|master of business administration/i.test(name)) return 'mba';
+  if (/^master'?s?$|^pg$|post.?graduate|master/i.test(raw) || /\bmaster|masters|\bmsc\b|\bm\.?tech\b|\bmca\b|\bma\b/i.test(name)) {
+    return 'master';
+  }
+  if (/^bachelor'?s?$|^ug$|under.?graduate|bachelor/i.test(raw) || /\bbachelor|\bb\.?tech\b|\bbsc\b|\bbca\b|\bbba\b|\bba\b|undergraduate/i.test(name)) {
+    return 'bachelor';
+  }
+  if (/^diploma$|certificate/i.test(raw) || /\bdiploma\b|\bcertificate\b/i.test(name)) return 'diploma';
+  return '';
+}
+
+function selectedLevelFamily(level: ProgrammeLevel | ''): string {
+  const text = String(level || '').trim().toLowerCase();
+  if (!text) return '';
+  if (/^mba$/.test(text)) return 'mba';
+  if (/ph\.?d|doctor/.test(text)) return 'phd';
+  if (/pg diploma/.test(text)) return 'pgdip';
+  if (/master|post.?graduate/.test(text)) return 'master';
+  if (/bachelor|under.?graduate/.test(text)) return 'bachelor';
+  if (/diploma|certificate/.test(text)) return 'diploma';
+  return '';
+}
+
+/**
+ * Strict level evaluation. An absent level is NOT treated as Master's; the
+ * level is inferred only when the programme name is unmistakable. This keeps
+ * unknown eligibility separate from a confirmed level mismatch.
+ */
+export function courseLevelStatus(course: CollegeCourse, level: ProgrammeLevel | ''): CourseLevelStatus {
+  const target = selectedLevelFamily(level);
+  if (!target) return 'match';
+  const family = normalizedLevelFamily(course);
+  if (!family) return 'unknown';
+  if (family === target) return 'match';
+  // MBA is a separate pathway from a general Master's even though both are PG.
+  if (target === 'master' && family === 'mba') return 'mismatch';
+  if (target === 'mba' && family === 'master') return 'mismatch';
+  // Diploma and PG Diploma are adjacent but distinct pathways.
+  if ((target === 'diploma' || target === 'pgdip') && (family === 'diploma' || family === 'pgdip')) {
+    return target === family ? 'match' : 'mismatch';
+  }
+  return 'mismatch';
+}
+
+export function courseMatchesLevel(course: CollegeCourse, level: ProgrammeLevel | ''): boolean {
+  return courseLevelStatus(course, level) === 'match';
+}
+
+/** Field/category evaluation, independent of level and specialisation. */
+export function courseMatchesField(course: CollegeCourse, profile: StudentProfile): boolean {
+  const selected = String(profile.course || '').trim();
+  if (!selected || selected === 'Other') return true;
+  const text = `${course.subject || ''} ${course.name || ''}`;
+  const category = courseCategory(text);
+  if (KNOWN_COURSE_CATEGORIES.has(selected) && category) {
+    return category.toLowerCase() === selected.toLowerCase();
+  }
+  const selectedLower = selected.toLowerCase();
+  if (text.toLowerCase().includes(selectedLower)) return true;
+  const tokens = selectedLower
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 1 && !['and', 'the', 'of', 'in'].includes(token));
+  return tokens.some((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
+}
+
+/**
+ * Exact or documented-alias specialisation match. AI is two characters, so a
+ * plain `token.length > 2` filter (the old behaviour) silently dropped it.
+ */
+export function courseMatchesSpecialization(course: CollegeCourse, profile: StudentProfile): boolean {
+  const spec = String(profile.specialization || '').trim().toLowerCase();
+  if (!spec) return false;
+  const text = `${course.subject || ''} ${course.name || ''}`.toLowerCase();
+  if (/^(ai|a\.i\.|artificial intelligence|machine learning|ml)$/.test(spec)) {
+    return /\bai\b|artificial intelligence|machine learning|deep learning/.test(text);
+  }
+  if (text.includes(spec)) return true;
+  const tokens = spec.split(/[^a-z0-9]+/).filter((token) => token.length > 1);
+  return tokens.some((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
+}
+
+/** Relevance of a listed programme to the selected level, course and specialisation. */
+export function courseRelevance(course: CollegeCourse | null, profile: StudentProfile): CourseRelevance {
+  if (!course) return profile.course && profile.course !== 'Other' ? 'none' : 'level';
+  const levelStatus = courseLevelStatus(course, profile.level);
+  if (levelStatus === 'unknown') return 'unknown';
+  if (levelStatus === 'mismatch') return 'none';
+  if (!courseMatchesField(course, profile)) return 'none';
+  if (courseMatchesSpecialization(course, profile)) return 'specialisation';
+  return profile.course && profile.course !== 'Other' ? 'course' : 'level';
 }
 
 function evaluateCourse(
@@ -132,22 +250,61 @@ function evaluateCourse(
   const name = course?.name || `${college.courses[0] || 'General'} programme`;
   const checks: EligibilityCheck[] = [];
   const level = profile.level;
-  const levelOk = course ? courseMatchesLevel(course, level) : true;
+  const levelStatus = course ? courseLevelStatus(course, level) : 'match';
+  const relevance = courseRelevance(course, profile);
   checks.push({
     criterion: 'level',
-    status: levelOk ? 'met' : 'not_met',
-    detail: levelOk
+    status: levelStatus === 'match' ? 'met' : levelStatus === 'unknown' ? 'missing_information' : 'not_met',
+    detail: levelStatus === 'match'
       ? `Listed programme fits the selected ${level || 'pathway'} level.`
-      : `Listed programme does not match the selected ${level || 'pathway'} level.`,
+      : levelStatus === 'unknown'
+        ? `The API does not publish a level for this listing, so it cannot be confirmed as ${level || 'the selected pathway'}.`
+        : `Listed programme does not match the selected ${level || 'pathway'} level.`,
     source: 'MeetUniversity programme listing and student selection',
   });
-  if (!levelOk) {
+  if (levelStatus === 'mismatch') {
     return {
       programmeName: name,
       programmeId: course?.portalCourseId,
       status: 'not_eligible',
       label: STATUS_LABEL.not_eligible,
       checks,
+      relevance: 'none',
+      officialUrl: course?.url || college.sourceUrl,
+    };
+  }
+  if (levelStatus === 'unknown') {
+    return {
+      programmeName: name,
+      programmeId: course?.portalCourseId,
+      status: 'missing_eligibility_information',
+      label: STATUS_LABEL.missing_eligibility_information,
+      checks,
+      relevance: 'unknown',
+      officialUrl: course?.url || college.sourceUrl,
+    };
+  }
+
+  // Field/course relevance: a programme in a different subject must never earn
+  // the course-match points or be described as a listed match.
+  const fieldOk = !course || !profile.course || profile.course === 'Other'
+    || courseMatchesField(course, profile);
+  checks.push({
+    criterion: 'course',
+    status: fieldOk ? 'met' : 'not_met',
+    detail: fieldOk
+      ? `Listed programme matches your selected field${profile.course ? ` (${profile.course})` : ''}.`
+      : `Listed programme is not in your selected field (${profile.course}).`,
+    source: 'MeetUniversity programme listing and student selection',
+  });
+  if (!fieldOk) {
+    return {
+      programmeName: name,
+      programmeId: course?.portalCourseId,
+      status: 'not_eligible',
+      label: STATUS_LABEL.not_eligible,
+      checks,
+      relevance: 'none',
       officialUrl: course?.url || college.sourceUrl,
     };
   }
@@ -304,7 +461,7 @@ function evaluateCourse(
     });
   }
 
-  const decisions = checks.filter((check) => check.criterion !== 'level' && check.status !== 'not_required');
+  const decisions = checks.filter((check) => check.criterion !== 'level' && check.criterion !== 'course' && check.status !== 'not_required');
   const failed = decisions.some((check) => check.status === 'not_met');
   const met = decisions.filter((check) => check.status === 'met').length;
   const missing = decisions.filter((check) => check.status === 'missing_information').length;
@@ -320,6 +477,7 @@ function evaluateCourse(
     status,
     label: STATUS_LABEL[status],
     checks,
+    relevance,
     officialUrl: course?.url || college.sourceUrl,
   };
 }
@@ -355,10 +513,19 @@ function summariseEligibility(results: ProgrammeEligibilityResult[]): {
 
 function financialAssessment(college: College, profile: StudentProfile, fxRates?: Record<string, number> | null) {
   const budget = Number(profile.budget) || 0;
-  const courseWithFee = (college.courseDetails || []).find((course) => course.fee && course.currency && courseMatchesLevel(course, profile.level));
-  const listedFee = courseWithFee?.fee ?? college.annualFees;
-  const listedCurrency = courseWithFee?.currency ?? college.currency;
-  const inr = listedFee > 0
+  const courseWithFee = (college.courseDetails || []).find((course) =>
+    course.fee
+    && course.currency
+    && courseMatchesLevel(course, profile.level)
+    && courseMatchesField(course, profile)
+  );
+  // Keep the old college-level fallback only when the provider returned no
+  // course rows at all. Otherwise an unrelated programme's annual fee could be
+  // used to judge affordability.
+  const hasDetails = Array.isArray(college.courseDetails) && college.courseDetails.length > 0;
+  const listedFee = courseWithFee?.fee ?? (hasDetails ? null : college.annualFees);
+  const listedCurrency = courseWithFee?.currency ?? (hasDetails ? '' : college.currency);
+  const inr = listedFee != null && listedFee > 0
     ? convertToINR(listedFee, listedCurrency, fxRates ?? getLiveFxRates())
     : null;
 
@@ -431,13 +598,23 @@ export function scoreCollege(
   const budget = Number(profile.budget) || 0;
   let score = 0;
 
-  // 1. Course/programme match from listed API programmes (max 30).
-  const matched = eligibility.filter((item) => item.status !== 'not_eligible');
+  // 1. Course/programme match from listed API programmes (max 30, plus an
+  // 8-point bonus when the listed specialisation itself matches). A programme
+  // in another field or at another level never earns these points.
+  const matched = eligibility.filter((item) =>
+    item.status !== 'not_eligible'
+    && item.relevance !== 'none'
+    && item.relevance !== 'unknown',
+  );
   if (matched.length > 0) {
+    const best = matched.find((item) => item.relevance === 'specialisation') || matched[0];
     score += 30;
-    reasons.push(`Listed programme: ${matched[0].programmeName}.`);
+    reasons.push(best.relevance === 'specialisation'
+      ? `Listed specialisation match: ${best.programmeName}.`
+      : `Listed programme: ${best.programmeName}.`);
+    if (best.relevance === 'specialisation') score += 8;
   } else {
-    gaps.push(`No matching ${level || 'selected'} programme was returned by the API for this university.`);
+    gaps.push(`No ${profile.course && profile.course !== 'Other' ? `${profile.course} ` : ''}${level || 'selected'} programme matching this profile was returned by the API for this university.`);
   }
 
   // 2. Location preference (max 15).

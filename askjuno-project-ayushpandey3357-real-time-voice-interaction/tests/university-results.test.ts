@@ -33,7 +33,7 @@ function makeRows(specs: RowSpec[]) {
   return specs.map((spec) => ({
     id: spec.id,
     name: spec.programme,
-    level: spec.level || 'PG',
+    level: spec.level ?? 'PG',
     subject: spec.subject,
     duration: { months: 24, text: '24 Months' },
     tuition: spec.fee != null ? { amount: spec.fee, currency: spec.currency || 'USD' } : { amount: 0, currency: 'USD' },
@@ -643,6 +643,51 @@ test('course details are capped after filtering and keep the selected programme 
   assert.equal(details.length, 12);
   assert.match(details[0].name, /Data Science/);
   assert.ok(details.every((course: any) => /Computing|Data Science/.test(course.name)));
+});
+
+test('a missing programme level cannot smuggle a B.Tech or unrelated MSc into Master\'s results', async () => {
+  mockPortal([
+    { id: 1, uniId: 9101, university: 'Mixed Programme University', country: 'Canada', programme: 'B.Tech Computer Science', subject: 'Computer Science', level: '' },
+    { id: 2, uniId: 9101, university: 'Mixed Programme University', country: 'Canada', programme: 'MSc Mechanical Engineering', subject: 'Mechanical Engineering', level: 'PG' },
+    { id: 3, uniId: 9101, university: 'Mixed Programme University', country: 'Canada', programme: 'MSc Artificial Intelligence', subject: 'Computer Science', level: 'PG' },
+  ]);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science', specialization: 'AI' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items[0].courseDetails.map((course: any) => course.name), ['MSc Artificial Intelligence']);
+  assert.ok(result.items[0].courseDetails.every((course: any) => course.level === "Master's"));
+});
+
+test('specialisation ranks the matching programme first before the 12-detail display cap', async () => {
+  const specs: RowSpec[] = Array.from({ length: 13 }, (_, index) => ({
+    id: 4000 + index,
+    uniId: 9200,
+    university: 'Large AI University',
+    country: 'United Kingdom',
+    programme: `MSc Computer Science Specialism ${String(index + 1).padStart(2, '0')}`,
+    subject: 'Computer Science',
+    level: 'PG',
+  }));
+  specs.push({
+    id: 5000,
+    uniId: 9200,
+    university: 'Large AI University',
+    country: 'United Kingdom',
+    programme: 'MSc Artificial Intelligence',
+    subject: 'Computer Science',
+    level: 'PG',
+  });
+  mockPortal(specs);
+  const result = await fetchPortalUniversityResults(
+    { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science', specialization: 'AI' },
+    { page: 1, pageSize: 10 },
+  );
+  assert.equal(result.total, 1);
+  const details = result.items[0].courseDetails;
+  assert.equal(details.length, 12);
+  assert.equal(details[0].name, 'MSc Artificial Intelligence');
 });
 
 test('India MBA keeps MBA courses listed after the first 40 courses of a university', async () => {

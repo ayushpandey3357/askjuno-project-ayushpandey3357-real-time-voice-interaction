@@ -285,6 +285,8 @@ export function ScholarshipCard({ model }: { model: ScholarshipCardModel }) {
   );
 }
 
+const PROGRESSIVE_ITEM_CAP = 600;
+
 export function CounsellingResults({
   profile,
   role,
@@ -320,7 +322,7 @@ export function CounsellingResults({
   onOpenColleges?: () => void;
   onOpenScholarships?: () => void;
 }) {
-  const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}`;
+  const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}|${profile.specialization || ''}`;
   const [reloadTick, setReloadTick] = useState(0);
   const [university, setUniversity] = useState<UniversityViewState>(EMPTY_UNIVERSITY_STATE);
   const [fxRates, setFxRates] = useState<Record<string, number> | null>(null);
@@ -371,7 +373,29 @@ export function CounsellingResults({
       error: '',
       code: '',
     }));
-    loadUniversityDiscovery(profile, { force: reloadTick > 0 }).then((result) => {
+    loadUniversityDiscovery(profile, {
+      force: reloadTick > 0,
+      onProgress: (result) => {
+        if (cancelled || result.items.length === 0) return;
+        // Keep the first paint cheap: the full result may contain thousands of
+        // cards, but the view only renders a handful at a time. The final
+        // result below replaces this preview with the whole ranked catalogue.
+        setUniversity({
+          loading: true,
+          items: result.items.slice(0, PROGRESSIVE_ITEM_CAP),
+          total: result.total,
+          totalPages: result.totalPages,
+          pagesLoaded: result.pagesLoaded,
+          source: result.source || 'MeetUniversity',
+          updatedAt: result.updatedAt,
+          error: result.error,
+          code: '',
+          partial: result.partial,
+          truncated: result.truncated,
+          dataset: result.dataset,
+        });
+      },
+    }).then((result) => {
       if (cancelled) return;
       setUniversity({
         loading: false,
@@ -405,10 +429,9 @@ export function CounsellingResults({
   }, [queryKey, reloadTick]);
 
   useEffect(() => {
-    // Force a fresh catalogue when the results open. The module cache may hold
-    // an empty result from the first visit (for example while the engine was
-    // waking up), which used to keep this section empty for five minutes.
-    void performScholarshipLoad(true, setScholarshipView);
+    // Use the module cache when it has data. A forced refresh on every mount
+    // used to block the results page behind the provider crawl.
+    void performScholarshipLoad(false, setScholarshipView);
   }, []);
 
   const universityCards = useMemo(
@@ -443,9 +466,12 @@ export function CounsellingResults({
   const scholarshipList = showNearMisses && nearMissCards.length > 0 ? nearMissCards : scholarshipCards;
 
   useEffect(() => {
-    if (!onRecommendationsLoaded) return;
+    // Progressive discovery repaints the catalogue several times. Persist the
+    // recommendation ids only once the walk is complete, otherwise each partial
+    // page would copy thousands of ids into the parent's saved state.
+    if (!onRecommendationsLoaded || university.loading) return;
     onRecommendationsLoaded(university.items.map((college) => college.id));
-  }, [university.items, onRecommendationsLoaded]);
+  }, [university.items, university.loading, onRecommendationsLoaded]);
 
   const comparisonColleges = compareIds
     .map((id) => compareColleges[id])
@@ -650,6 +676,13 @@ export function CounsellingResults({
           />
         ) : (
           <>
+            {university.loading && (
+              <div role="status" className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs text-indigo-700">
+                <RefreshCw className="size-3.5 animate-spin" />
+                Loading the rest of the catalogue in the background
+                {university.totalPages > 0 ? ` (${university.pagesLoaded}/${university.totalPages} pages).` : '.'}
+              </div>
+            )}
             {university.error && (
               <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <AlertTriangle className="size-4 shrink-0" />

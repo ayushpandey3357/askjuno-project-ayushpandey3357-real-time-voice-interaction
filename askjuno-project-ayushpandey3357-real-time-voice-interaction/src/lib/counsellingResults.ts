@@ -10,7 +10,12 @@
 
 import type { College, CollegeCourse, Scholarship, StudentProfile } from '../types.ts';
 import { convertToINR } from './fx.ts';
-import { scoreCollege } from './recommender.ts';
+import {
+  courseMatchesField,
+  courseMatchesLevel,
+  courseMatchesSpecialization,
+  scoreCollege,
+} from './recommender.ts';
 import { isScholarshipPlaceholder } from './scholarshipService.ts';
 
 export const NOT_LISTED = 'Not available';
@@ -47,36 +52,7 @@ export interface UniversityCardModel {
   scholarshipCountForCountry: number;
 }
 
-function courseMatchesLevel(course: CollegeCourse, level: string): boolean {
-  if (!level) return true;
-  const name = String(course.name || '');
-  const courseLevel = String(course.level || '');
-  if (level === 'MBA') return /\bMBA\b|master of business administration/i.test(`${courseLevel} ${name}`);
-  if (level === "Master's") {
-    if (/\bMBA\b|master of business administration/i.test(name)) return false;
-    return courseLevel === "Master's" || /master|msc|\bma\b|m\.tech|pg diploma/i.test(`${courseLevel} ${name}`);
-  }
-  if (level === 'PhD') return courseLevel === 'PhD' || /\bph\.?d\b|doctorate|doctoral/i.test(name);
-  if (level === 'Diploma' || level === 'PG Diploma') {
-    return /diploma|certificate/i.test(`${courseLevel} ${name}`);
-  }
-  if (level === "Bachelor's") {
-    return courseLevel === "Bachelor's" || /\bbachelor|b\.?sc|b\.?tech|b\.?a\b|undergraduate/i.test(`${courseLevel} ${name}`);
-  }
-  return true;
-}
-
-function courseMatchesField(course: CollegeCourse, profile: StudentProfile): boolean {
-  const field = `${profile.course || ''} ${profile.specialization || ''}`.trim().toLowerCase();
-  if (!field) return false;
-  const haystack = `${course.name || ''} ${course.subject || ''}`.toLowerCase();
-  return field
-    .split(/\s+/)
-    .filter((token) => token.length > 2)
-    .some((token) => haystack.includes(token));
-}
-
-function listedFee(amount: number | undefined, currency: string | undefined, fxRates: Record<string, number> | null): { listed: string; inr: string } {
+function listedFee(amount: number | null | undefined, currency: string | undefined, fxRates: Record<string, number> | null): { listed: string; inr: string } {
   const fee = Number(amount);
   const code = String(currency || '').trim().toUpperCase();
   if (!Number.isFinite(fee) || fee <= 0 || !/^[A-Z]{3}$/.test(code)) {
@@ -93,10 +69,18 @@ function listedFee(amount: number | undefined, currency: string | undefined, fxR
 function relevantCourses(college: College, profile: StudentProfile): CollegeCourse[] {
   const details = Array.isArray(college.courseDetails) ? college.courseDetails.filter(Boolean) : [];
   if (details.length === 0) return [];
-  const levelPool = profile.level ? details.filter((course) => courseMatchesLevel(course, profile.level)) : [];
-  const fieldPool = (levelPool.length > 0 ? levelPool : details).filter((course) => courseMatchesField(course, profile));
-  const pool = fieldPool.length > 0 ? fieldPool : levelPool.length > 0 ? levelPool : details;
-  return pool.slice(0, 3);
+  const levelPool = profile.level ? details.filter((course) => courseMatchesLevel(course, profile.level)) : details;
+  if (levelPool.length === 0) return [];
+  const selectedCourse = String(profile.course || '').trim();
+  if (!selectedCourse || selectedCourse === 'Other') return levelPool.slice(0, 3);
+  // If a field is selected, never fall back to an unrelated programme at the
+  // same level. A card with no matching programme is honest; an MSc Mechanical
+  // Engineering card for a Computer Science applicant is not.
+  const coursePool = levelPool.filter((course) => courseMatchesField(course, profile));
+  if (coursePool.length === 0) return [];
+  const specialisationPool = coursePool.filter((course) => courseMatchesSpecialization(course, profile));
+  const remaining = coursePool.filter((course) => !specialisationPool.includes(course));
+  return [...specialisationPool, ...remaining].slice(0, 3);
 }
 
 function eligibilityLabel(collegeRec: ReturnType<typeof scoreCollege>): string {
@@ -171,8 +155,12 @@ export function buildUniversityCard(
 ): UniversityCardModel {
   const courses = relevantCourses(college, profile);
   const primary = courses[0];
-  const fee = primary?.fee != null ? primary.fee : college.annualFees;
-  const currency = primary?.currency || college.currency;
+  // A college-level annual fee is only a safe fallback when the provider did
+  // not return programme rows. With rows but no relevant programme it would
+  // describe a course the card is not showing.
+  const hasDetails = Array.isArray(college.courseDetails) && college.courseDetails.length > 0;
+  const fee = primary?.fee != null ? primary.fee : (hasDetails ? null : college.annualFees);
+  const currency = primary?.currency || (hasDetails ? '' : college.currency);
   const preferredCountries = preferredCountryValues(profile);
   const country = collegeCountryValue(college);
   const countryPreferred = Boolean(country) && preferredCountries.includes(country);

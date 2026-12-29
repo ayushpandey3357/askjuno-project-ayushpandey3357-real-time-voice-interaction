@@ -292,6 +292,14 @@ function portalCourseLevel(rawLevel, name, subject) {
   if ((base === "Master's" || !base) && /\bph\.?\s?d\b|\bdoctorate\b|\bdoctoral\b|\bdoctor\s+of\b|\bdphil\b|\bresearch\s+degree\b/i.test(text)) return 'PhD';
   if ((base === "Master's" || base === "Bachelor's" || !base) && /\bpg\s?diploma\b|\bpost\s?graduate\s?diploma\b|\bpgdm\b/i.test(text)) return 'PG Diploma';
   if ((base === "Bachelor's" || !base) && /\bdiploma\b|\bcertificate\b/i.test(text)) return 'Diploma';
+  // The provider sometimes omits `level`. Infer only from an unmistakable
+  // programme name; an ambiguous row stays unknown instead of being treated as
+  // an undergraduate or postgraduate programme.
+  if (!base) {
+    if (!/\bmba\b|master of business/i.test(text)
+      && /\bmaster|masters|\bmsc\b|\bm\.?tech\b|\bmca\b|post.?graduate/i.test(text)) return "Master's";
+    if (/\bbachelor|\bb\.?tech\b|\bbsc\b|\bbca\b|\bbba\b|\bba\b|undergraduate/i.test(text)) return "Bachelor's";
+  }
   return base;
 }
 
@@ -299,7 +307,7 @@ function portalCourseLevel(rawLevel, name, subject) {
 // Subject categories
 // ---------------------------------------------------------------------------
 const SUBJECT_CATEGORIES = [
-  [/computer|software|data|cyber|information technology|\bai\b/i, 'Computer Science'],
+  [/computer|software|data|cyber|information technology|\bai\b|artificial intelligence|machine learning/i, 'Computer Science'],
   [/engineering|mechanical|civil|electrical|aerospace|robotic/i, 'Engineering'],
   [/medicine|medical|nursing|health|pharma|biolog/i, 'Medical'],
   [/law|legal/i, 'Law'],
@@ -608,7 +616,7 @@ export function mapPortalCourses(items, { courseLimit = 40 } = {}) {
       country,
       region: '',
       type: categories.find((category) => category !== 'Other') || 'Multidisciplinary',
-      levels: levels.length ? levels : ["Bachelor's"],
+      levels,
       courses: categories,
       courseDetails,
       annualFees: group.fee?.amount ?? 0,
@@ -641,6 +649,51 @@ const cache = new Map();
 // Coalesce concurrent cold loads of the same catalogue. The completed-result
 // cache above cannot help while the first provider request is still in flight.
 const catalogueInflight = new Map();
+
+// Pagination must not repeat the catalogue-wide filter/sort/cap on every page.
+// Keep the prepared (filtered and sorted) row set for a short window; each page
+// then only slices and caps its own rows.
+const PREPARED_RESULTS_TTL_MS = 60_000;
+const PREPARED_RESULTS_MAX_ENTRIES = 8;
+const preparedResultsCache = new Map();
+
+function preparedResultsKey(profile = {}, options = {}, fxRates = null) {
+  const fx = fxRates && typeof fxRates === 'object'
+    ? Object.keys(fxRates).sort().map((key) => `${key}:${fxRates[key]}`).join(',')
+    : '';
+  return JSON.stringify({
+    destination: profile.destination || '',
+    location: profile.location || '',
+    level: profile.level || '',
+    course: profile.course || '',
+    specialization: profile.specialization || '',
+    globalDiscovery: options.globalDiscovery === true,
+    country: String(options.country || '').trim(),
+    programme: String(options.programme || '').trim().toLowerCase(),
+    tuitionMin: Number(options.tuitionMin) || 0,
+    tuitionMax: Number(options.tuitionMax) || 0,
+    sort: options.sort || 'name',
+    fx,
+  });
+}
+
+function preparedResultsGet(key) {
+  const hit = preparedResultsCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    preparedResultsCache.delete(key);
+    return null;
+  }
+  return hit.rows;
+}
+
+function preparedResultsSet(key, rows) {
+  if (preparedResultsCache.size >= PREPARED_RESULTS_MAX_ENTRIES) {
+    const oldest = preparedResultsCache.keys().next().value;
+    if (oldest != null) preparedResultsCache.delete(oldest);
+  }
+  preparedResultsCache.set(key, { expiresAt: Date.now() + PREPARED_RESULTS_TTL_MS, rows });
+}
 
 function cacheGet(key) {
   const hit = cache.get(key);
@@ -873,15 +926,27 @@ async function fetchIndiaCourses() {
   return indiaCoursesPromise;
 }
 
+function specializationMatchesText(text, specialization) {
+  const spec = String(specialization || '').trim().toLowerCase();
+  if (!spec) return false;
+  const haystack = String(text || '').toLowerCase();
+  // "AI" must match the token AI / Artificial Intelligence / Machine Learning,
+  // not an arbitrary substring such as "retail".
+  if (/^(ai|a\.i\.|artificial intelligence|machine learning|ml)$/.test(spec)) {
+    return /\bai\b|artificial intelligence|machine learning|deep learning/.test(haystack);
+  }
+  return haystack.includes(spec);
+}
+
 function courseSelectionScore(course, profile, preferredProgramme = '') {
   const text = `${course?.name || ''} ${course?.subject || ''}`.toLowerCase();
   const programme = String(preferredProgramme || '').trim().toLowerCase();
-  const specialization = String(profile?.specialization || '').trim().toLowerCase();
+  const specialization = String(profile?.specialization || '').trim();
   const selectedCourse = String(profile?.course || '').trim().toLowerCase();
   const selectedLevel = String(profile?.level || '').trim();
   let score = 0;
   if (programme && text.includes(programme)) score += 1000;
-  if (specialization && text.includes(specialization)) score += 100;
+  if (specializationMatchesText(text, specialization)) score += 100;
   if (selectedCourse && selectedCourse !== 'other' && text.includes(selectedCourse)) score += 10;
   if (selectedLevel && course?.level === selectedLevel) score += 1;
   return score;
@@ -890,7 +955,13 @@ function courseSelectionScore(course, profile, preferredProgramme = '') {
 function limitCourseDetails(colleges, profile, preferredProgramme = '') {
   return (Array.isArray(colleges) ? colleges : []).map((college) => {
     const details = Array.isArray(college?.courseDetails) ? college.courseDetails : [];
-    if (details.length <= COURSE_DETAILS_PER_CARD) return college;
+    if (details.length === 0) return college;
+    // Put the selected programme/specialisation first even when the card has
+    // fewer than the display cap. Otherwise a provider's first row can make the
+    // table show a general CS programme for an AI applicant.
+    const hasSelection = details.some((course) =>
+      courseSelectionScore(course, profile, preferredProgramme) > 0);
+    if (!hasSelection && details.length <= COURSE_DETAILS_PER_CARD) return college;
     const ranked = [...details].sort((left, right) => {
       const bySelection = courseSelectionScore(right, profile, preferredProgramme)
         - courseSelectionScore(left, profile, preferredProgramme);
@@ -941,6 +1012,7 @@ async function loadPortalColleges(profile = {}, options = {}) {
     destination: profile.destination || '',
     level: profile.level || '',
     course: profile.course || '',
+    specialization: profile.specialization || '',
     location: globalDiscovery ? '' : (profile.location || ''),
   });
   const pending = catalogueInflight.get(inflightKey);
@@ -1016,6 +1088,7 @@ async function loadPortalCollegesUncached(profile = {}, options = {}) {
     destination: profile.destination || '',
     level: profile.level || '',
     course: profile.course || '',
+    specialization: profile.specialization || '',
     country: params.country || '',
     portalLevel: params.level || '',
     subject: params.subject || '',
@@ -1201,17 +1274,18 @@ export async function fetchPortalColleges(profile = {}, options = {}) {
 
 function resultCourseMatchesLevel(course, level) {
   const name = String(course?.name || '');
-  const courseLevel = String(course?.level || '');
   if (!level) return true;
   if (level === 'MBA') return isVerifiedMbaCourse(course);
+  const normalized = portalCourseLevel(course?.level, name, course?.subject);
   if (level === "Master's") {
-    if (/\bMBA\b|master of business administration/i.test(name)) return false;
-    return courseLevel === "Master's" || /master|msc|\bma\b|m\.tech|pg diploma/i.test(`${courseLevel} ${name}`);
+    return normalized === "Master's" && !/\bMBA\b|master of business administration/i.test(name);
   }
-  if (level === 'PhD') return courseLevel === 'PhD' || /\bph\.?d\b|doctorate|doctoral/i.test(name);
-  if (level === 'Diploma' || level === 'PG Diploma') return /diploma|certificate/i.test(`${courseLevel} ${name}`);
-  if (level === "Bachelor's") return courseLevel === "Bachelor's" || /\bbachelor|b\.?sc|b\.?tech|b\.?a\b|undergraduate/i.test(name);
-  return true;
+  if (level === 'PhD') return normalized === 'PhD';
+  if (level === 'Diploma' || level === 'PG Diploma') {
+    return normalized === 'Diploma' || normalized === 'PG Diploma';
+  }
+  if (level === "Bachelor's") return normalized === "Bachelor's";
+  return normalized === level;
 }
 
 // Must match pickPrimaryCourse in UniversityResultsPage so the tuition used
@@ -1223,17 +1297,28 @@ function resultPrimaryCourse(college, profile = {}, programme = '') {
   const withFilter = filter
     ? details.filter((course) => `${course.name || ''} ${course.subject || ''}`.toLowerCase().includes(filter))
     : details;
-  const pool = withFilter.length ? withFilter : details;
+  // A programme filter that matches nothing must not fall back to a different
+  // programme's fee: that is how an unrelated course's tuition used to leak
+  // into filtering and sorting.
+  if (filter && withFilter.length === 0) return null;
+  const pool = filter ? withFilter : details;
   const level = String(profile?.level || '');
-  const levelPool = level ? pool.filter((course) => resultCourseMatchesLevel(course, level)) : [];
-  return levelPool[0] || pool[0] || null;
+  const levelPool = level ? pool.filter((course) => resultCourseMatchesLevel(course, level)) : pool;
+  const fieldPool = levelPool.filter((course) => courseMatchesSelection(course, { ...profile, level: '' }));
+  const specialization = String(profile?.specialization || '').trim();
+  const specialisationPool = specialization
+    ? fieldPool.filter((course) => specializationMatchesText(`${course.name || ''} ${course.subject || ''}`, specialization))
+    : [];
+  return specialisationPool[0] || fieldPool[0] || null;
 }
 
 function resultTuitionINR(college, fxRates, profile = {}, programme = '') {
   const course = resultPrimaryCourse(college, profile, programme);
   // When the row shows a specific programme, use only that programme's listed
-  // fee. Fall back to the college fee only when no course details exist.
-  const fee = Number(course ? course.fee : college?.annualFees);
+  // fee. Fall back to the college fee only when the provider returned no course
+  // details at all; never substitute another programme's tuition.
+  const hasDetails = Array.isArray(college?.courseDetails) && college.courseDetails.length > 0;
+  const fee = Number(course ? course.fee : (hasDetails ? null : college?.annualFees));
   if (!Number.isFinite(fee) || fee <= 0) return null;
   const currency = String((course ? course.currency : college?.currency) || '').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) return null;
@@ -1280,60 +1365,72 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
     throw httpError(503, 'Live exchange rates are unavailable, so tuition filters and tuition sorting cannot run. Retry or remove the tuition filter.');
   }
 
-  let rows = colleges;
-  // Defensive MBA check before any user filter or pagination runs.
-  if (String(profile.level || '').trim() === 'MBA') {
-    rows = rows.filter((college) => (college.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+  const preparedKey = preparedResultsKey(profile, {
+    ...options,
+    country,
+    programme: programmeRaw,
+    tuitionMin,
+    tuitionMax,
+    sort,
+  }, fxRates);
+  let rows = preparedResultsGet(preparedKey);
+  if (!rows) {
+    rows = colleges;
+    // Defensive MBA check before any user filter or pagination runs.
+    if (String(profile.level || '').trim() === 'MBA') {
+      rows = rows.filter((college) => (college.courseDetails || []).some((course) => isVerifiedMbaCourse(course)));
+    }
+    if (country) {
+      const target = toMuCountry(country).toLowerCase();
+      rows = rows.filter((college) => toMuCountry(college.country).toLowerCase() === target);
+    }
+    if (programme) {
+      rows = rows.filter((college) => {
+        const haystack = [
+          ...(Array.isArray(college.courseDetails) ? college.courseDetails.map((course) => `${course.name || ''} ${course.subject || ''}`) : []),
+          ...(Array.isArray(college.courses) ? college.courses : []),
+        ].join(' ').toLowerCase();
+        return haystack.includes(programme);
+      });
+    }
+    if (tuitionMin != null || tuitionMax != null) {
+      rows = rows.filter((college) => {
+        const inr = resultTuitionINR(college, fxRates, profile, programmeRaw);
+        if (inr == null) return false;
+        if (tuitionMin != null && inr < tuitionMin) return false;
+        if (tuitionMax != null && inr > tuitionMax) return false;
+        return true;
+      });
+    }
+    if (sort === 'tuition_asc' || sort === 'tuition_desc') {
+      const direction = sort === 'tuition_asc' ? 1 : -1;
+      rows = [...rows].sort((a, b) => {
+        const aInr = resultTuitionINR(a, fxRates, profile, programmeRaw);
+        const bInr = resultTuitionINR(b, fxRates, profile, programmeRaw);
+        if (aInr == null && bInr == null) return String(a.name).localeCompare(String(b.name));
+        if (aInr == null) return 1;
+        if (bInr == null) return -1;
+        return (aInr - bInr) * direction || String(a.name).localeCompare(String(b.name));
+      });
+    } else {
+      rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    }
+    preparedResultsSet(preparedKey, rows);
   }
-  if (country) {
-    const target = toMuCountry(country).toLowerCase();
-    rows = rows.filter((college) => toMuCountry(college.country).toLowerCase() === target);
-  }
-  if (programme) {
-    rows = rows.filter((college) => {
-      const haystack = [
-        ...(Array.isArray(college.courseDetails) ? college.courseDetails.map((course) => `${course.name || ''} ${course.subject || ''}`) : []),
-        ...(Array.isArray(college.courses) ? college.courses : []),
-      ].join(' ').toLowerCase();
-      return haystack.includes(programme);
-    });
-  }
-  if (tuitionMin != null || tuitionMax != null) {
-    rows = rows.filter((college) => {
-      const inr = resultTuitionINR(college, fxRates, profile, programmeRaw);
-      if (inr == null) return false;
-      if (tuitionMin != null && inr < tuitionMin) return false;
-      if (tuitionMax != null && inr > tuitionMax) return false;
-      return true;
-    });
-  }
-  if (sort === 'tuition_asc' || sort === 'tuition_desc') {
-    const direction = sort === 'tuition_asc' ? 1 : -1;
-    rows = [...rows].sort((a, b) => {
-      const aInr = resultTuitionINR(a, fxRates, profile, programmeRaw);
-      const bInr = resultTuitionINR(b, fxRates, profile, programmeRaw);
-      if (aInr == null && bInr == null) return String(a.name).localeCompare(String(b.name));
-      if (aInr == null) return 1;
-      if (bInr == null) return -1;
-      return (aInr - bInr) * direction || String(a.name).localeCompare(String(b.name));
-    });
-  } else {
-    rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  }
-
-  // Cap display details only after all filters, tuition selection and sorting
-  // have run. The selected course is ranked first by limitCourseDetails.
-  rows = limitCourseDetails(rows, profile, programmeRaw);
 
   const requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
   const requestedSize = Math.floor(Number(options.pageSize) || 10);
-  const pageSize = Math.min(50, Math.max(1, requestedSize));
+  const pageSize = Math.min(200, Math.max(1, requestedSize));
   const total = rows.length;
   const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
   const page = totalPages > 0 ? Math.min(requestedPage, totalPages) : 1;
   const start = (page - 1) * pageSize;
+  // Cap the detail list only for the rows actually returned. Filtering and
+  // sorting still use every programme row, so a programme filter cannot lose
+  // a match behind the per-card display cap.
+  const pageRows = limitCourseDetails(rows.slice(start, start + pageSize), profile, programmeRaw);
   return {
-    items: rows.slice(start, start + pageSize),
+    items: pageRows,
     total,
     page,
     pageSize,
@@ -2059,6 +2156,7 @@ export function resetPortalStateForTests() {
   portalHealthCache = null;
   portalHealthPromise = null;
   cache.clear();
+  preparedResultsCache.clear();
   countryFitCache.clear();
 }
 

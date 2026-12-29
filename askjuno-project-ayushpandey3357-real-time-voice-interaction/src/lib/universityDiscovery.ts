@@ -15,7 +15,7 @@ import type {
   StudentProfile,
 } from '../types.ts';
 
-export const UNIVERSITY_DISCOVERY_PAGE_SIZE = 50;
+export const UNIVERSITY_DISCOVERY_PAGE_SIZE = 200;
 export const UNIVERSITY_DISCOVERY_MAX_PAGES = 40;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const PAGE_CONCURRENCY = 4;
@@ -48,6 +48,7 @@ function profileKey(profile: StudentProfile): string {
     destination: profile.destination || '',
     level: profile.level || '',
     course: profile.course || '',
+    specialization: profile.specialization || '',
   });
 }
 
@@ -92,13 +93,17 @@ async function requestPage(profile: StudentProfile, page: number): Promise<Porta
     location: profile.location || '',
     level: profile.level || '',
     course: profile.course || '',
+    specialization: profile.specialization || '',
     page,
     pageSize: UNIVERSITY_DISCOVERY_PAGE_SIZE,
     scope: 'global',
   });
 }
 
-async function discover(profile: StudentProfile): Promise<UniversityDiscoveryResult> {
+async function discover(
+  profile: StudentProfile,
+  onProgress?: (result: UniversityDiscoveryResult) => void,
+): Promise<UniversityDiscoveryResult> {
   const first = await requestPage(profile, 1);
   if (!isUsable(first)) throw new Error(responseError(first));
 
@@ -107,28 +112,91 @@ async function discover(profile: StudentProfile): Promise<UniversityDiscoveryRes
   const items: College[] = [...(first.items || [])];
   const pageErrors: { page: number; message: string }[] = [];
   let pagesLoaded = 1;
+  let pagesAttempted = 1;
 
   const lastPage = Math.min(totalPages, UNIVERSITY_DISCOVERY_MAX_PAGES);
   const queue: number[] = [];
   for (let page = 2; page <= lastPage; page += 1) queue.push(page);
+
+  const snapshot = (): UniversityDiscoveryResult => {
+    const deduped = dedupeColleges(items);
+    const serverPageErrors = Array.isArray(first.dataset?.pageErrors) ? first.dataset.pageErrors : [];
+    const allPageErrors = [...serverPageErrors];
+    for (const failure of pageErrors) {
+      if (!allPageErrors.some((item) => item.page === failure.page && item.message === failure.message)) {
+        allPageErrors.push(failure);
+      }
+    }
+    const truncated = totalPages > UNIVERSITY_DISCOVERY_MAX_PAGES;
+    const partial = allPageErrors.length > 0 || truncated;
+    const dataset = first.dataset || {
+      source: 'MeetUniversity',
+      complete: false,
+      upstreamTotal: null,
+      fetchedCourses: 0,
+    };
+    return {
+      items: deduped,
+      total: Math.max(total, deduped.length),
+      totalPages,
+      pagesLoaded,
+      pagesRequested: pagesAttempted,
+      partial,
+      truncated,
+      error: allPageErrors.length > 0 ? 'Some university pages could not be loaded. The records below are a partial result.' : '',
+      pageErrors: allPageErrors,
+      source: first.source || 'MeetUniversity',
+      updatedAt: first.updatedAt || '',
+      dataset: {
+        ...dataset,
+        globalDiscovery: true,
+        partial,
+        pageErrors: allPageErrors,
+      },
+    };
+  };
+
+  let lastProgressAt = 0;
+  const emitProgress = (force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    // Repainting thousands of ranked cards after every one of 40 pages is more
+    // expensive than the network. Paint the first page immediately, then
+    // coalesce later updates to a human-visible cadence.
+    if (!force && now - lastProgressAt < 150) return;
+    lastProgressAt = now;
+    try {
+      onProgress(snapshot());
+    } catch {
+      // Progress painting must never break the catalogue load.
+    }
+  };
+
+  // Render the first page immediately. The remaining pages continue loading in
+  // the background and each completion refreshes the same view.
+  emitProgress(true);
 
   const worker = async () => {
     while (queue.length > 0) {
       const page = queue.shift();
       if (page == null) return;
       try {
+        pagesAttempted += 1;
         const response = await requestPage(profile, page);
         if (!isUsable(response)) {
           pageErrors.push({ page, message: responseError(response) });
+          emitProgress();
           continue;
         }
         items.push(...(response.items || []));
         pagesLoaded += 1;
+        emitProgress();
       } catch (error) {
         pageErrors.push({
           page,
           message: error instanceof Error && error.message ? error.message : 'Page failed to load.',
         });
+        emitProgress();
       }
     }
   };
@@ -137,49 +205,12 @@ async function discover(profile: StudentProfile): Promise<UniversityDiscoveryRes
     Array.from({ length: Math.min(PAGE_CONCURRENCY, queue.length) }, () => worker()),
   );
 
-  const deduped = dedupeColleges(items);
-  const truncated = totalPages > UNIVERSITY_DISCOVERY_MAX_PAGES;
-  const dataset = first.dataset || {
-    source: 'MeetUniversity',
-    complete: false,
-    upstreamTotal: null,
-    fetchedCourses: 0,
-  };
-  // The server reports pages it could not read from the provider. Keep them
-  // alongside pages this loader could not read, otherwise a provider-side
-  // failure would be shown as a generic "incomplete" footnote.
-  const serverPageErrors = Array.isArray(dataset.pageErrors) ? dataset.pageErrors : [];
-  const allPageErrors = [...serverPageErrors];
-  for (const failure of pageErrors) {
-    if (!allPageErrors.some((item) => item.page === failure.page && item.message === failure.message)) {
-      allPageErrors.push(failure);
-    }
-  }
-  const partial = allPageErrors.length > 0 || truncated;
-  const result: UniversityDiscoveryResult = {
-    items: deduped,
-    total: Math.max(total, deduped.length),
-    totalPages,
-    pagesLoaded,
-    pagesRequested: 1 + (pagesLoaded - 1) + pageErrors.length,
-    partial,
-    truncated,
-    error: allPageErrors.length > 0 ? 'Some university pages could not be loaded. The records below are a partial result.' : '',
-    pageErrors: allPageErrors,
-    source: first.source || 'MeetUniversity',
-    updatedAt: first.updatedAt || '',
-    dataset: {
-      ...dataset,
-      globalDiscovery: true,
-      partial,
-      pageErrors: allPageErrors,
-    },
-  };
+  const result = snapshot();
 
   // An empty catalogue is usually a cold or failing upstream, not a stable
   // five-minute truth. Let the next call try again.
   cache.set(profileKey(profile), {
-    at: deduped.length > 0 ? Date.now() : 0,
+    at: result.items.length > 0 ? Date.now() : 0,
     result,
   });
   return result;
@@ -187,7 +218,7 @@ async function discover(profile: StudentProfile): Promise<UniversityDiscoveryRes
 
 export async function loadUniversityDiscovery(
   profile: StudentProfile,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; onProgress?: (result: UniversityDiscoveryResult) => void } = {},
 ): Promise<UniversityDiscoveryResult> {
   const key = profileKey(profile);
   const hit = cache.get(key);
@@ -196,7 +227,7 @@ export async function loadUniversityDiscovery(
   }
   if (inFlight && inFlight.key === key) return inFlight.promise;
 
-  const promise = discover(profile).finally(() => {
+  const promise = discover(profile, options.onProgress).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
   inFlight = { key, promise };

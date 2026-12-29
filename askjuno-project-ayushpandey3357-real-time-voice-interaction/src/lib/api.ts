@@ -338,6 +338,7 @@ export const api = {
       location?: string;
       level?: string;
       course?: string;
+      specialization?: string;
       country?: string;
       programme?: string;
       tuitionMin?: number;

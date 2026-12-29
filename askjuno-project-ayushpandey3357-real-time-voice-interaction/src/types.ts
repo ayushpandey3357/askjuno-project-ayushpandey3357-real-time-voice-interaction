@@ -485,7 +485,7 @@ export type ProgrammeEligibilityStatus =
   | 'not_eligible';
 
 export interface EligibilityCheck {
-  criterion: 'level' | 'english' | 'academic_marks' | 'work_experience' | 'entrance_exam' | 'subject_prerequisites' | 'research';
+  criterion: 'level' | 'course' | 'english' | 'academic_marks' | 'work_experience' | 'entrance_exam' | 'subject_prerequisites' | 'research';
   status: 'met' | 'not_met' | 'missing_information' | 'not_required';
   detail: string;
   source: string;
@@ -497,6 +497,8 @@ export interface ProgrammeEligibilityResult {
   status: ProgrammeEligibilityStatus;
   label: string;
   checks: EligibilityCheck[];
+  /** Relevance of the listed programme to the student's level, field and specialisation. */
+  relevance?: 'specialisation' | 'course' | 'level' | 'unknown' | 'none';
   officialUrl?: string;
 }
 
