@@ -13,6 +13,7 @@
 import { collegeMatchesLocation, displayUniversityName, feeInINR } from '../data.ts';
 import { convertToINR, getLiveFxRates } from './fx.ts';
 import { INFORMATION_UNAVAILABLE } from './countryRecommendation.ts';
+import { applyUniversityPriorityOrder } from './universityRanking.ts';
 import { onboardingTrack } from './onboardingEngine.ts';
 import type {
   BudgetStatus,
@@ -766,7 +767,7 @@ export function recommend(
   profile: StudentProfile,
   fxRates?: Record<string, number> | null,
 ): Recommendation[] {
-  return colleges
+  const rankedByRelevance = colleges
     .map((college) => scoreCollege(college, profile, fxRates))
     // A college whose listed programmes do not match the selected pathway is not
     // a recommendation. The caller then shows an honest no-results state.
@@ -776,6 +777,10 @@ export function recommend(
       if (statusDiff !== 0) return statusDiff;
       return b.score - a.score;
     });
+  // "Better university rankings" changes the ordering, not the eligible set:
+  // filtered recommendations are ranked by the live published ranking, with
+  // unranked records last. Every other priority keeps the relevance order.
+  return applyUniversityPriorityOrder(rankedByRelevance, (rec) => rec.college, profile);
 }
 
 /**

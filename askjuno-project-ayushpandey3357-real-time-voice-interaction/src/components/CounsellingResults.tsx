@@ -37,6 +37,7 @@ import {
   type ScholarshipCardModel,
   type UniversityCardModel,
 } from '../lib/counsellingResults';
+import { parseUniversityRank } from '../lib/universityRanking';
 import {
   INITIAL_SCHOLARSHIP_VIEW_STATE,
   performScholarshipLoad,
@@ -105,7 +106,7 @@ function UniversityCard({
   onViewDetails: () => void;
 }) {
   return (
-    <Card className="flex h-full flex-col gap-3 p-4">
+    <Card className="flex h-full min-w-0 flex-col gap-3 p-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate text-base font-semibold text-neutral-900" title={model.name}>
@@ -134,6 +135,9 @@ function UniversityCard({
         <Badge tone={matchBadgeTone(model.match.tone)}>{model.match.label}</Badge>
         <Badge tone="neutral">{model.match.eligibility}</Badge>
         {model.countryPreferred && <Badge tone="emerald">Preferred country</Badge>}
+        {parseUniversityRank(model.college.ranking) && (
+          <Badge tone="neutral">Rank {model.college.ranking}</Badge>
+        )}
         {model.scholarshipCountForCountry > 0 && (
           <Badge tone="indigo">
             {model.scholarshipCountForCountry} destination scholarship{model.scholarshipCountForCountry === 1 ? '' : 's'}
@@ -512,7 +516,7 @@ export function CounsellingResults({
   const remainingScholarships = Math.max(0, scholarshipList.length - shownScholarships.length);
 
   const renderUniversityCards = (cards: UniversityCardModel[]) => (
-    <div className="grid gap-3 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       {cards.map((model) => (
         <UniversityCard
           key={model.college.id}
@@ -626,7 +630,8 @@ export function CounsellingResults({
         </div>
       </section>
 
-      {/* University recommendations — three disjoint sections */}
+      {/* University recommendations — three disjoint sections, or one
+          ranking-ordered list when the student chose university rankings. */}
       <section aria-labelledby="university-recommendations-heading" className="space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -634,7 +639,11 @@ export function CounsellingResults({
               <GraduationCap className="size-5 text-indigo-600" /> University recommendations
             </h2>
             <p className="text-xs text-neutral-500">
-              Live {university.source || 'MeetUniversity'} records for {profile.level || 'your level'} ·{' '}
+              {university.loading && university.items.length === 0
+                ? `Loading ${university.source || 'MeetUniversity'} records`
+                : university.error && university.items.length === 0
+                  ? `${university.source || 'MeetUniversity'} records could not be loaded`
+                  : `Live ${university.source || 'MeetUniversity'} records`} for {profile.level || 'your level'} ·{' '}
               {profile.course || 'your course'}
               {universitySections.ranked.length > 0 && ` · ${universitySections.ranked.length} unique across ${universitySections.countries.length} countr${universitySections.countries.length === 1 ? 'y' : 'ies'}`}
             </p>
@@ -643,7 +652,12 @@ export function CounsellingResults({
         </div>
 
         {university.loading && university.items.length === 0 ? (
-          <UniversitySkeleton />
+          <div className="space-y-2">
+            <p role="status" className="flex items-center gap-2 text-xs font-medium text-indigo-700">
+              <RefreshCw className="size-3.5 animate-spin" /> Loading live university recommendations from MeetUniversity…
+            </p>
+            <UniversitySkeleton />
+          </div>
         ) : university.error && university.items.length === 0 ? (
           <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">
             <AlertTriangle className="size-5 shrink-0" />
@@ -708,12 +722,16 @@ export function CounsellingResults({
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-neutral-800">
-                    {bestMatchesHeading(catalogueIncomplete)}
+                    {universitySections.rankingPriority
+                      ? 'Best Matches by University Ranking'
+                      : bestMatchesHeading(catalogueIncomplete)}
                   </h3>
                   <p className="text-[11px] text-neutral-500">
-                    {catalogueIncomplete
-                      ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
-                      : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
+                    {universitySections.rankingPriority
+                      ? `Ordered by the live published university ranking (best first) across ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'}. Universities without a usable ranking follow the ranked list.`
+                      : catalogueIncomplete
+                        ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
+                        : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
@@ -724,7 +742,9 @@ export function CounsellingResults({
               {remainingBest > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-neutral-500">
-                    Load more to see the rest of the ranked highlight list.
+                    {universitySections.rankingPriority
+                      ? 'Load more to continue down the ranking order.'
+                      : 'Load more to see the rest of the ranked highlight list.'}
                   </p>
                   <Button
                     variant="secondary"
@@ -736,110 +756,114 @@ export function CounsellingResults({
               )}
             </div>
 
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-800">Universities in Your Preferred Countries</h3>
-                  <p className="text-[11px] text-neutral-500">
-                    {universitySections.preferredCountries.length > 0
-                      ? `Matches in ${universitySections.preferredCountries.map((country) => country.toUpperCase()).join(', ')}, shown separately from the worldwide list.`
-                      : 'No preferred countries were selected, so there is no separate preferred-country list.'}
-                  </p>
+            {!universitySections.rankingPriority && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-800">Universities in Your Preferred Countries</h3>
+                    <p className="text-[11px] text-neutral-500">
+                      {universitySections.preferredCountries.length > 0
+                        ? `Matches in ${universitySections.preferredCountries.map((country) => country.toUpperCase()).join(', ')}, shown separately from the worldwide list.`
+                        : 'No preferred countries were selected, so there is no separate preferred-country list.'}
+                    </p>
+                  </div>
+                  {preferredCards.length > 0 && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                      {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
+                    </span>
+                  )}
                 </div>
-                {preferredCards.length > 0 && (
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                    {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
-                  </span>
-                )}
-              </div>
-              {preferredCards.length === 0 ? (
-                bestPreferredCards.length > 0 ? (
-                  renderAlreadyShown(
-                    bestPreferredCards,
-                    'Your preferred-country matches are already highlighted in Best Matches above.',
+                {preferredCards.length === 0 ? (
+                  bestPreferredCards.length > 0 ? (
+                    renderAlreadyShown(
+                      bestPreferredCards,
+                      'Your preferred-country matches are already highlighted in Best Matches above.',
+                    )
+                  ) : (
+                    <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
+                      {universitySections.preferredCountries.length > 0
+                        ? 'No loaded university matches your preferred countries for this level and course; the global options below cover every other country.'
+                        : 'Add preferred countries to see a dedicated list; all loaded universities are ranked above and below.'}
+                    </p>
                   )
                 ) : (
-                  <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
-                    {universitySections.preferredCountries.length > 0
-                      ? 'No loaded university matches your preferred countries for this level and course; the global options below cover every other country.'
-                      : 'Add preferred countries to see a dedicated list; all loaded universities are ranked above and below.'}
-                  </p>
-                )
-              ) : (
-                <>
-                  <p className="text-[11px] text-neutral-400">Additional preferred-country matches, excluding records already in Best Matches.</p>
-                  {renderUniversityCards(shownPreferred)}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] text-neutral-500">
-                      Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
-                    </p>
-                    {remainingPreferred > 0 && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
-                      >
-                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
-                      </Button>
+                  <>
+                    <p className="text-[11px] text-neutral-400">Additional preferred-country matches, excluding records already in Best Matches.</p>
+                    {renderUniversityCards(shownPreferred)}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-neutral-500">
+                        Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
+                      </p>
+                      {remainingPreferred > 0 && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
+                        >
+                          Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
+                        </Button>
+                      )}
+                    </div>
+                    {bestPreferredCards.length > 0 && (
+                      <p className="text-[11px] text-neutral-400">
+                        {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
+                      </p>
                     )}
-                  </div>
-                  {bestPreferredCards.length > 0 && (
-                    <p className="text-[11px] text-neutral-400">
-                      {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
+                  </>
+                )}
+              </div>
+            )}
 
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-800">More Global Options</h3>
-                  <p className="text-[11px] text-neutral-500">
-                    Additional universities outside your preferred countries, excluding records already in Best Matches.
-                  </p>
+            {!universitySections.rankingPriority && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-800">More Global Options</h3>
+                    <p className="text-[11px] text-neutral-500">
+                      Additional universities outside your preferred countries, excluding records already in Best Matches.
+                    </p>
+                  </div>
+                  {globalCards.length > 0 && (
+                    <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-semibold text-neutral-600">
+                      {globalCards.length} option{globalCards.length === 1 ? '' : 's'}
+                    </span>
+                  )}
                 </div>
-                {globalCards.length > 0 && (
-                  <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-semibold text-neutral-600">
-                    {globalCards.length} option{globalCards.length === 1 ? '' : 's'}
-                  </span>
-                )}
-              </div>
-              {globalCards.length === 0 ? (
-                bestGlobalCards.length > 0 ? (
-                  renderAlreadyShown(
-                    bestGlobalCards,
-                    'All loaded global records are already highlighted in Best Matches above.',
+                {globalCards.length === 0 ? (
+                  bestGlobalCards.length > 0 ? (
+                    renderAlreadyShown(
+                      bestGlobalCards,
+                      'All loaded global records are already highlighted in Best Matches above.',
+                    )
+                  ) : (
+                    <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
+                      No additional global records are available for this profile.
+                    </p>
                   )
                 ) : (
-                  <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
-                    No additional global records are available for this profile.
-                  </p>
-                )
-              ) : (
-                <>
-                  {renderUniversityCards(shownGlobal)}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] text-neutral-500">
-                      Showing {shownGlobal.length} of {globalCards.length} additional global options.
-                    </p>
-                    {remainingGlobal > 0 && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => setVisibleGlobal((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, globalCards.length))}
-                      >
-                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingGlobal)} more
-                      </Button>
+                  <>
+                    {renderUniversityCards(shownGlobal)}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-neutral-500">
+                        Showing {shownGlobal.length} of {globalCards.length} additional global options.
+                      </p>
+                      {remainingGlobal > 0 && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => setVisibleGlobal((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, globalCards.length))}
+                        >
+                          Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingGlobal)} more
+                        </Button>
+                      )}
+                    </div>
+                    {bestGlobalCards.length > 0 && (
+                      <p className="text-[11px] text-neutral-400">
+                        {bestGlobalCards.length} more global option{bestGlobalCards.length === 1 ? '' : 's'} in Best Matches above.
+                      </p>
                     )}
-                  </div>
-                  {bestGlobalCards.length > 0 && (
-                    <p className="text-[11px] text-neutral-400">
-                      {bestGlobalCards.length} more global option{bestGlobalCards.length === 1 ? '' : 's'} in Best Matches above.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
+                  </>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
               <p className="text-xs text-neutral-500">
@@ -884,7 +908,7 @@ export function CounsellingResults({
               <Sparkles className="size-5 text-indigo-600" /> Scholarship recommendations
             </h2>
             <p className="text-xs text-neutral-500">
-              The live catalogue is ranked against your destination, level, academic profile, field and deadline. Awards are excluded only for a definitive destination or level mismatch, or a passed deadline; preferred countries affect ranking, not inclusion.
+              Awards are ranked against your destination, level, academic profile, field and deadline. Scholarships are excluded only for a definitive destination or level mismatch, or a passed deadline; preferred countries affect ranking, not inclusion.
               {profile.needsScholarship ? '' : ' You marked that you are self-funded, so these are optional.'}
             </p>
           </div>
@@ -901,7 +925,11 @@ export function CounsellingResults({
         </div>
 
         {scholarshipView.loading ? (
-          <div className="grid gap-3 md:grid-cols-2" aria-hidden="true">
+          <div className="space-y-2">
+            <p role="status" className="flex items-center gap-2 text-xs font-medium text-indigo-700">
+              <RefreshCw className="size-3.5 animate-spin" /> Loading live scholarship recommendations from the Scholarship Engine…
+            </p>
+            <div className="grid gap-3 md:grid-cols-2" aria-hidden="true">
             {[0, 1].map((index) => (
               <div key={index} className="animate-pulse rounded-2xl border border-neutral-200 bg-white p-4">
                 <div className="h-4 w-1/2 rounded bg-neutral-100" />
@@ -909,7 +937,8 @@ export function CounsellingResults({
                 <div className="mt-3 h-3 w-full rounded bg-neutral-100" />
                 <div className="mt-4 h-9 w-40 rounded-full bg-neutral-100" />
               </div>
-            ))}
+              ))}
+            </div>
           </div>
         ) : scholarshipResult.error ? (
           <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">

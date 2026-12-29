@@ -30,6 +30,7 @@ import {
 import { getColleges, CollegeProviderError, PORTAL_UNAVAILABLE_MESSAGE } from '../lib/collegeService';
 import { readPortalItemsResponse } from '../lib/portalResponse';
 import { recommend } from '../lib/recommender';
+import { applyUniversityPriorityOrder } from '../lib/universityRanking';
 import {
   validateBudget,
   validateFile,
@@ -830,12 +831,16 @@ export function ChatCounsellor({
   const [notice, setNotice] = useState('');
   const profileEvaluationNoticeShownRef = useRef(false);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
-  const [selectedPriorities, setSelectedPriorities] = useState<string[]>(() =>
-    normalizePriorities(profile.countryPriorities ?? profile.profileFitAnswers?.priorities ?? []),
+  // Read both saved shapes. Older profiles kept the priority only in
+  // profileFitAnswers, while newer ones write countryPriorities; an empty array
+  // must not hide a valid saved answer after a refresh.
+  const savedPriorities = normalizePriorities(
+    Array.isArray(profile.countryPriorities) && profile.countryPriorities.length > 0
+      ? profile.countryPriorities
+      : profile.profileFitAnswers?.priorities ?? [],
   );
-  const [countryFitPriorities, setCountryFitPriorities] = useState<string[]>(() =>
-    normalizePriorities(profile.countryPriorities ?? profile.profileFitAnswers?.priorities ?? []),
-  );
+  const [selectedPriorities, setSelectedPriorities] = useState<string[]>(savedPriorities);
+  const [countryFitPriorities, setCountryFitPriorities] = useState<string[]>(savedPriorities);
   const [showCountryFit, setShowCountryFit] = useState(false);
   const [supportedAbroadCountries, setSupportedAbroadCountries] = useState<string[]>([]);
   const [countryLookupStatus, setCountryLookupStatus] = useState<CountryLookupStatus>('loading');
@@ -2180,6 +2185,9 @@ export function ChatCounsellor({
             shownRecs = balanced;
           }
         }
+        // A preferred-country balance must not erase the ranking priority:
+        // re-apply the ranking order after the India/abroad mix is chosen.
+        shownRecs = applyUniversityPriorityOrder(shownRecs, (rec) => rec.college, prof);
         const countLabel = recs.length === 1 ? '1 university and programme' : `${recs.length} universities and programmes`;
         const sourceLine = recs.length
           ? `\n\nData source: ${recs[0].dataSource} · Last updated: ${recs[0].lastUpdated}. Eligibility and cost labels use only API fields. Missing fields show "${INFORMATION_UNAVAILABLE}" and no admission probability is claimed.`

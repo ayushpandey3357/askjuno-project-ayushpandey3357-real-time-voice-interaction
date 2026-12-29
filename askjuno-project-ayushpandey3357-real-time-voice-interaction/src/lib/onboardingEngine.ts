@@ -288,6 +288,7 @@ function buildDegreeBlock(
   prefix: 'bachelor' | 'master',
   requirements: ProgrammeRequirements,
   includeGreGmat = false,
+  includeUniversityAndStatus = true,
 ): OnboardingQuestion[] {
   const isMaster = prefix === 'master';
   const degreeLabel = isMaster ? "Master's degree" : "Bachelor's degree";
@@ -326,29 +327,37 @@ function buildDegreeBlock(
       { allowCustom: true },
     ),
     fieldQuestion,
-    textQuestion(
-      `${prefix}University`,
-      isMaster ? "Master's university" : "Bachelor's university",
-      step,
-      isMaster
-        ? "Which university or college awarded, or will award, your Master's degree?"
-        : "Which university or college awarded, or will award, your Bachelor's degree?",
-      { format: 'text' },
-    ),
-    singleQuestion(
-      statusId,
-      `${degreeLabel} status`,
-      step,
-      isMaster ? "Have you completed your Master's degree?" : "Have you completed your Bachelor's degree?",
-      ['Completed', 'Pursuing'],
-    ),
+    // A postgraduate applicant's previous degree only needs its completion
+    // year. Asking for the awarding university or a completed/pursuing status
+    // adds friction without changing eligibility, so those two questions are
+    // reserved for an undergraduate's current qualification.
+    ...(includeUniversityAndStatus
+      ? [
+          textQuestion(
+            `${prefix}University`,
+            isMaster ? "Master's university" : "Bachelor's university",
+            step,
+            isMaster
+              ? "Which university or college awarded, or will award, your Master's degree?"
+              : "Which university or college awarded, or will award, your Bachelor's degree?",
+            { format: 'text' },
+          ),
+          singleQuestion(
+            statusId,
+            `${degreeLabel} status`,
+            step,
+            isMaster ? "Have you completed your Master's degree?" : "Have you completed your Bachelor's degree?",
+            ['Completed', 'Pursuing'],
+          ),
+        ]
+      : []),
     yearQuestion(
       yearId,
       `${degreeLabel} year`,
       step,
       isMaster
-        ? "Which year did you complete, or do you expect to complete, your Master's degree?"
-        : "Which year did you complete, or do you expect to complete, your Bachelor's degree?",
+        ? "In which year was your Master's degree completed, or when do you expect to complete it?"
+        : "In which year was your Bachelor's degree completed, or when do you expect to complete it?",
     ),
     scoreQuestion(
       percentageId,
@@ -498,7 +507,7 @@ export function getActiveQuestions(
   }
 
   if (track === 'master') {
-    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true), ...greGmatFollowUps(answers));
+    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true, false), ...greGmatFollowUps(answers));
     qualification.push(
       optionalTextQuestion(
         'relevantSubjects',
@@ -542,7 +551,7 @@ export function getActiveQuestions(
   }
 
   if (track === 'mba') {
-    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true), ...greGmatFollowUps(answers));
+    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true, false), ...greGmatFollowUps(answers));
     work.push(
       singleQuestion(
         'mbaWorkExperience',

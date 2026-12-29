@@ -18,8 +18,9 @@ import { annualCostINR, displayUniversityName, feeInINR, formatCollegeLocation, 
 import type { College, StudentProfile } from '../types';
 import { Badge, Button, Card, EmptyState, LoadingState } from './ui';
 import { formatLocationDisplay } from '../lib/valueFirst';
+import { hasUniversityRankingPriority, sortByUniversityRanking } from '../lib/universityRanking';
 
-type SortKey = 'relevance' | 'fees-low' | 'fees-high' | 'placement';
+type SortKey = 'relevance' | 'ranking' | 'fees-low' | 'fees-high' | 'placement';
 
 export function CollegeDiscovery({
   profile,
@@ -33,7 +34,8 @@ export function CollegeDiscovery({
   onOpenDetails: (c: College) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<SortKey>('relevance');
+  const rankingPriority = hasUniversityRankingPriority(profile);
+  const [sort, setSort] = useState<SortKey>(rankingPriority ? 'ranking' : 'relevance');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [colleges, setColleges] = useState<College[]>([]);
@@ -81,6 +83,8 @@ export function CollegeDiscovery({
     const recs = recommend(list, profile);
     const scored = recs.map((r) => r.college);
     switch (sort) {
+      case 'ranking':
+        return sortByUniversityRanking(scored, (college) => college);
       case 'fees-low':
         return scored.sort((a, b) => feeInINR(a) - feeInINR(b));
       case 'fees-high':
@@ -124,6 +128,7 @@ export function CollegeDiscovery({
               className="rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm outline-none"
             >
               <option value="relevance">Relevance</option>
+              <option value="ranking">University ranking (best first)</option>
               <option value="fees-low">Fees: Low to High</option>
               <option value="fees-high">Fees: High to Low</option>
               <option value="placement">Placement</option>

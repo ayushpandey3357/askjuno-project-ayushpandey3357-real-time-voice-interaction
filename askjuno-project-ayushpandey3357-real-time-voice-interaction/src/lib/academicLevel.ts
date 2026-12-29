@@ -305,7 +305,7 @@ export function isOptionalAcademicField(field: AcademicField, route: AcademicRou
 
 /** Build the list of detail fields for a route. The primary qualification is asked first. */
 export function getAcademicFieldPlan(
-  _stage: AcademicStage,
+  stage: AcademicStage,
   route: AcademicRoute,
   options: AcademicFlowOptions = {},
 ): AcademicField[] {
@@ -316,6 +316,13 @@ export function getAcademicFieldPlan(
   }
   if (route === 'diploma') return ['specialization', 'institution', 'graduationYear', 'percentageOrCgpa'];
   if (route === 'bachelor') {
+    // A postgraduate applicant only needs the completion year for their
+    // previous Bachelor's degree. Institution and completed/pursuing status
+    // are only relevant when the Bachelor's degree itself is the qualification
+    // being collected (an undergraduate applicant).
+    if (stage === 'postgraduate') {
+      return ['graduationYear', 'percentageOrCgpa', 'specialization'];
+    }
     return ['institution', 'graduationStatus', 'graduationYear', 'percentageOrCgpa', 'specialization'];
   }
   if (route === 'master') {
@@ -450,6 +457,7 @@ export function academicPrompt(
   const are = isParent ? 'is your student' : 'are you';
   const have = isParent ? 'has your student' : 'have you';
   const did = isParent ? 'did your student' : 'did you';
+  const doThey = isParent ? 'they' : 'you';
   const pursuing = /pursu|ongoing|current/i.test(details.graduationStatus || '') || /pursu/i.test(primary);
   const optional = isOptionalAcademicField(field, route);
 
@@ -538,16 +546,21 @@ export function academicPrompt(
           ? `In which year did ${they} pass ${their} Class 12 (or when will ${they} appear)?`
           : route === 'diploma'
             ? `In which year did ${they} pass ${their} Diploma (or when will ${they} complete it)?`
-            : pursuing
-              ? `In which year is ${your} ${kind} expected to be completed?`
-              : `In which year did ${they} complete ${their} ${kind}?`;
+            : route === 'bachelor' && stage === 'postgraduate'
+              ? `In which year was ${your} Bachelor's degree completed, or when do ${doThey} expect to complete it?`
+              : pursuing
+                ? `In which year is ${your} ${kind} expected to be completed?`
+                : `In which year did ${they} complete ${their} ${kind}?`;
+      const postgraduateBachelor = route === 'bachelor' && stage === 'postgraduate';
       const label =
         route === 'class12'
           ? 'Class 12 passing year'
           : route === 'diploma'
             ? 'Diploma passing year'
             : route === 'bachelor'
-              ? pursuing ? 'Expected graduation year' : 'Graduation year'
+              ? postgraduateBachelor
+                ? "Bachelor's graduation year"
+                : pursuing ? 'Expected graduation year' : 'Graduation year'
               : route === 'master'
                 ? pursuing ? 'Expected completion year' : 'Completion year'
                 : 'Passing / completion year';
@@ -556,7 +569,7 @@ export function academicPrompt(
         question,
         label,
         chips: [],
-        input: inputMeta('text', pursuing ? 'e.g. 2027' : 'e.g. 2025'),
+        input: inputMeta('text', postgraduateBachelor || !pursuing ? 'e.g. 2025' : 'e.g. 2027'),
       };
     }
     case 'percentageOrCgpa': {

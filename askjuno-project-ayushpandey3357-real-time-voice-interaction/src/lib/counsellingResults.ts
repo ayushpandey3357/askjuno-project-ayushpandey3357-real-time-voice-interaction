@@ -17,6 +17,10 @@ import {
   scoreCollege,
 } from './recommender.ts';
 import { isScholarshipPlaceholder } from './scholarshipService.ts';
+import {
+  hasUniversityRankingPriority,
+  sortByUniversityRanking,
+} from './universityRanking.ts';
 
 export const NOT_LISTED = 'Not available';
 
@@ -228,6 +232,8 @@ export interface UniversityRecommendationSections {
   ranked: UniversityCardModel[];
   preferredCountries: string[];
   countries: string[];
+  /** True when the profile asked for university rankings first. */
+  rankingPriority: boolean;
 }
 
 /**
@@ -251,7 +257,7 @@ export function rankUniversityRecommendations(
     if (!key || unique.has(key)) continue;
     unique.set(key, card);
   }
-  const ranked = [...unique.values()].sort((left, right) => {
+  const relevanceOrder = [...unique.values()].sort((left, right) => {
     const byScore = right.score - left.score;
     if (byScore !== 0) return byScore;
     const byEligibility = (eligibilityRank[left.eligibilityStatus] ?? 9)
@@ -264,17 +270,31 @@ export function rankUniversityRecommendations(
     if (leftTuition !== rightTuition) return Number(rightTuition) - Number(leftTuition);
     return left.name.localeCompare(right.name);
   });
+  const rankingPriority = hasUniversityRankingPriority(profile);
+  const ranked = rankingPriority
+    ? sortByUniversityRanking(relevanceOrder, (card) => card.college)
+    : relevanceOrder;
 
   // Keep a ranked highlight list while guaranteeing that the grouped lists
   // still have room to show the rest of the catalogue. This is a presentation
   // split, not a recommendation cap: best + preferred + global covers every
   // unique university exactly once, and each section has progressive Load more.
-  const bestLimit = Math.max(1, Math.ceil(ranked.length / 2));
+  //
+  // With the ranking priority the whole eligible set is one ranking-ordered
+  // list. Splitting it into preferred/global groups would break that order, so
+  // the page keeps every card in Best Matches and lets Load more walk the list.
+  const bestLimit = rankingPriority
+    ? ranked.length
+    : Math.max(1, Math.ceil(ranked.length / 2));
   const bestMatches = ranked.slice(0, bestLimit);
   const shown = new Set(bestMatches.map((card) => card.college.id));
-  const preferred = ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
+  const preferred = rankingPriority
+    ? []
+    : ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
   for (const card of preferred) shown.add(card.college.id);
-  const global = ranked.filter((card) => !card.countryPreferred && !shown.has(card.college.id));
+  const global = rankingPriority
+    ? []
+    : ranked.filter((card) => !card.countryPreferred && !shown.has(card.college.id));
   const countries = [...new Set(
     ranked.map((card) => String(card.college.country || '').trim()).filter(Boolean),
   )].sort((a, b) => a.localeCompare(b));
@@ -286,6 +306,7 @@ export function rankUniversityRecommendations(
     ranked,
     preferredCountries: preferredCountryValues(profile),
     countries,
+    rankingPriority,
   };
 }
 

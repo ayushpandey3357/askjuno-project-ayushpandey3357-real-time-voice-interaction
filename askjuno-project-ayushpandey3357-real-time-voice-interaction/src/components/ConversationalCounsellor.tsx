@@ -52,7 +52,6 @@ import {
   findCounsellingStep,
   getCounsellingProgress,
   getNextCounsellingStep,
-  isCounsellingComplete,
   mirrorGuestCounsellingState,
   prepareCounsellingProfile,
   readCounsellingState,
@@ -117,7 +116,7 @@ function summaryCard(profile: StudentProfile, ctx: CounsellingContext): Conversa
   return {
     kind: 'profile-fit-report',
     title: 'Your requirements summary',
-    subtitle: 'Ask Juno matches live MeetUniversity records and Scholarship Engine awards against this profile.',
+    subtitle: 'Ask Juno uses live MeetUniversity records and Scholarship Engine awards to match this profile.',
     items,
     note: 'Missing fields stay marked as unavailable. Edit any answer and the recommendations refresh.',
   };
@@ -127,7 +126,7 @@ function summaryMessage(profile: StudentProfile, ctx: CounsellingContext): Omit<
   return {
     role: 'juno',
     step: SUMMARY_STEP,
-    text: "That's everything I need. I've summarised your requirements and pulled live university and scholarship recommendations below.",
+    text: "That's everything I need. I've summarised your requirements. Check the live university and scholarship sections below for their latest results and load status.",
     richCard: summaryCard(profile, ctx),
   };
 }
@@ -193,7 +192,6 @@ export function ConversationalCounsellor({
         saved: new Set(accountState?.savedCollegeIds ?? stored?.savedCollegeIds ?? []),
         compareIds: accountState?.comparedCollegeIds ?? stored?.comparedCollegeIds ?? [],
         recommendationIds: accountState?.recommendationIds ?? stored?.recommendationIds ?? collections.recommendationIds,
-        completed: stored?.mode === 'account' ? stored.completed : false,
       };
     }
     if (stored?.mode === 'guest' && stored.conversation.length > 0) {
@@ -203,7 +201,6 @@ export function ConversationalCounsellor({
         saved: new Set(stored.savedCollegeIds),
         compareIds: stored.comparedCollegeIds,
         recommendationIds: stored.recommendationIds,
-        completed: stored.completed,
       };
     }
     const rawProfile = stored?.profile ?? readStoredCounsellingProfile();
@@ -213,7 +210,6 @@ export function ConversationalCounsellor({
       saved: new Set(stored?.savedCollegeIds ?? collections.savedCollegeIds),
       compareIds: stored?.comparedCollegeIds ?? collections.comparedCollegeIds,
       recommendationIds: stored?.recommendationIds ?? collections.recommendationIds,
-      completed: false,
     };
   });
 
@@ -223,7 +219,6 @@ export function ConversationalCounsellor({
   const [compareIds, setCompareIds] = useState<string[]>(boot.compareIds);
   const [compareColleges, setCompareColleges] = useState<Record<string, College>>({});
   const [recommendationIds, setRecommendationIds] = useState<string[]>(boot.recommendationIds);
-  const [completed, setCompleted] = useState(boot.completed);
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [branchingAfterEdit, setBranchingAfterEdit] = useState(false);
   const [answerError, setAnswerError] = useState('');
@@ -263,6 +258,11 @@ export function ConversationalCounsellor({
     return nextStep;
   }, [editingStepId, plan, nextStep]);
 
+  // The current plan, never a stored flag, decides whether recommendations can
+  // be shown. A saved `completed` flag can belong to an older question set; the
+  // stale summary above it must not survive while the plan is incomplete.
+  const planComplete = activeStep === null;
+
   const activeQuestion = useMemo(() => {
     if (!activeStep) return null;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -274,7 +274,12 @@ export function ConversationalCounsellor({
 
   const appendIfMissing = useCallback((step: CounsellingStep) => {
     setMessages((previous) => {
-      if (previous.some((message) => message.role === 'juno' && message.step === step.id)) return previous;
+      const last = previous[previous.length - 1];
+      // A question restored by an edit or by fresh plan data can already have
+      // an old copy earlier in the transcript. The input panel belongs to the
+      // newest turn, so append a fresh copy rather than leaving the active
+      // question buried above a stale completion summary.
+      if (last?.role === 'juno' && last.step === step.id) return previous;
       return [...previous, { ...questionMessage(step), id: nextMessageId(previous) }];
     });
   }, []);
@@ -377,28 +382,40 @@ export function ConversationalCounsellor({
         ? previous
         : [...previous, { ...questionMessage(firstStep), id: nextMessageId(previous) }];
     });
-    if (isCounsellingComplete(profile, bootCtx)) setCompleted(true);
     if (resumeProfile) onResumeHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Ask the active question if it has no message yet (role switch, new branch).
+  // Keep the active question as the newest turn. It can already exist earlier
+  // in the transcript after a plan is reopened; the answer panel must not be
+  // left above newer turns (or a stale completion summary).
   useEffect(() => {
-    if (!bootRef.current || !activeStep || activeQuestion) return;
+    if (!bootRef.current || !activeStep) return;
+    const last = messages[messages.length - 1];
+    if (last?.role === 'juno' && last.step === activeStep.id) return;
     appendIfMissing(activeStep);
-  }, [activeStep, activeQuestion, appendIfMissing]);
+  }, [activeStep, activeQuestion, appendIfMissing, messages]);
 
-  // Completion: mark done and keep one summary message in the transcript.
+  // Completion: keep exactly one final summary, and only while the plan is
+  // actually complete. If an edited answer or fresh programme requirements
+  // reopen a question, drop the stale "everything I need" turn so it cannot
+  // sit above an unfinished plan without recommendations.
   useEffect(() => {
     if (!bootRef.current) return;
     if (activeStep) {
-      setCompleted(false);
+      setMessages((previous) => previous.some((message) => message.step === SUMMARY_STEP)
+        ? previous.filter((message) => message.step !== SUMMARY_STEP)
+        : previous);
       return;
     }
-    setCompleted(true);
-    setMessages((previous) => previous.some((message) => message.step === SUMMARY_STEP)
-      ? previous
-      : [...previous, { ...summaryMessage(profile, ctx), id: nextMessageId(previous) }]);
+    setMessages((previous) => {
+      // Replace, rather than preserve, an older summary. Saved transcripts can
+      // contain copy from a previous build (including the old "pulled live"
+      // claim), and a reopened plan can leave the summary before newer turns.
+      const existing = previous.find((message) => message.step === SUMMARY_STEP);
+      const fresh = { ...summaryMessage(profile, ctx), id: existing?.id ?? nextMessageId(previous) };
+      return [...previous.filter((message) => message.step !== SUMMARY_STEP), fresh];
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStep, profile, ctx]);
 
@@ -420,12 +437,12 @@ export function ConversationalCounsellor({
       text: message.text,
       ...(message.step ? { step: message.step } : {}),
     })),
-    completed,
+    completed: planComplete,
     savedCollegeIds: [...saved],
     comparedCollegeIds: compareIds.slice(0, 3),
     recommendationIds,
     updatedAt: Date.now(),
-  }), [mode, role, profile, messages, completed, saved, compareIds, recommendationIds]);
+  }), [mode, role, profile, messages, planComplete, saved, compareIds, recommendationIds]);
 
   useEffect(() => {
     latestStateRef.current = buildState();
@@ -476,13 +493,13 @@ export function ConversationalCounsellor({
     void api.journey.save({
       currentStep: getNextJourneyStep(profile),
       completedSteps: getCompletedJourneySteps(profile).join(','),
-      journeyStatus: completed ? 'completed' : 'in_progress',
+      journeyStatus: planComplete ? 'completed' : 'in_progress',
     }).catch(() => {});
     void api.profile.update(buildChatProfileUpdate(profile)).catch(() => {});
     void api.profile.updatePreferences(buildChatPreferencesUpdate(profile)).catch(() => {});
   }, [
     mode, user, role, profile, messages, saved, compareIds, recommendationIds,
-    completed, isLocalDemo, saveAccountState, buildState,
+    planComplete, isLocalDemo, saveAccountState, buildState,
   ]);
 
   useEffect(() => {
@@ -604,7 +621,6 @@ export function ConversationalCounsellor({
     }
     setEditingStepId(stepId);
     setBranchingAfterEdit(true);
-    setCompleted(false);
     setAnswerError('');
     setShowReview(false);
     setMessages((previous) => [
@@ -636,7 +652,6 @@ export function ConversationalCounsellor({
     setEditingStepId(null);
     setBranchingAfterEdit(false);
     setAnswerError('');
-    setCompleted(false);
     setRecommendationIds([]);
     setCompareIds([]);
     setCompareColleges({});
@@ -809,10 +824,10 @@ export function ConversationalCounsellor({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-sm font-semibold text-neutral-800">
-                  {completed ? 'Plan complete' : `Question ${Math.min(progress.answered + 1, progress.total)} of ${progress.total}`}
+                  {planComplete ? 'Plan complete' : `Question ${Math.min(progress.answered + 1, progress.total)} of ${progress.total}`}
                 </p>
                 <p className="text-xs text-neutral-500">
-                  {completed
+                  {planComplete
                     ? 'Review your summary and recommendations below.'
                     : 'Juno only asks what is needed for your plan.'}
                 </p>
@@ -854,7 +869,9 @@ export function ConversationalCounsellor({
             className="smooth-scroll flex max-h-[620px] min-h-[360px] flex-col gap-5 overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5"
             aria-live="polite"
           >
-            {messages.map((message, index) => {
+            {messages
+              .filter((message) => planComplete || message.step !== SUMMARY_STEP)
+              .map((message, index, visibleMessages) => {
               const current = isActiveQuestion(message);
               const answerStep = message.role === 'user' && message.step ? stepById.get(message.step) : null;
               const isLatestAnswer =
@@ -941,7 +958,7 @@ export function ConversationalCounsellor({
                       />
                     )}
 
-                    {!current && message.role === 'juno' && message.step === SUMMARY_STEP && index === messages.length - 1 && (
+                    {planComplete && !current && message.role === 'juno' && message.step === SUMMARY_STEP && index === visibleMessages.length - 1 && (
                       <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600">
                         <CheckCircle2 className="size-3.5" /> Plan ready
                       </span>
@@ -968,14 +985,14 @@ export function ConversationalCounsellor({
                 </span>
               )}
             </div>
-            {completed && onSignupReady && (
+            {planComplete && onSignupReady && (
               <Button onClick={startSignup} className="gap-1.5">
                 Save my plan <ArrowRight className="size-4" />
               </Button>
             )}
           </div>
 
-          {completed && activeStep === null && (
+          {planComplete && (
             <div id="counselling-results" className="scroll-mt-20">
               <CounsellingResults
                 profile={profile}
@@ -1055,7 +1072,7 @@ export function ConversationalCounsellor({
                 their published fields with your profile and shows missing information as unavailable.
               </p>
             </div>
-            {completed && (
+            {planComplete && (
               <a
                 href="#counselling-results"
                 className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"

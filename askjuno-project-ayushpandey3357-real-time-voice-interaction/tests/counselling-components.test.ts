@@ -149,6 +149,178 @@ test('the chat renders the active question, its selectable options and progress'
   }
 });
 
+function completeProfile(): StudentProfile {
+  let profile = emptyCounsellingProfile();
+  for (let guard = 0; guard < 100; guard += 1) {
+    const step = getNextCounsellingStep(profile, CONTEXT);
+    if (!step) return profile;
+    if (step.optional) {
+      profile = answer(profile, step.id, { value: '', skipped: true });
+      continue;
+    }
+    if (step.kind === 'number') {
+      profile = answer(profile, step.id, { value: '500000', currency: 'INR' });
+      continue;
+    }
+    if (step.kind === 'multi') {
+      const values = (step.options ?? []).map((option) => option.value).slice(0, 1);
+      profile = answer(profile, step.id, { values, value: values.join(', ') });
+      continue;
+    }
+    if (step.kind === 'single') {
+      const value = step.id === 'flow:destination'
+        ? 'India'
+        : step.id === 'flow:level'
+          ? 'MBA'
+          : step.options?.[0]?.value ?? '';
+      profile = answer(profile, step.id, { value });
+      continue;
+    }
+    profile = answer(profile, step.id, {
+      value: step.format === 'year' ? '2025' : step.format === 'score' ? '82%' : 'Sample answer',
+    });
+  }
+  throw new Error('the counselling plan did not complete');
+}
+
+test('a complete plan mounts both recommendation sections even when the stored completed flag is stale', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+  const profile = completeProfile();
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile,
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      {
+        id: 2,
+        role: 'juno',
+        text: "That's everything I need. I've summarised your requirements. Check the live university and scholarship sections below for their latest results and load status.",
+        step: 'flow:summary',
+      },
+    ],
+    // Older state can say false after an edit; the current plan is complete and
+    // must still open the results, not hide them behind the saved flag.
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    assert.match(html, /id="counselling-results"/);
+    assert.match(html, /University recommendations/);
+    assert.match(html, /Scholarship recommendations/);
+    assert.match(html, /Loading live university recommendations from MeetUniversity/);
+    assert.match(html, /Loading live scholarship recommendations from the Scholarship Engine/);
+    assert.match(html, /Check the live university and scholarship sections below/);
+    assert.doesNotMatch(html, /pulled live university/);
+    assert.doesNotMatch(html, /fetched live university/);
+    assert.doesNotMatch(html, /Ask Juno matches live/);
+    assert.match(html, /Plan ready/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
+test('an unfinished plan does not mount recommendations or show Plan ready', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+  const incomplete = profileAt('flow:tuition-budget').profile;
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile: incomplete,
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      {
+        id: 2,
+        role: 'juno',
+        text: "That's everything I need. I've summarised your requirements. Check the live university and scholarship sections below for their latest results and load status.",
+        step: 'flow:summary',
+      },
+    ],
+    completed: true,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    assert.doesNotMatch(html, /id="counselling-results"/);
+    assert.doesNotMatch(html, /Plan ready/);
+    assert.doesNotMatch(html, /University recommendations/);
+    assert.doesNotMatch(html, /That's everything I need/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
 test('the answer panel offers the right control for each question type', async () => {
   const { AnswerPanel } = await vite.ssrLoadModule('/src/components/CounsellingAnswerPanel.tsx');
 
@@ -229,8 +401,10 @@ test('the results page renders the summary and both loading sections before data
   assert.match(html, /The plan Juno matched against/);
   assert.match(html, /University recommendations/);
   assert.match(html, /Scholarship recommendations/);
-  assert.match(html, /Live MeetUniversity records/);
-  assert.match(html, /live catalogue is ranked/i);
+  assert.match(html, /Loading live university recommendations from MeetUniversity/);
+  assert.match(html, /Loading live scholarship recommendations from the Scholarship Engine/);
+  assert.match(html, /Loading MeetUniversity records/);
+  assert.match(html, /Awards are ranked against your destination/i);
   assert.match(html, /Create my free account/);
   assert.match(html, /annual tuition budget|Annual tuition budget/i);
 });
@@ -361,6 +535,30 @@ test('a long degree-specific option list still offers an Other custom answer', a
   assert.match(html, /__custom__/);
   assert.match(html, /Other \(custom answer\)/);
   assert.doesNotMatch(html, /Engineering/);
+});
+
+test('the Bachelor\'s degree answer panel does not offer MBBS', async () => {
+  const { AnswerPanel } = await vite.ssrLoadModule('/src/components/CounsellingAnswerPanel.tsx');
+  const { profile, step } = profileAt('flow:degree');
+  assert.equal(step.id, 'flow:degree');
+  assert.equal(step.options?.some((option) => option.value === 'MBBS'), false);
+
+  const html = renderToStaticMarkup(createElement(AnswerPanel, {
+    error: '',
+    countryStatus: 'ready',
+    currency: 'INR',
+    onCurrencyChange: () => {},
+    fxStatus: 'ready',
+    onRetryFx: () => {},
+    onRetryCountries: () => {},
+    onAnswer: () => true,
+    step,
+    profile,
+  }));
+  assert.doesNotMatch(html, /MBBS/);
+  for (const degree of ['B.Tech', 'B.Com', 'BBA', 'BCA', 'B.Pharm']) {
+    assert.ok(html.includes(degree), `${degree} must remain selectable`);
+  }
 });
 
 test('the chat transcript offers an edit control for every current answer', async () => {

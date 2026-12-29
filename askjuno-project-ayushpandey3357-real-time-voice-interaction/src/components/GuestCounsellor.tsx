@@ -19,6 +19,7 @@ import {
 } from '../lib/counsellingAccess';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
+import { applyUniversityPriorityOrder } from '../lib/universityRanking';
 import type { AudienceRole } from '../lib/roles';
 import { ROLE_STORAGE_KEY } from '../lib/roles';
 import { EMPTY_PROFILE_FIT_ANSWERS } from '../lib/valueFirst';
@@ -102,9 +103,12 @@ async function restoreStoredRecommendations(stored: StoredGuestState): Promise<R
   });
   const ranked = recommend(colleges, stored.profile);
   const byId = new Map(ranked.map((recommendation) => [recommendation.college.id, recommendation]));
-  return stored.recommendationIds
+  const restored = stored.recommendationIds
     .map((id) => byId.get(id))
     .filter((recommendation): recommendation is Recommendation => recommendation !== undefined);
+  // Persisted ids are stored in their old order. Re-apply the saved priority so
+  // a refresh cannot undo ranking order in the guest exploration view.
+  return applyUniversityPriorityOrder(restored, (recommendation) => recommendation.college, stored.profile);
 }
 
 export function GuestCounsellor({

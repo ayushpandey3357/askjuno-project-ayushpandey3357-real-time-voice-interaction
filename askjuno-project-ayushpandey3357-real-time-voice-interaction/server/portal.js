@@ -1357,10 +1357,14 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
   const maxRaw = Number(options.tuitionMax);
   const tuitionMin = Number.isFinite(minRaw) && minRaw > 0 ? minRaw : null;
   const tuitionMax = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : null;
-  const sort = ['name', 'tuition_asc', 'tuition_desc'].includes(options.sort)
-    ? options.sort
+  const requestedSort = options.sort === 'ranking' ? 'ranking_asc' : options.sort;
+  const sort = ['name', 'tuition_asc', 'tuition_desc', 'ranking_asc'].includes(requestedSort)
+    ? requestedSort
     : 'name';
-  const needsFx = Boolean(tuitionMin != null || tuitionMax != null || sort !== 'name');
+  // Only tuition filters/sorts need FX. Ranking order uses the published
+  // ranking string and must keep working when exchange rates are unavailable.
+  const tuitionSort = sort === 'tuition_asc' || sort === 'tuition_desc';
+  const needsFx = Boolean(tuitionMin != null || tuitionMax != null || tuitionSort);
   if (needsFx && !fxRates) {
     throw httpError(503, 'Live exchange rates are unavailable, so tuition filters and tuition sorting cannot run. Retry or remove the tuition filter.');
   }
@@ -1411,6 +1415,20 @@ export async function fetchPortalUniversityResults(profile = {}, options = {}) {
         if (aInr == null) return 1;
         if (bInr == null) return -1;
         return (aInr - bInr) * direction || String(a.name).localeCompare(String(b.name));
+      });
+    } else if (sort === 'ranking_asc') {
+      // Sort the complete filtered set before pagination. Ranked records come
+      // first in ascending published order; missing/invalid rankings follow and
+      // are ordered by name so pagination stays deterministic across pages.
+      rows = [...rows].sort((a, b) => {
+        const aRank = parseUniversityRanking(a.ranking)?.rank ?? null;
+        const bRank = parseUniversityRanking(b.ranking)?.rank ?? null;
+        if (aRank != null && bRank != null) {
+          return aRank - bRank || String(a.name).localeCompare(String(b.name));
+        }
+        if (aRank != null) return -1;
+        if (bRank != null) return 1;
+        return String(a.name).localeCompare(String(b.name));
       });
     } else {
       rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -1740,7 +1758,7 @@ export function parseUniversityRanking(raw) {
   if (raw == null) return null;
   const text = String(raw).trim();
   if (!text) return null;
-  const match = text.match(/\d+/);
+  const match = text.match(/-?\d+/);
   if (!match) return null;
   const rank = Number(match[0]);
   return Number.isFinite(rank) && rank > 0 ? { rank, label: text } : null;

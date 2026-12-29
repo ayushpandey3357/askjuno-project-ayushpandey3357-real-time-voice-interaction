@@ -133,22 +133,21 @@ test('MBA asks for Bachelor\'s degree details and never asks Class 12 or diploma
 
   profile = answer(profile, 'qualification', 'B.Tech');
   const plan = getAcademicQuestionPlan(profile);
-  assert.deepEqual(plan, [
-    'institution',
-    'graduationStatus',
-    'graduationYear',
-    'percentageOrCgpa',
-    'specialization',
-  ]);
+  // The previous degree only needs its completion year; the awarding
+  // university and completed/pursuing status are no longer asked for PG.
+  assert.deepEqual(plan, ['graduationYear', 'percentageOrCgpa', 'specialization']);
+  assert.equal(plan.includes('institution'), false);
+  assert.equal(plan.includes('graduationStatus'), false);
   for (const field of plan) {
     const prompt = academicPrompt(profile, field);
     assert.doesNotMatch(`${prompt.question} ${prompt.label}`, /Class 12|Class 10|Diploma/i, field);
     assert.match(`${prompt.question} ${prompt.label}`, /Bachelor's degree|undergraduate/i, field);
   }
+  const yearPrompt = academicPrompt(profile, 'graduationYear');
+  assert.equal(yearPrompt.question, "In which year was your Bachelor's degree completed, or when do you expect to complete it?");
+  assert.equal(yearPrompt.input?.placeholder, 'e.g. 2025');
 
   const completed = answerAll(profile, [
-    ['institution', 'Delhi Technological University'],
-    ['graduationStatus', 'Completed'],
     ['graduationYear', '2025'],
     ['percentageOrCgpa', '82%'],
     ['specialization', 'Computer Science'],
@@ -157,8 +156,8 @@ test('MBA asks for Bachelor\'s degree details and never asks Class 12 or diploma
   assert.equal(completed.academicQualification, 'B.Tech');
   assert.equal(completed.academicDetails?.degreeName, 'B.Tech');
   assert.equal(completed.academicDetails?.qualification, "Bachelor's Degree");
-  assert.equal(completed.academicDetails?.universityBoard, 'Delhi Technological University');
-  assert.equal(completed.academicDetails?.graduationStatus, 'Completed');
+  assert.equal(completed.academicDetails?.universityBoard, undefined);
+  assert.equal(completed.academicDetails?.graduationStatus, undefined);
   assert.equal(completed.academicDetails?.graduationYear, '2025');
   assert.equal(completed.academicDetails?.percentageOrCgpa, '82%');
   assert.equal(completed.marks, 82);
@@ -169,26 +168,25 @@ test('MBA asks for Bachelor\'s degree details and never asks Class 12 or diploma
   assert.equal(academicScoreLabel(completed), "Bachelor's degree");
 });
 
-test('a pursuing postgraduate applicant can give expected graduation details and a CGPA', () => {
+test('a pursuing postgraduate applicant only gives the Bachelor’s completion year and a CGPA', () => {
   let profile = readyProfile('MCA');
   assert.equal(academicPrompt(profile, 'qualification').question, "Most postgraduate programmes require a previous Bachelor's degree. Please share your previous qualification so I can assess your admission eligibility.");
 
   profile = answer(profile, 'qualification', 'BBA');
-  profile = answer(profile, 'institution', 'Mumbai University');
-  profile = answer(profile, 'graduationStatus', 'Pursuing');
   assert.equal(getNextAcademicQuestion(profile), 'graduationYear');
   const yearPrompt = academicPrompt(profile, 'graduationYear');
-  assert.match(yearPrompt.question, /expected/i);
-  assert.equal(yearPrompt.label, 'Expected graduation year');
+  assert.equal(yearPrompt.question, "In which year was your Bachelor's degree completed, or when do you expect to complete it?");
+  assert.equal(yearPrompt.label, "Bachelor's graduation year");
+  assert.equal(yearPrompt.input?.placeholder, 'e.g. 2025');
   profile = answer(profile, 'graduationYear', '2027');
   assert.equal(getNextAcademicQuestion(profile), 'percentageOrCgpa');
   const scorePrompt = academicPrompt(profile, 'percentageOrCgpa');
-  assert.match(scorePrompt.question, /current or expected/i);
-  assert.match(scorePrompt.question, /Bachelor's degree/i);
+  assert.match(scorePrompt.question, /Bachelor's degree percentage/i);
   profile = answer(profile, 'percentageOrCgpa', '8.4 CGPA');
   profile = answer(profile, 'specialization', 'skip');
 
-  assert.equal(profile.academicDetails?.graduationStatus, 'Pursuing');
+  assert.equal(profile.academicDetails?.graduationStatus, undefined);
+  assert.equal(profile.academicDetails?.universityBoard, undefined);
   assert.equal(profile.academicDetails?.graduationYear, '2027');
   assert.equal(profile.passingYear, '2027');
   assert.equal(profile.academicDetails?.percentageOrCgpa, '8.4 CGPA');
@@ -211,8 +209,14 @@ test('other postgraduate programme names use the same adaptive Bachelor\'s degre
     assert.equal(result.ok, true, programme);
     profile = result.profile!;
     assert.equal(academicRoute(academicStage(profile.level, programme), profile.academicQualification), 'bachelor');
-    assert.equal(getNextAcademicQuestion(profile, { programme }), 'institution');
-    assert.match(academicPrompt(profile, 'institution', 'student', { programme }).question, /Bachelor's degree/i);
+    assert.equal(getNextAcademicQuestion(profile, { programme }), 'graduationYear');
+    assert.deepEqual(
+      getAcademicQuestionPlan(profile, { programme }),
+      ['graduationYear', 'percentageOrCgpa', 'specialization'],
+      programme,
+    );
+    assert.equal(academicPrompt(profile, 'graduationYear', 'student', { programme }).question,
+      "In which year was your Bachelor's degree completed, or when do you expect to complete it?");
   }
 });
 
@@ -378,8 +382,7 @@ test('validation messages and labels name the correct qualification for each sta
   let pg = readyProfile('MBA');
   assert.match(answerAcademicQuestion(pg, 'qualification', '').error ?? '', /Bachelor's degree/i);
   pg = answer(pg, 'qualification', 'B.Tech');
-  assert.match(answerAcademicQuestion(pg, 'institution', '').error ?? '', /Bachelor's degree/i);
-  assert.match(answerAcademicQuestion(pg, 'graduationStatus', 'maybe').error ?? '', /Bachelor's degree/i);
+  assert.equal(getAcademicQuestionPlan(pg).some((field) => field === 'institution' || field === 'graduationStatus'), false);
   assert.match(answerAcademicQuestion(pg, 'graduationYear', 'soon').error ?? '', /graduation year/i);
   assert.match(answerAcademicQuestion(pg, 'percentageOrCgpa', '150%').error ?? '', /Bachelor's degree percentage/i);
 

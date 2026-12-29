@@ -245,6 +245,37 @@ test('global university ranking returns three disjoint best, preferred and globa
   assert.ok(sections.global.every((card) => !card.countryPreferred));
 });
 
+test('university-ranking priority returns one ranking-ordered list for the complete set', () => {
+  const colleges = [
+    university({ id: 'portal-1', name: 'Rank Forty', ranking: '#40', annualFees: 10000 }),
+    university({ id: 'portal-2', name: 'No Rank Listed', ranking: undefined, annualFees: 9000 }),
+    university({ id: 'portal-3', name: 'Rank Three', ranking: '#3', annualFees: 60000 }),
+    university({ id: 'portal-4', name: 'Rank Twelve', ranking: '#12', annualFees: 30000 }),
+    university({ id: 'portal-5', name: 'Invalid Rank', ranking: 'N/A', annualFees: 5000 }),
+  ];
+  const profile: StudentProfile = {
+    ...PROFILE,
+    countryPriorities: ['Better university rankings'],
+    profileFitAnswers: { ...PROFILE.profileFitAnswers!, priorities: 'Better university rankings' },
+  };
+  const cards = buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []);
+  const sections = rankUniversityRecommendations(cards, profile);
+
+  assert.equal(sections.rankingPriority, true);
+  assert.deepEqual(
+    sections.ranked.map((card) => card.college.id),
+    ['portal-3', 'portal-4', 'portal-1', 'portal-5', 'portal-2'],
+    'ranked records come first in ascending rank; unranked records keep relevance order at the end',
+  );
+  assert.deepEqual(
+    sections.bestMatches.map((card) => card.college.id),
+    sections.ranked.map((card) => card.college.id),
+    'the whole eligible set is one page list so ranking order is not broken by sections',
+  );
+  assert.equal(sections.preferred.length, 0);
+  assert.equal(sections.global.length, 0);
+});
+
 test('one preferred country and no preferred-country restriction stay distinct', () => {
   const colleges = Array.from({ length: 12 }, (_, index) => university({
     id: `portal-${index + 1}`,

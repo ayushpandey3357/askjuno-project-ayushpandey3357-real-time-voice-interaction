@@ -30,6 +30,7 @@ import type { NavKey } from './Sidebar';
 import type { College, StudentProfile } from '../types';
 import { getColleges } from '../lib/collegeService';
 import { recommend } from '../lib/recommender';
+import { applyUniversityPriorityOrder } from '../lib/universityRanking';
 import { JOURNEY_PROGRESS_STEPS, getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { getJourneyProgressSummary } from '../lib/journeyProgress';
 import { parseAudienceRole, ROLE_STORAGE_KEY } from '../lib/roles';
@@ -210,6 +211,10 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
     ...(sharedProfile?.consultationBooking ? ['counsellor'] : []),
     ...(sharedProfile?.profileEvaluationRequested ? ['profile-evaluation'] : []),
   ]);
+
+  // Recommendations from the server arrive in relevance order. Apply the saved
+  // ranking priority before taking the four-card dashboard preview.
+  const orderedRecs = applyUniversityPriorityOrder(recs, (rec) => rec.college, sharedProfile);
 
   // Derive progress from the current profile (same as the sidebar) so a stale
   // or empty saved progress row never shows 0% while the profile is filled in.
@@ -575,7 +580,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
                 </div>
               )
             )}
-            {savedRecords.length === 0 && recs.slice(0, 4).map((r) => (
+            {savedRecords.length === 0 && orderedRecs.slice(0, 4).map((r) => (
               <RecCard key={r.college.id} rec={r} />
             ))}
           </div>

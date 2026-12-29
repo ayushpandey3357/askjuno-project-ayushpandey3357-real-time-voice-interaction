@@ -532,7 +532,7 @@ test('a B.Tech pathway never shows MBA or commerce specialisations', () => {
   assert.equal(degreeStep?.id, 'flow:degree');
   assert.ok(degreeStep?.options?.some((option) => option.value === 'B.Tech'));
   assert.ok(degreeStep?.options?.some((option) => option.value === 'B.Com'));
-  assert.ok(degreeStep?.options?.some((option) => option.value === 'MBBS'));
+  assert.equal(degreeStep?.options?.some((option) => option.value === 'MBBS'), false, 'MBBS is not a Bachelor\'s degree option');
   assert.equal(degreeStep?.options?.some((option) => option.value === 'MBA'), false, 'MBA is its own level');
 
   result = applyCounsellingAnswer(profile, 'flow:degree', { value: 'B.Tech' }, STUDENT);
@@ -578,7 +578,6 @@ test('every supported degree gets relevant field options and the correct API cat
     ["Bachelor's", 'BCA', 'Computer Science', ['Computer Science', 'Data Science']],
     ["Bachelor's", 'BA', 'Arts', ['Economics', 'Psychology']],
     ["Bachelor's", 'BSc', 'Science', ['Physics', 'Chemistry']],
-    ["Bachelor's", 'MBBS', 'Medical', ['General Medicine', 'Surgery']],
     ["Bachelor's", 'LLB', 'Law', ['Corporate Law', 'Criminal Law']],
     ["Master's", 'M.Tech', 'Engineering', ['Computer Science', 'Mechanical Engineering']],
     ["Master's", 'MCA', 'Computer Science', ['Data Science', 'Artificial Intelligence']],
@@ -640,6 +639,44 @@ test('stored legacy MBA/engineering selections are normalised, not merely hidden
   });
   assert.equal(withoutCourse.course, 'Management', 'the API subject is restored from the degree');
   assert.equal(withoutCourse.specialization, 'Finance');
+});
+
+
+test('a saved B.Tech Computer Science field survives reload without reopening the course questions', () => {
+  const prepared = prepareCounsellingProfile({
+    ...emptyCounsellingProfile(),
+    destination: 'India',
+    level: "Bachelor's",
+    programmeName: 'B.Tech',
+    course: 'Engineering',
+    specialization: 'Computer Science',
+  });
+  assert.equal(prepared.course, 'Engineering');
+  assert.equal(prepared.specialization, 'Computer Science', 'Computer Science is a valid B.Tech field, not a stale broad category');
+  const plan = buildCounsellingPlan(prepared, STUDENT);
+  assert.equal(plan.find((step) => step.id === 'flow:course')?.isAnswered(prepared), true);
+  assert.equal(plan.find((step) => step.id === 'flow:specialization')?.isAnswered(prepared), true);
+});
+
+test('MBBS is absent from every Bachelor\'s degree choice while other degrees remain', () => {
+  const profile: StudentProfile = {
+    ...emptyCounsellingProfile(),
+    studentName: 'Asha Rao',
+    destination: 'India',
+    level: "Bachelor's",
+  };
+  const fallback = [...BACHELOR_DEGREE_OPTIONS];
+  assert.equal(fallback.includes('MBBS'), false, 'the shared fallback list must not include MBBS');
+  assert.equal(degreeOptionsForLevel("Bachelor's").includes('MBBS'), false, 'the degree selector must not include MBBS');
+  assert.equal(degreeOptionsForLevel("Master's").includes('MBBS'), false, 'the Master\'s selector must not include MBBS');
+
+  const degreeStep = buildCounsellingPlan(profile, STUDENT).find((item) => item.id === 'flow:degree');
+  assert.equal(degreeStep?.id, 'flow:degree');
+  assert.equal(degreeStep?.options?.some((option) => option.value === 'MBBS'), false, 'the counselling and editing step must not include MBBS');
+  for (const degree of ['B.Tech', 'B.Com', 'BBA', 'BCA']) {
+    assert.ok(degreeStep?.options?.some((option) => option.value === degree), `${degree} must remain selectable`);
+  }
+  assert.equal(degreeStep?.options?.some((option) => option.value === 'B.Pharm'), true, 'other medical degrees must remain selectable');
 });
 
 test('the degree selector is available only where a level really has multiple degrees', () => {

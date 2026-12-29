@@ -87,11 +87,17 @@ test('conditional academic questions differ by education level and never ask Bac
   assert.equal(masterWork?.optional, true);
   assert.equal(q.work.length, 0);
   assert.ok(q.academic.some((item) => item.id === 'bachelorDegree'));
+  assert.ok(q.academic.some((item) => item.id === 'bachelorYear'), 'the Bachelor’s completion year is asked');
+  assert.equal(q.academic.some((item) => item.id === 'bachelorUniversity'), false, 'the awarding university is no longer asked');
+  assert.equal(q.academic.some((item) => item.id === 'bachelorStatus'), false, 'completed/pursuing status is no longer asked');
   assert.ok(q.academic.some((item) => item.id === 'greGmatStatus'));
 
   const mba = profile({ level: 'MBA', course: 'Management' });
   q = getAcademicPageQuestions(mba);
   assert.ok(q.academic.some((item) => item.id === 'bachelorDegree'));
+  assert.ok(q.academic.some((item) => item.id === 'bachelorYear'));
+  assert.equal(q.academic.some((item) => item.id === 'bachelorUniversity'), false);
+  assert.equal(q.academic.some((item) => item.id === 'bachelorStatus'), false);
   assert.ok(q.work.some((item) => item.id === 'mbaWorkExperience'));
   assert.equal(q.academic.some((item) => item.id === 'mbaWorkExperience'), false);
 
@@ -135,8 +141,6 @@ test("page 3 Master's keeps work optional unless API programme requirements dema
   const baseAnswers = {
     bachelorDegree: 'B.Tech',
     bachelorField: 'Computer Science',
-    bachelorUniversity: 'State University',
-    bachelorStatus: 'Completed',
     bachelorYear: '2025',
     bachelorPercentage: '8.1 CGPA',
     greGmatStatus: 'Not required by my target programme',
@@ -150,6 +154,11 @@ test("page 3 Master's keeps work optional unless API programme requirements dema
   assert.deepEqual(fresher.errors, []);
   assert.equal(fresher.profile.profileFitAnswers?.workExperience, '');
   assert.equal(fresher.profile.marks, 77);
+  assert.equal(fresher.profile.academicDetails?.graduationYear, '2025');
+  assert.equal(fresher.profile.academicDetails?.bachelorGraduationYear, '2025');
+  assert.equal(fresher.profile.passingYear, '2025');
+  assert.equal(fresher.profile.academicDetails?.universityBoard, undefined);
+  assert.equal(fresher.profile.academicDetails?.graduationStatus, undefined);
 
   const required = {
     ...UNKNOWN_REQUIREMENTS,
@@ -172,8 +181,6 @@ test('page 3 MBA asks professional experience and accepts freshers without leade
   const base = {
     bachelorDegree: 'BBA',
     bachelorField: 'Management',
-    bachelorUniversity: 'Business College',
-    bachelorStatus: 'Completed',
     bachelorYear: '2026',
     bachelorPercentage: '80%',
     greGmatStatus: 'Not taken yet',
@@ -271,8 +278,6 @@ test('changing Bachelor’s to Master’s keeps stored answers, updates question
   const completed = answerDraft(master, {
     bachelorDegree: 'B.Tech',
     bachelorField: 'Computer Science',
-    bachelorUniversity: 'State University',
-    bachelorStatus: 'Completed',
     bachelorYear: '2026',
     bachelorPercentage: '88%',
     greGmatStatus: 'Not required by my target programme',

@@ -23,7 +23,8 @@ export const BACHELOR_DEGREE_OPTIONS = [
   'BCA',
   'B.Arch',
   'B.Pharm',
-  'MBBS',
+  // MBBS is intentionally not offered in the Bachelor's degree picker.
+  // Existing MBBS profiles still resolve through the aliases below.
   'LLB',
   'B.Ed',
   'B.Des',
@@ -346,7 +347,17 @@ export function sanitiseAcademicTarget(profile: StudentProfile): StudentProfile 
   const degree = targetDegreeForProfile(profile.level, profile.programmeName);
   if (!degree) return profile;
   const expectedCourse = targetCourseCategory(degree);
+  const specialization = String(profile.specialization || '').trim();
+  // "Computer Science" is both a broad course category and a valid B.Tech /
+  // BCA / M.Tech field. A curated field for the selected degree must survive a
+  // refresh even when its label also appears in the legacy broad course list;
+  // otherwise loading a completed plan reopens the course and field questions.
+  const isCuratedField = Boolean(specialization) && targetFieldOptions(profile.level, profile.programmeName)
+    .some((option) => option.value.toLowerCase() === specialization.toLowerCase());
   if (expectedCourse && profile.course && profile.course !== expectedCourse) {
+    if (isCuratedField) {
+      return { ...profile, course: expectedCourse };
+    }
     return {
       ...profile,
       course: '',
@@ -354,8 +365,8 @@ export function sanitiseAcademicTarget(profile: StudentProfile): StudentProfile 
       specializationSkipped: false,
     };
   }
-  const specialization = String(profile.specialization || '').trim();
-  if (specialization && (specialization === profile.course || (COURSES as readonly string[]).includes(specialization))) {
+  if (specialization && !isCuratedField
+    && (specialization === profile.course || (COURSES as readonly string[]).includes(specialization))) {
     return {
       ...profile,
       specialization: '',

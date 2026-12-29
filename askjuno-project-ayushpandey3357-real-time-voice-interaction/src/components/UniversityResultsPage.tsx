@@ -28,6 +28,7 @@ import { displayUniversityName } from '../data';
 import { convertToINR, loadLiveFxRates } from '../lib/fx';
 import { courseMatchesField, courseMatchesLevel, courseMatchesSpecialization, scoreCollege } from '../lib/recommender';
 import { INFORMATION_UNAVAILABLE } from '../lib/countryRecommendation';
+import { hasUniversityRankingPriority } from '../lib/universityRanking';
 import {
   buildQuestionnaireSummary,
   normalizeCountryLookupItems,
@@ -147,12 +148,17 @@ export function UniversityResultsPage({
   onToggleCompare: (college: College) => void;
   onClearCompare: () => void;
 }) {
+  // A saved "Better university rankings" priority is the default order. The
+  // student can still choose name or tuition explicitly; clearing filters
+  // returns to the saved priority's order.
+  const rankingPriority = hasUniversityRankingPriority(profile);
+  const defaultSort = rankingPriority ? 'ranking_asc' : 'name';
   const [filters, setFilters] = useState({
     country: '',
     programme: '',
     tuitionMin: '',
     tuitionMax: '',
-    sort: 'name',
+    sort: defaultSort,
   });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -321,7 +327,7 @@ export function UniversityResultsPage({
     .filter((college): college is College => Boolean(college));
 
   const clearFilters = () => {
-    setFilters({ country: '', programme: '', tuitionMin: '', tuitionMax: '', sort: 'name' });
+    setFilters({ country: '', programme: '', tuitionMin: '', tuitionMax: '', sort: defaultSort });
     setPage(1);
   };
 
@@ -471,6 +477,7 @@ export function UniversityResultsPage({
                 onChange={(event) => setFilter('sort', event.target.value)}
                 className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm font-normal text-neutral-800"
               >
+                <option value="ranking_asc">University ranking (best first)</option>
                 <option value="name">University name (A–Z)</option>
                 <option value="tuition_asc" disabled={!fxRates}>Tuition: low to high</option>
                 <option value="tuition_desc" disabled={!fxRates}>Tuition: high to low</option>
@@ -493,11 +500,14 @@ export function UniversityResultsPage({
                 </span>
               )}
               {!fxNote && fxRates && <span>Tuition filters use live INR exchange rates.</span>}
+              {filters.sort === 'ranking_asc' && (
+                <span>Ordered by the live published university ranking; universities without a usable ranking appear last.</span>
+              )}
               {!loading && !error && countryStatus === 'ready' && !fxNote && (
                 <span>Country, programme and tuition filters apply to live MeetUniversity records.</span>
               )}
             </div>
-            {(filters.country || filters.programme || filters.tuitionMin || filters.tuitionMax || filters.sort !== 'name') && (
+            {(filters.country || filters.programme || filters.tuitionMin || filters.tuitionMax || filters.sort !== defaultSort) && (
               <button type="button" onClick={clearFilters} className="font-medium text-indigo-600 hover:underline">
                 Clear filters
               </button>

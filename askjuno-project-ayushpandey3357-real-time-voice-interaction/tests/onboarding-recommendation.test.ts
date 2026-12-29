@@ -256,7 +256,9 @@ test('scenario 3: Master’s student with no work experience gets an optional wo
   const ids = getActiveQuestions(p, UNKNOWN_REQUIREMENTS).map((q) => q.id);
   assert.ok(ids.includes('bachelorDegree'));
   assert.ok(ids.includes('bachelorField'));
-  assert.ok(ids.includes('bachelorUniversity'));
+  assert.ok(ids.includes('bachelorYear'));
+  assert.equal(ids.includes('bachelorUniversity'), false, 'a PG applicant is not asked for the awarding university');
+  assert.equal(ids.includes('bachelorStatus'), false, 'a PG applicant is not asked for a completed/pursuing status');
   assert.ok(ids.includes('bachelorPercentage'));
   assert.ok(ids.includes('relevantSubjects'));
   assert.ok(ids.includes('projectsInternshipsResearch'));
@@ -269,8 +271,6 @@ test('scenario 3: Master’s student with no work experience gets an optional wo
   const next = answerStep(p, 'qualification', {
     bachelorDegree: 'B.Tech',
     bachelorField: 'Computer Science',
-    bachelorUniversity: 'State University',
-    bachelorStatus: 'Completed',
     bachelorYear: '2025',
     bachelorPercentage: '8.1 CGPA',
     greGmatStatus: 'Not required by my target programme',
@@ -282,6 +282,73 @@ test('scenario 3: Master’s student with no work experience gets an optional wo
   assert.equal(next.marks, 77); // 8.1 × 9.5 estimate
   assert.equal(next.profileFitAnswers?.workExperience, '');
   assert.equal(getNextJourneyStep(next), 'profile-fit-priorities');
+});
+
+test("Master’s and MBA ask only for the Bachelor’s completion year, while a current Bachelor’s keeps its details", () => {
+  for (const level of ["Master's", 'MBA'] as const) {
+    const p = baseProfile({ level, course: level === 'MBA' ? 'Management' : 'Computer Science' });
+    const questions = getActiveQuestions(p, UNKNOWN_REQUIREMENTS);
+    const ids = questions.map((question) => question.id);
+    assert.ok(ids.includes('bachelorYear'), level);
+    assert.equal(ids.includes('bachelorUniversity'), false, `${level} does not ask for the awarding university`);
+    assert.equal(ids.includes('bachelorStatus'), false, `${level} does not ask for completed/pursuing status`);
+    const yearQuestion = questions.find((question) => question.id === 'bachelorYear');
+    assert.equal(yearQuestion?.prompt, "In which year was your Bachelor's degree completed, or when do you expect to complete it?");
+    assert.equal(yearQuestion?.input?.placeholder, 'e.g. 2025');
+
+    const next = answerStep(p, 'qualification', {
+      bachelorDegree: level === 'MBA' ? 'BBA' : 'B.Tech',
+      bachelorField: level === 'MBA' ? 'Management' : 'Computer Science',
+      bachelorYear: '2025',
+      bachelorPercentage: '80%',
+      greGmatStatus: 'Not taken yet',
+      relevantSubjects: 'Skip for now',
+      projectsInternshipsResearch: 'Skip for now',
+      experienceDetails: 'Skip for now',
+      masterWorkExperience: 'Skip for now',
+    });
+    assert.equal(next.onboardingAnswers?.bachelorYear, '2025');
+    assert.equal(next.academicDetails?.graduationYear, '2025');
+    assert.equal(next.academicDetails?.bachelorGraduationYear, '2025');
+    assert.equal(next.passingYear, '2025');
+    assert.equal(next.academicDetails?.universityBoard, undefined);
+    assert.equal(next.academicDetails?.graduationStatus, undefined);
+
+    // Editing the year must not restore the two retired questions, and a
+    // refresh that still carries their old answers must not rebuild them.
+    const edited = answer(next, 'bachelorYear', '2024');
+    assert.equal(edited.passingYear, '2024');
+    const editedIds = getActiveQuestions(edited, UNKNOWN_REQUIREMENTS).map((question) => question.id);
+    assert.equal(editedIds.includes('bachelorUniversity'), false);
+    assert.equal(editedIds.includes('bachelorStatus'), false);
+
+    const refreshed = rebuildOnboardingProfile({
+      ...edited,
+      onboardingAnswers: {
+        ...edited.onboardingAnswers,
+        bachelorUniversity: 'Legacy University',
+        bachelorStatus: 'Completed',
+      },
+    });
+    const refreshedIds = getActiveQuestions(refreshed, UNKNOWN_REQUIREMENTS).map((question) => question.id);
+    assert.equal(refreshedIds.includes('bachelorUniversity'), false);
+    assert.equal(refreshedIds.includes('bachelorStatus'), false);
+    assert.equal(refreshed.academicDetails?.graduationYear, '2024');
+    assert.equal(refreshed.passingYear, '2024');
+    assert.equal(refreshed.academicDetails?.universityBoard, undefined);
+    assert.equal(refreshed.academicDetails?.graduationStatus, undefined);
+  }
+
+  // A student already pursuing a Bachelor's degree still needs their current
+  // institution and status; only the postgraduate pathway drops them.
+  const pursuing = baseProfile({
+    level: "Bachelor's",
+    onboardingAnswers: { currentQualification: "Bachelor's (pursuing)" },
+  });
+  const pursuingIds = getActiveQuestions(pursuing, UNKNOWN_REQUIREMENTS).map((question) => question.id);
+  assert.ok(pursuingIds.includes('bachelorUniversity'));
+  assert.ok(pursuingIds.includes('bachelorStatus'));
+  assert.ok(pursuingIds.includes('bachelorYear'));
 });
 
 test('scenario 3b: Master’s work question becomes required only when API requirements demand it', () => {
@@ -301,8 +368,6 @@ test('scenario 4: Master’s student with professional experience keeps it in th
   const next = answerStep(p, 'qualification', {
     bachelorDegree: 'B.Com',
     bachelorField: 'Commerce',
-    bachelorUniversity: 'City College',
-    bachelorStatus: 'Completed',
     bachelorYear: '2021',
     bachelorPercentage: '78%',
     greGmatStatus: 'Not taken yet',
@@ -320,8 +385,6 @@ test('scenario 5: MBA fresher gets experience questions and is not auto-rejected
   let next = answerStep(p, 'qualification', {
     bachelorDegree: 'BBA',
     bachelorField: 'Management',
-    bachelorUniversity: 'Business College',
-    bachelorStatus: 'Completed',
     bachelorYear: '2026',
     bachelorPercentage: '80%',
     greGmatStatus: 'Not taken yet',
@@ -354,8 +417,6 @@ test('scenario 6: MBA applicant with 3 years experience gets role and leadership
   let next = answerStep(p, 'qualification', {
     bachelorDegree: 'B.Tech',
     bachelorField: 'Engineering',
-    bachelorUniversity: 'Tech University',
-    bachelorStatus: 'Completed',
     bachelorYear: '2022',
     bachelorPercentage: '75%',
     greGmatStatus: 'Planning to take',
@@ -448,8 +509,6 @@ test('scenario 8: changing Bachelor’s to Master’s keeps English and shared a
   let next = answerStep(master, 'qualification', {
     bachelorDegree: 'B.Tech',
     bachelorField: 'Computer Science',
-    bachelorUniversity: 'State University',
-    bachelorStatus: 'Completed',
     bachelorYear: '2026',
     bachelorPercentage: '88%',
     greGmatStatus: 'Not required by my target programme',
@@ -570,6 +629,27 @@ test('scenario 11: no eligible universities produces an honest empty list', () =
   const bachelorRec = scoreCollege(mbaCollege, bachelor, FX.rates);
   assert.equal(bachelorRec.eligibilityStatus, 'not_eligible');
   assert.deepEqual(recommend([mbaCollege], bachelor, FX.rates), []);
+});
+
+test('ranking priority orders eligible recommendations by published rank, unranked last', () => {
+  const profile = baseProfile({
+    level: "Master's",
+    course: 'Computer Science',
+    countryPriorities: ['Better university rankings'],
+    profileFitAnswers: {
+      ...baseProfile().profileFitAnswers!,
+      priorities: 'Better university rankings',
+    },
+  });
+  const input = [
+    college({ id: 'rank-40', name: 'Rank Forty', ranking: '#40' }),
+    college({ id: 'unranked', name: 'Unranked', ranking: undefined }),
+    college({ id: 'rank-3', name: 'Rank Three', ranking: '#3' }),
+    college({ id: 'invalid', name: 'Invalid Rank', ranking: 'N/A' }),
+  ];
+  const ordered = recommend(input, profile, FX.rates);
+  assert.deepEqual(ordered.map((rec) => rec.college.id), ['rank-3', 'rank-40', 'invalid', 'unranked']);
+  assert.equal(ordered.length, input.length, 'ranking changes order without dropping eligible records');
 });
 
 test('scenario 12: changing budget and country datasets changes ranking and budget status', () => {

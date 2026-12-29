@@ -199,6 +199,36 @@ test('results filter by country, programme and tuition range in the server', asy
   ]);
 });
 
+test('ranking sort orders the complete filtered set before pagination and never needs FX', async () => {
+  const rows: RowSpec[] = [
+    { id: 1, university: 'Zeta University', country: 'United States', programme: 'MSc CS', subject: 'Computer Science', fee: 10000, ranking: '#40' },
+    { id: 2, university: 'Alpha University', country: 'Germany', programme: 'MSc CS', subject: 'Computer Science', fee: 10000, ranking: null },
+    { id: 3, university: 'Mu University', country: 'Canada', programme: 'MSc CS', subject: 'Computer Science', fee: 10000, ranking: '851-900' },
+    { id: 4, university: 'Beta University', country: 'Australia', programme: 'MSc CS', subject: 'Computer Science', fee: 10000, ranking: 'N/A' },
+    { id: 5, university: 'Eta University', country: 'United Kingdom', programme: 'MSc CS', subject: 'Computer Science', fee: 10000, ranking: '#7' },
+  ];
+  mockPortal(rows);
+  const profile = { destination: 'Abroad', location: 'Open to suggestions', level: "Master's", course: 'Computer Science' };
+
+  // No fxRates argument: ranking order must not depend on live exchange rates.
+  const first = await fetchPortalUniversityResults(profile, { sort: 'ranking_asc', page: 1, pageSize: 2 });
+  assert.equal(first.total, 5);
+  assert.equal(first.totalPages, 3);
+  assert.deepEqual(first.items.map((college: any) => college.name), ['Eta University', 'Zeta University']);
+
+  const second = await fetchPortalUniversityResults(profile, { sort: 'ranking_asc', page: 2, pageSize: 2 });
+  assert.deepEqual(second.items.map((college: any) => college.name), ['Mu University', 'Alpha University']);
+
+  const third = await fetchPortalUniversityResults(profile, { sort: 'ranking_asc', page: 3, pageSize: 2 });
+  assert.deepEqual(third.items.map((college: any) => college.name), ['Beta University']);
+
+  // An invalid/missing ranking stays in the unranked tail in a stable name order.
+  const all = await fetchPortalUniversityResults(profile, { sort: 'ranking_asc', page: 1, pageSize: 200 });
+  assert.deepEqual(all.items.map((college: any) => college.name), [
+    'Eta University', 'Zeta University', 'Mu University', 'Alpha University', 'Beta University',
+  ]);
+});
+
 test('tuition sorting uses the displayed programme fee converted to INR, not the raw lowest college fee', async () => {
   const rows = [
     { id: 1, uniId: 5001, university: 'Alpha University', country: 'United States', programme: 'BSc Computer Science A', subject: 'Computer Science', level: 'UG', fee: 30000, currency: 'EUR' },

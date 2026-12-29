@@ -176,6 +176,68 @@ test('academic questions follow the chosen programme level and qualification', (
   assert.equal(plan.some((id) => id === 'flow:onboarding:englishTest'), true, 'English proficiency is relevant');
 });
 
+test('a Master’s pathway asks only for the Bachelor’s completion year and keeps the answer', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'India' }, ctx);
+  profile = answer(profile, 'flow:level', { value: 'MBA' }, ctx);
+  profile = answer(profile, 'flow:course', { value: 'Management' }, ctx);
+  profile = answer(profile, 'flow:specialization', { value: '', skipped: true }, ctx);
+
+  let plan = buildCounsellingPlan(profile, ctx);
+  let ids = plan.map((step) => step.id);
+  assert.ok(ids.includes('flow:onboarding:bachelorDegree'));
+  assert.ok(ids.includes('flow:onboarding:bachelorYear'), 'the completion year is collected');
+  assert.equal(ids.includes('flow:onboarding:bachelorUniversity'), false, 'the awarding university is not asked');
+  assert.equal(ids.includes('flow:onboarding:bachelorStatus'), false, 'completed/pursuing status is not asked');
+
+  const yearStep = plan.find((step) => step.id === 'flow:onboarding:bachelorYear');
+  assert.equal(yearStep?.question, "In which year was your Bachelor's degree completed, or when do you expect to complete it?");
+  assert.equal(yearStep?.placeholder, 'e.g. 2025');
+
+  profile = advanceTo(profile, 'flow:onboarding:bachelorYear', ctx);
+  profile = answer(profile, 'flow:onboarding:bachelorYear', { value: '2025' }, ctx);
+  assert.equal(profile.onboardingAnswers?.bachelorYear, '2025');
+  assert.equal(profile.academicDetails?.graduationYear, '2025');
+  assert.equal(profile.academicDetails?.bachelorGraduationYear, '2025');
+  assert.equal(profile.passingYear, '2025');
+  assert.equal(profile.academicDetails?.universityBoard, undefined);
+  assert.equal(profile.academicDetails?.graduationStatus, undefined);
+
+  const academicRows = counsellingSummary(profile, ctx)
+    .find((section) => section.title === 'Academics')?.rows ?? [];
+  assert.equal(academicRows.find((row) => row.label === "Bachelor's graduation year")?.value, '2025');
+  assert.equal(academicRows.some((row) => row.label === "Bachelor's institution" || row.label === "Bachelor's status"), false);
+
+  const edited = applyCounsellingEdit(profile, 'flow:onboarding:bachelorYear', { value: '2024' }, ctx);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.profile.academicDetails?.graduationYear, '2024');
+  assert.equal(edited.profile.passingYear, '2024');
+  ids = buildCounsellingPlan(edited.profile, ctx).map((step) => step.id);
+  assert.equal(ids.includes('flow:onboarding:bachelorUniversity'), false, 'editing the year does not restore it');
+  assert.equal(ids.includes('flow:onboarding:bachelorStatus'), false, 'editing the year does not restore it');
+
+  // Refreshing a profile saved before this change must not resurrect the two
+  // retired questions, and the saved completion year must survive the rebuild.
+  const refreshed = prepareCounsellingProfile({
+    ...edited.profile,
+    onboardingAnswers: {
+      ...edited.profile.onboardingAnswers,
+      bachelorUniversity: 'Legacy University',
+      bachelorStatus: 'Completed',
+    },
+  });
+  ids = buildCounsellingPlan(refreshed, ctx).map((step) => step.id);
+  assert.equal(ids.includes('flow:onboarding:bachelorUniversity'), false);
+  assert.equal(ids.includes('flow:onboarding:bachelorStatus'), false);
+  assert.equal(refreshed.academicDetails?.graduationYear, '2024');
+  assert.equal(refreshed.passingYear, '2024');
+  assert.equal(refreshed.academicDetails?.universityBoard, undefined);
+  assert.equal(refreshed.academicDetails?.graduationStatus, undefined);
+});
+
 test('optional academic questions can be skipped without blocking the journey', () => {
   const ctx = studentContext();
   let profile = emptyCounsellingProfile();

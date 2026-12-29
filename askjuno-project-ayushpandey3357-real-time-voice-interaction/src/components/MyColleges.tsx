@@ -9,11 +9,15 @@ import type { NavKey } from './Sidebar';
 import type { PortalUniversityResultsResponse } from '../types';
 import { addComparedCollegeId } from '../lib/compare';
 import { addSavedCollegeToList } from '../lib/savedColleges';
+import { applyUniversityPriorityOrder, hasUniversityRankingPriority } from '../lib/universityRanking';
+import { useAuth } from '../lib/auth';
 import { displayUniversityName } from '../data';
 
 const RECOMMENDATIONS_PAGE_SIZE = 12;
 
 export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) {
+  const { accountState } = useAuth();
+  const profile = accountState?.profile;
   const [tab, setTab] = useState<'saved' | 'recommended'>('recommended');
   const [saved, setSaved] = useState<(SavedCollegeRecord & { college: College | null })[]>([]);
   const [recs, setRecs] = useState<(Recommendation & { saved: boolean })[]>([]);
@@ -130,8 +134,12 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
     return displayUniversityName(s.college).toLowerCase().includes(q.toLowerCase());
   });
   const filteredRecs = recs.filter((r) => displayUniversityName(r.college).toLowerCase().includes(q.toLowerCase()));
-  const shownRecs = filteredRecs.slice(0, visibleRecommendations);
-  const remainingRecs = Math.max(0, filteredRecs.length - shownRecs.length);
+  // Order the complete filtered recommendation set before the 12-row page
+  // slice, so Load more continues in ranking order rather than re-sorting each
+  // page independently.
+  const orderedRecs = applyUniversityPriorityOrder(filteredRecs, (r) => r.college, profile);
+  const shownRecs = orderedRecs.slice(0, visibleRecommendations);
+  const remainingRecs = Math.max(0, orderedRecs.length - shownRecs.length);
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -213,6 +221,11 @@ export function MyColleges({ onNavigate }: { onNavigate: (k: NavKey) => void }) 
               <span>{partialNote}</span>
             </div>
           )}
+          {hasUniversityRankingPriority(profile) && !recsError && filteredRecs.length > 0 && (
+            <p className="text-xs text-neutral-500">
+              Ordered by the live published university ranking; records without a usable ranking follow the ranked list.
+            </p>
+          )}
           {filteredRecs.length === 0 ? (
             recsError ? null : (
               <EmptyState icon={<Search className="size-8" />} title="No recommendations yet"
@@ -288,7 +301,7 @@ function RecRow({ rec, onSave, onUnsave }: { rec: Recommendation & { saved: bool
                     : 'Missing eligibility information'}
             </Badge>
           </div>
-          <p className="text-xs text-neutral-500">{c.city}, {c.country} · {c.type}</p>
+          <p className="text-xs text-neutral-500">{c.city}, {c.country} · {c.type}{c.ranking ? ` · Ranking: ${c.ranking}` : ''}</p>
           {rec.reasons.slice(0, 2).map((r, i) => <p key={i} className="mt-1 text-xs text-neutral-500">✓ {r}</p>)}
         </div>
         <div className="flex items-center gap-3">
