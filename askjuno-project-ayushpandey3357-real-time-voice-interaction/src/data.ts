@@ -75,6 +75,7 @@ export const MBA_SPECIALIZATIONS = [
   'Business Analytics',
   'International Business',
   'Human Resource Management',
+  'Operations Management',
   'Entrepreneurship',
   'General Management',
 ];

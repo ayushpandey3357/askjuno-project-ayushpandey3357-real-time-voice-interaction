@@ -131,7 +131,7 @@ const COURSE_RICH_DETAILS: Record<
   }
 > = {
   Management: {
-    specialisations: 'Finance, Marketing, Business Analytics, International Business, Human Resource Management, Entrepreneurship, General Management',
+    specialisations: 'Finance, Marketing, Business Analytics, Operations Management, International Business, Human Resource Management, Entrepreneurship, General Management',
     whatYouLearn: 'Corporate finance, strategic management, data-driven decision making, organisational leadership, operations and global markets',
     careerPathways: 'Management Consultant, Product Manager, Investment Analyst, Business Operations Lead, Brand Strategist',
     industries: 'Consulting, Banking & FinTech, Technology, FMCG, E-commerce, Healthcare Management',
@@ -536,7 +536,7 @@ export function buildProfileFitReportCard(profile: StudentProfile): Conversation
     improvements.push('Plan IELTS / TOEFL preparation early (AskJuno offers free English classes)');
   }
   if (/below 50|50–60/i.test(answers.academicScore)) {
-    improvements.push('Strengthen applications with a focused SOP, relevant projects, or entrance/GMAT/GRE scores');
+    improvements.push('Strengthen applications with a focused SOP, relevant projects, or entrance-test scores');
   }
   if (profile.level === 'MBA' && /no experience|fresher|less than 1/i.test(answers.workExperience)) {
     improvements.push('Include early-career / MiM programmes alongside MBA options where work experience is optional');
@@ -798,7 +798,13 @@ export function buildEligibilityAssessmentCard(
     if (hasTestScore) {
       met.push(`Entrance / aptitude test score provided (${details.gmatGreScore || profile.entranceScore})`);
     } else {
-      toVerify.push('Check whether GMAT, GRE, or CAT/XAT is required or waived by each target university');
+      const entranceHint =
+        profile.level === 'MBA'
+          ? 'CAT, GMAT or GRE'
+          : profile.course === 'Engineering' || profile.course === 'Computer Science'
+            ? 'GATE, CUET-PG or GRE'
+            : 'GRE, GMAT or a programme-specific entrance test';
+      toVerify.push(`Check whether ${entranceHint} is required or waived by each target university`);
     }
   }
 

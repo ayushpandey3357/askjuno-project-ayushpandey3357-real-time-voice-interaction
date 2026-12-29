@@ -10,6 +10,20 @@
 // row actually returns a requirement field.
 // ============================================================================
 
+import {
+  BACHELOR_DEGREE_OPTIONS,
+  MASTER_DEGREE_OPTIONS,
+  degreeFieldExamples,
+  degreeFieldHelp,
+  class12SubjectMarksPrompt,
+  class12SubjectPrompt,
+  degreeFieldPrompt,
+  entranceScoreApplicable,
+  graduateEntranceOptions,
+  graduateEntranceScoreApplicable,
+  targetSpecialisationExamples,
+  undergraduateEntranceOptions,
+} from './academicDisciplines.ts';
 import type {
   AcademicDetails,
   CountryFitCourseExample,
@@ -269,13 +283,37 @@ function englishFollowUps(answers: OnboardingAnswers): OnboardingQuestion[] {
   ];
 }
 
-function buildDegreeBlock(prefix: 'bachelor' | 'master', requirements: ProgrammeRequirements, includeGreGmat = false): OnboardingQuestion[] {
+function buildDegreeBlock(
+  profile: StudentProfile,
+  prefix: 'bachelor' | 'master',
+  requirements: ProgrammeRequirements,
+  includeGreGmat = false,
+): OnboardingQuestion[] {
   const isMaster = prefix === 'master';
   const degreeLabel = isMaster ? "Master's degree" : "Bachelor's degree";
   const statusId = `${prefix}Status`;
   const yearId = `${prefix}Year`;
   const percentageId = `${prefix}Percentage`;
   const step: OnboardingStep = 'qualification';
+  const answers = profile.onboardingAnswers || {};
+  const degree = String(answers[`${prefix}Degree`] || '').trim();
+  const fieldExamples = degreeFieldExamples(degree);
+  const fieldQuestion: OnboardingQuestion = fieldExamples.length > 0
+    ? singleQuestion(
+        `${prefix}Field`,
+        isMaster ? "Master's field of study" : "Bachelor's field of study",
+        step,
+        degreeFieldPrompt(prefix, degree),
+        fieldExamples,
+        { allowCustom: true, help: degreeFieldHelp(degree) },
+      )
+    : textQuestion(
+        `${prefix}Field`,
+        isMaster ? "Master's field of study" : "Bachelor's field of study",
+        step,
+        degreeFieldPrompt(prefix, degree),
+        { format: 'text' },
+      );
   const list: OnboardingQuestion[] = [
     singleQuestion(
       `${prefix}Degree`,
@@ -284,20 +322,10 @@ function buildDegreeBlock(prefix: 'bachelor' | 'master', requirements: Programme
       isMaster
         ? "Which Master's degree are you pursuing or have you completed?"
         : "Which Bachelor's degree are you pursuing or have you completed?",
-      isMaster
-        ? ['M.Tech', 'MSc', 'MA', 'MBA', 'M.Com', 'MCA', 'Other']
-        : ['B.Tech', 'BBA', 'B.Com', 'BA', 'BSc', 'BCA', 'Other'],
+      isMaster ? [...MASTER_DEGREE_OPTIONS] : [...BACHELOR_DEGREE_OPTIONS],
       { allowCustom: true },
     ),
-    textQuestion(
-      `${prefix}Field`,
-      isMaster ? "Master's field of study" : "Bachelor's field of study",
-      step,
-      isMaster
-        ? "What is your Master's field of study?"
-        : "What is your Bachelor's field of study? For example: Computer Science, Commerce, Economics.",
-      { format: 'text' },
-    ),
+    fieldQuestion,
     textQuestion(
       `${prefix}University`,
       isMaster ? "Master's university" : "Bachelor's university",
@@ -333,20 +361,27 @@ function buildDegreeBlock(prefix: 'bachelor' | 'master', requirements: Programme
   ];
 
   // Entrance test status is asked for MBA and for Master's unless the API says
-  // no programme needs it.
+  // no programme needs it. The options follow the target level/course and
+  // destination (CAT for MBA, GATE for an Indian engineering Master's, GRE/GMAT
+  // for international programmes) instead of assuming one test for everyone.
   if (!includeGreGmat) return list;
   if (requirements.requiresGmatGre === false) return list;
+  const entranceOptions = graduateEntranceOptions(
+    profile.level,
+    profile.course,
+    profile.destination,
+    requirements.requiresGmatGre,
+  );
   list.push(
     singleQuestion(
       'greGmatStatus',
-      'GRE / GMAT status',
+      'Entrance test status',
       step,
       requirements.requiresGmatGre === true
-        ? "At least one returned programme lists GRE/GMAT. What is your GRE/GMAT status?"
-        : 'What is your GRE/GMAT status? Some programmes require it and many do not.',
-      requirements.requiresGmatGre === true
-        ? ['GRE taken', 'GMAT taken', 'Planning to take']
-        : ['Not required by my target programme', 'Not taken yet', 'GRE taken', 'GMAT taken', 'Planning to take'],
+        ? 'At least one returned programme lists an entrance test. Which have you taken, or are you planning to take?'
+        : 'Which entrance test have you taken, or are you planning to take? Some programmes require one and many do not.',
+      entranceOptions,
+      { allowCustom: true },
     ),
   );
   return list;
@@ -354,13 +389,13 @@ function buildDegreeBlock(prefix: 'bachelor' | 'master', requirements: Programme
 
 function greGmatFollowUps(answers: OnboardingAnswers): OnboardingQuestion[] {
   const status = answers.greGmatStatus || '';
-  if (!/GRE taken|GMAT taken|Planning to take/.test(status)) return [];
+  if (!graduateEntranceScoreApplicable(status)) return [];
   return [
     optionalTextQuestion(
       'greGmatScore',
-      'GRE / GMAT score',
+      'Entrance test score',
       'qualification',
-      'Enter your GRE/GMAT score if you received it, or choose Skip for now if you are still waiting for the result.',
+      'Enter your entrance test score if you received it, or choose Skip for now if you are still waiting for the result.',
       { format: 'score' },
     ),
   ];
@@ -400,7 +435,7 @@ export function getActiveQuestions(
         optionalTextQuestion('relevantSubjects', 'Relevant subjects', 'qualification', 'Which subjects have you studied that relate to your intended Bachelor\'s programme? Choose Skip for now if not sure.'),
       );
     } else if (current === "Bachelor's (pursuing)") {
-      qualification.push(...buildDegreeBlock('bachelor', requirements, false));
+      qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, false));
     } else if (current) {
       qualification.push(
         singleQuestion(
@@ -432,8 +467,8 @@ export function getActiveQuestions(
           { allowCustom: true },
         ),
         scoreQuestion('class12Percentage', 'Class 12 academic performance', 'qualification', 'What was your Class 12 academic performance? Enter a percentage or CGPA.'),
-        textQuestion('class12Subjects', 'Class 12 subjects', 'qualification', 'List your main Class 12 subjects, separated by commas. For example: Physics, Chemistry, Mathematics, English.'),
-        optionalTextQuestion('class12SubjectMarks', 'Class 12 subject-wise marks', 'qualification', 'Enter subject-wise marks if you have them, for example: Maths 88, Physics 84. Choose Skip for now if not available.', { format: 'score' }),
+        textQuestion('class12Subjects', 'Class 12 subjects', 'qualification', class12SubjectPrompt(answers.class12Stream)),
+        optionalTextQuestion('class12SubjectMarks', 'Class 12 subject-wise marks', 'qualification', class12SubjectMarksPrompt(answers.class12Stream), { format: 'score' }),
       );
     }
     if (current) {
@@ -442,14 +477,19 @@ export function getActiveQuestions(
           'entranceExam',
           'Entrance examination',
           'qualification',
-          'Which entrance examination have you taken, or plan to take, for undergraduate admission?',
-          ['SAT', 'ACT', 'Other entrance exam', 'Not taken yet', 'Not applicable'],
+          profile.destination === 'India'
+            ? 'Which Indian entrance examination have you taken, or plan to take, for undergraduate admission?'
+            : profile.destination === 'Both'
+              ? 'Which entrance examination have you taken, or plan to take, for your undergraduate options in India and abroad?'
+              : 'Which entrance examination have you taken, or plan to take, for undergraduate admission?',
+          undergraduateEntranceOptions(profile.destination, profile.course),
+          { allowCustom: true },
         ),
       );
       if (answers.entranceExam === 'Other entrance exam') {
         qualification.push(textQuestion('entranceExamName', 'Entrance exam name', 'qualification', 'What is the name of the entrance examination?'));
       }
-      if (['SAT', 'ACT', 'Other entrance exam'].includes(answers.entranceExam || '')) {
+      if (entranceScoreApplicable(answers.entranceExam)) {
         qualification.push(
           optionalTextQuestion('entranceExamScore', 'Entrance exam score', 'qualification', 'Enter your entrance exam score if you received it, or choose Skip for now if the result is awaited.', { format: 'score' }),
         );
@@ -458,7 +498,7 @@ export function getActiveQuestions(
   }
 
   if (track === 'master') {
-    qualification.push(...buildDegreeBlock('bachelor', requirements, true), ...greGmatFollowUps(answers));
+    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true), ...greGmatFollowUps(answers));
     qualification.push(
       optionalTextQuestion(
         'relevantSubjects',
@@ -502,7 +542,7 @@ export function getActiveQuestions(
   }
 
   if (track === 'mba') {
-    qualification.push(...buildDegreeBlock('bachelor', requirements, true), ...greGmatFollowUps(answers));
+    qualification.push(...buildDegreeBlock(profile, 'bachelor', requirements, true), ...greGmatFollowUps(answers));
     work.push(
       singleQuestion(
         'mbaWorkExperience',
@@ -533,15 +573,43 @@ export function getActiveQuestions(
         "Master's degree",
         'qualification',
         "Which Master's degree have you completed, or are you pursuing?",
-        ['M.Tech', 'MSc', 'MA', 'MBA', 'M.Com', 'MCA', 'Other'],
+        [...MASTER_DEGREE_OPTIONS],
         { allowCustom: true, help: "Most doctoral programmes expect a Master's qualification; check each programme." },
       ),
-      textQuestion('masterField', "Master's field of study", 'qualification', "What is your Master's field of study?"),
+      ...(degreeFieldExamples(answers.masterDegree).length > 0
+        ? [
+            singleQuestion(
+              'masterField',
+              "Master's field of study",
+              'qualification',
+              degreeFieldPrompt('master', answers.masterDegree),
+              degreeFieldExamples(answers.masterDegree),
+              { allowCustom: true, help: degreeFieldHelp(answers.masterDegree) },
+            ),
+          ]
+        : [
+            textQuestion(
+              'masterField',
+              "Master's field of study",
+              'qualification',
+              degreeFieldPrompt('master', answers.masterDegree),
+            ),
+          ]),
       textQuestion('masterUniversity', "Master's university", 'qualification', "Which university awarded, or will award, your Master's degree?"),
       singleQuestion('masterStatus', "Master's degree status", 'qualification', "Have you completed your Master's degree?", ['Completed', 'Pursuing']),
       yearQuestion('masterYear', "Master's degree year", 'qualification', "Which year did you complete, or do you expect to complete, your Master's degree?"),
       scoreQuestion('masterPercentage', "Master's academic performance", 'qualification', "What was your Master's academic performance? Enter a percentage or CGPA."),
-      textQuestion('researchInterests', 'Research interests', 'qualification', 'What are your main research interests?'),
+      textQuestion(
+        'researchInterests',
+        'Research interests',
+        'qualification',
+        (() => {
+          const examples = targetSpecialisationExamples(profile.level, profile.course);
+          return examples.length > 0
+            ? `What are your main research interests? For example: ${examples.slice(0, 5).join(', ')}.`
+            : 'What are your main research interests?';
+        })(),
+      ),
       singleQuestion('researchExperience', 'Research experience', 'qualification', 'How much research experience do you have?', ['None yet', 'Less than 1 year', '1–2 years', '2–5 years', '5+ years']),
       optionalTextQuestion('researchProjects', 'Research projects', 'qualification', 'Describe your research projects, or choose Skip for now if you have none.'),
       optionalTextQuestion('publications', 'Publications', 'qualification', 'List your publications with links or DOIs, or choose Skip for now if you have none.'),
@@ -1008,23 +1076,74 @@ export function applyOnboardingAnswer(
   const validation = validateOnboardingAnswer(question, raw);
   if (!validation.ok) return validation;
 
+  const previousValue = String(profile.onboardingAnswers?.[questionId] || '').trim();
   const nextAnswers: OnboardingAnswers = {
     ...(profile.onboardingAnswers || {}),
     [questionId]: validation.value,
   };
+  // An earlier answer can make a later answer irrelevant (for example a
+  // Commerce field after moving from B.Com to B.Tech, or a JEE score after
+  // switching the entrance test). Clear those dependents so the follow-up is
+  // asked again against the new context.
+  if (previousValue.toLowerCase() !== validation.value.toLowerCase()) {
+    // Clear answers whose question is only meaningful for the previous choice;
+    // otherwise an unrelated score or subject list would reappear when the
+    // student reaches the next conditional question.
+    switch (questionId) {
+      case 'bachelorDegree':
+        delete nextAnswers.bachelorField;
+        break;
+      case 'masterDegree':
+        delete nextAnswers.masterField;
+        break;
+      case 'class12Stream':
+        delete nextAnswers.class12Subjects;
+        delete nextAnswers.class12SubjectMarks;
+        break;
+      case 'entranceExam':
+        delete nextAnswers.entranceExamScore;
+        if (validation.value !== 'Other entrance exam') delete nextAnswers.entranceExamName;
+        break;
+      case 'greGmatStatus':
+        delete nextAnswers.greGmatScore;
+        break;
+      case 'englishTest':
+        delete nextAnswers.englishScore;
+        delete nextAnswers.englishPlan;
+        break;
+      case 'mbaWorkExperience':
+        delete nextAnswers.mbaCurrentRole;
+        delete nextAnswers.mbaLeadership;
+        delete nextAnswers.mbaLeadershipDetails;
+        break;
+      case 'mbaLeadership':
+        if (validation.value !== 'Yes') delete nextAnswers.mbaLeadershipDetails;
+        break;
+      case 'projectsInternshipsResearch':
+        if (validation.value === 'None yet' || validation.value === SKIP) delete nextAnswers.experienceDetails;
+        break;
+      default:
+        break;
+    }
+  }
   const nextProfile = rebuildOnboardingProfile({ ...profile, onboardingAnswers: nextAnswers }, requirements);
   return { ok: true, profile: nextProfile, answer: validation.value, question };
 }
 
-/** Clear only the derived academic mirrors when the level changes. */
+/** Clear derived academic mirrors when the level changes; an MBA boundary also
+ * drops the previous track's course and specialisation. */
 export function resetAcademicsForLevel(
   profile: StudentProfile,
   level: ProgrammeLevel,
   requirements: ProgrammeRequirements = UNKNOWN_REQUIREMENTS,
 ): StudentProfile {
+  const mbaBoundary = profile.level !== level && (profile.level === 'MBA' || level === 'MBA');
   const base: StudentProfile = {
     ...profile,
     level,
+    ...(mbaBoundary
+      ? { course: '' as StudentProfile['course'], specialization: '', specializationSkipped: false }
+      : {}),
     academicQualification: '',
     qualificationSkipped: false,
     marks: '',

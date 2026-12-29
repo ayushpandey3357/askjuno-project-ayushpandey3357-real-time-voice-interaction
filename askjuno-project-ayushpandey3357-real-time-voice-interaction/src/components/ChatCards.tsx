@@ -322,11 +322,11 @@ export function AcademicProfileForm({
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </FormField>
-        <FormField label="GMAT / GRE / Entrance score (if applicable)">
+        <FormField label="Entrance test / aptitude score (if applicable)">
           <input
             value={form.gmatGreScore ?? ''}
             onChange={(e) => update('gmatGreScore', e.target.value)}
-            placeholder="e.g. GMAT 680 / CAT 95%ile / N/A"
+            placeholder="e.g. GATE 650 / CAT 95%ile / N/A"
             className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-300"
           />
         </FormField>

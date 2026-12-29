@@ -412,22 +412,29 @@ function evaluateCourse(
   const entranceText = String(course?.entranceExams || '').trim();
   const entranceAnswer = String(profile.onboardingAnswers?.entranceExam || profile.onboardingAnswers?.greGmatStatus || '').trim();
   if (entranceText) {
-    const wantsGmat = /gmat/i.test(entranceText);
-    const wantsGre = /\bgre\b/i.test(entranceText);
-    const hasMatch = (wantsGmat && /gmat/i.test(entranceAnswer)) || (wantsGre && /gre/i.test(entranceAnswer));
+    const listedTests = ['gmat', 'gre', 'gate', 'cuet', 'cat', 'xat', 'neet', 'jee', 'clat', 'sat', 'act']
+      .filter((test) => new RegExp(`\\b${test}\\b`, 'i').test(entranceText));
+    const hasMatch = listedTests.some((test) => new RegExp(`\\b${test}\\b`, 'i').test(entranceAnswer));
     checks.push({
       criterion: 'entrance_exam',
-      status: hasMatch ? 'met' : entranceAnswer ? 'not_met' : 'missing_information',
+      status: hasMatch ? 'met' : listedTests.length === 0 ? 'missing_information' : entranceAnswer ? 'not_met' : 'missing_information',
       detail: hasMatch
         ? `Your entrance exam answer matches the listed requirement (${entranceText}).`
-        : `The listing mentions an entrance exam (${entranceText}). Your entrance-exam score is not available to verify it.`,
+        : listedTests.length === 0
+          ? `The listing mentions an entrance exam (${entranceText}), but it does not name a test this assessment can verify.`
+          : `The listing mentions ${listedTests.join(' / ').toUpperCase()} (${entranceText}). Your recorded entrance answer is ${entranceAnswer || 'not available'}.`,
       source: 'MeetUniversity programme listing',
     });
   } else if (track === 'mba' || track === 'master') {
+    const rememberedEntrance = String(
+      profile.onboardingAnswers?.greGmatStatus || profile.onboardingAnswers?.entranceExam || '',
+    ).trim();
     checks.push({
       criterion: 'entrance_exam',
       status: 'missing_information',
-      detail: `Entrance-exam requirement (GRE/GMAT): ${INFORMATION_UNAVAILABLE}`,
+      detail: rememberedEntrance
+        ? `Entrance-exam requirement: ${INFORMATION_UNAVAILABLE} Your recorded entrance-test answer is ${rememberedEntrance}.`
+        : `Entrance-exam requirement: ${INFORMATION_UNAVAILABLE}`,
       source: 'MeetUniversity',
     });
   } else {

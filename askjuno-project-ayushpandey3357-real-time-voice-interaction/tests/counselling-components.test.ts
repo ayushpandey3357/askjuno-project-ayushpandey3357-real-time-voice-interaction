@@ -328,7 +328,8 @@ test('the answer panel pre-populates the previous answer when a question is reop
     step: specialisationStep,
     profile,
   }));
-  assert.match(specialisationHtml, /value="Artificial Intelligence"/);
+  assert.equal((specialisationHtml.match(/data-selected="true"/g) ?? []).length, 1);
+  assert.match(specialisationHtml, /Artificial Intelligence/);
 });
 
 test('the chat transcript offers an edit control for every current answer', async () => {

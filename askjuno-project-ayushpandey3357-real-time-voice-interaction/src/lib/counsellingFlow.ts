@@ -12,7 +12,12 @@
 // colleges and the rest of the app keep working), and reports progress.
 // ============================================================================
 
-import { ACCOMMODATION_OPTIONS, COURSES, MBA_SPECIALIZATIONS } from '../data.ts';
+import { ACCOMMODATION_OPTIONS, COURSES } from '../data.ts';
+import {
+  targetSpecialisationExamples,
+  targetSpecialisationPlaceholder,
+  targetSpecialisationQuestion,
+} from './academicDisciplines.ts';
 import {
   QUESTIONNAIRE_LEVELS,
   QUESTIONNAIRE_PRIORITIES,
@@ -382,19 +387,17 @@ function courseStep(): CounsellingStep {
 }
 
 function specializationStep(profile: StudentProfile): CounsellingStep {
-  const isMba = profile.level === 'MBA';
+  const examples = targetSpecialisationExamples(profile.level, profile.course);
   return {
     id: 'flow:specialization',
     phase: 'study',
-    question: isMba
-      ? 'Which MBA specialisation interests you?'
-      : 'Is there a specialisation, subject or programme name you have in mind?',
+    question: targetSpecialisationQuestion(profile.level, profile.course),
     helper: 'Optional — a broad course area is enough to start. You can skip and refine later.',
     kind: 'single',
-    options: isMba ? optionsFrom(MBA_SPECIALIZATIONS) : [],
+    options: optionsFrom(examples),
     allowCustom: true,
     optional: true,
-    placeholder: isMba ? 'Or type your specialisation' : 'For example, Artificial Intelligence or Public Health',
+    placeholder: targetSpecialisationPlaceholder(profile.level, profile.course),
     isAnswered: (profile) => Boolean(String(profile.specialization || '').trim()) || profile.specializationSkipped === true,
     answerText: (profile) =>
       String(profile.specialization || '').trim() || (profile.specializationSkipped ? 'Open to all' : ''),
@@ -979,8 +982,8 @@ function onboardingLabel(step: CounsellingStep): string {
     entranceExam: 'Entrance examination',
     entranceExamName: 'Entrance exam name',
     entranceExamScore: 'Entrance exam score',
-    greGmatStatus: 'GRE / GMAT status',
-    greGmatScore: 'GRE / GMAT score',
+    greGmatStatus: 'Entrance test status',
+    greGmatScore: 'Entrance test score',
     englishTest: 'English proficiency test',
     englishScore: 'English test score',
     englishPlan: 'English test plan',

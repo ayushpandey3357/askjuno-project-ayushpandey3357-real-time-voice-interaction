@@ -57,7 +57,6 @@ import {
   INDIA_REGIONS,
   LEVELS,
   LEVEL_OPTIONS,
-  MBA_SPECIALIZATIONS,
   displayUniversityName,
   recommendationColleges,
   formatFees,
@@ -120,6 +119,13 @@ import {
   levelForProgrammeName,
   parseAcademicScore,
 } from '../lib/academicLevel';
+import {
+  BACHELOR_DEGREE_OPTIONS,
+  MASTER_DEGREE_OPTIONS,
+  targetSpecialisationExamples,
+  targetSpecialisationPlaceholder,
+  targetSpecialisationQuestion,
+} from '../lib/academicDisciplines';
 import { appendSavedReport, REPORT_HISTORY_KEY, type SavedReport } from '../lib/reportHistory';
 import {
   EMPTY_PROFILE_FIT_ANSWERS,
@@ -448,7 +454,14 @@ function buildOpeningMessage(
           step: 'programme',
           chips: LEVEL_OPTIONS.map((item) => ({ label: item.label, value: item.value })),
         };
-      case 'programme-name':
+      case 'programme-name': {
+        const degreeExamples = profile.level === 'MBA'
+          ? ['MBA', 'PGDM']
+          : profile.level === "Master's" || profile.level === 'PG Diploma'
+            ? MASTER_DEGREE_OPTIONS.filter((degree) => degree !== 'Other').slice(0, 4)
+            : profile.level === 'PhD'
+              ? ['PhD in Computer Science', 'PhD in Management']
+              : BACHELOR_DEGREE_OPTIONS.filter((degree) => degree !== 'Other').slice(0, 4);
         return {
           role: 'juno',
           text:
@@ -458,10 +471,11 @@ function buildOpeningMessage(
           step: 'programme-name',
           input: {
             type: 'text',
-            placeholder: 'For example, MCA, M.Tech, PG Diploma, or BBA',
+            placeholder: `For example, ${degreeExamples.join(', ')}`,
             submitLabel: 'Continue',
           },
         };
+      }
       case 'course':
         return {
           role: 'juno',
@@ -475,31 +489,28 @@ function buildOpeningMessage(
             { label: 'Not Sure Yet', value: 'not-sure' },
           ],
         };
-      case 'specialization':
-        if (profile.level === 'MBA' || profile.course === 'Management') {
-          return {
-            role: 'juno',
-            text: `Which ${profile.level === 'MBA' ? 'MBA' : 'Management'} specialisation are you interested in?`,
-            step: 'specialization',
-            chips: [
-              ...MBA_SPECIALIZATIONS.map((spec) => ({ label: spec, value: spec })),
-              { label: 'Not Sure Yet', value: 'not-sure' },
-            ],
-          };
-        }
+      case 'specialization': {
+        const examples = targetSpecialisationExamples(profile.level, profile.course);
+        const isManagement = profile.level === 'MBA' || profile.course === 'Management';
+        const parentQuestion = `Is there a specific focus area your student wants within ${profile.course}?${
+          examples.length > 0 ? ` For example: ${examples.slice(0, 6).join(', ')}.` : ''
+        }`;
         return {
           role: 'juno',
-          text:
-            role === 'parent'
-              ? `Is there a specific focus area your student wants within ${profile.course}?`
-              : `Is there a specialisation you’re interested in within ${profile.course}?`,
+          text: isManagement
+            ? `Which ${profile.level === 'MBA' ? 'MBA' : 'Management'} specialisation are you interested in?`
+            : role === 'parent'
+              ? parentQuestion
+              : targetSpecialisationQuestion(profile.level, profile.course),
           step: 'specialization',
           chips: [
+            ...examples.map((spec) => ({ label: spec, value: spec })),
             { label: 'Not Sure Yet', value: 'not-sure' },
-            { label: 'Keep it open', value: 'skip' },
+            ...(isManagement ? [] : [{ label: 'Keep it open', value: 'skip' }]),
           ],
-          input: { type: 'text', placeholder: 'For example, AI, Finance, or Public Policy', submitLabel: 'Continue' },
+          input: { type: 'text', placeholder: targetSpecialisationPlaceholder(profile.level, profile.course), submitLabel: 'Continue' },
         };
+      }
       case 'budget': {
         return {
           role: 'juno',

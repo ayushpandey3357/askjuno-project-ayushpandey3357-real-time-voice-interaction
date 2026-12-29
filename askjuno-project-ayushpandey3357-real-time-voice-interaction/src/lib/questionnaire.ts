@@ -297,9 +297,10 @@ export function changeQuestionnaireLevel(
   requirements: ProgrammeRequirements = UNKNOWN_REQUIREMENTS,
 ): StudentProfile {
   if (profile.level === level) return profile;
+  // Keep the previous level on the profile passed to the reset helper so it
+  // can detect a move into or out of the MBA track.
   return resetAcademicsForLevel({
     ...profile,
-    level,
     onboardingAnswers: { ...(profile.onboardingAnswers || {}) },
   }, level, requirements);
 }

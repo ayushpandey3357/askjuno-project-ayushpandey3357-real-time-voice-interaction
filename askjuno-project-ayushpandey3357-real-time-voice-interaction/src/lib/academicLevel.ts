@@ -12,6 +12,11 @@
 // Only the existing profile and academicDetails fields are used, so no
 // database schema change is required.
 
+import {
+  BACHELOR_DEGREE_OPTIONS,
+  MASTER_DEGREE_OPTIONS,
+  degreeFieldExamples,
+} from './academicDisciplines.ts';
 import type { AcademicDetails, ProgrammeLevel, StudentProfile } from '../types';
 
 export type AcademicStage = 'undergraduate' | 'postgraduate' | 'doctoral' | 'unknown';
@@ -89,36 +94,13 @@ const CLASS12_STREAM_CHIPS: AcademicChip[] = [
   { label: 'Vocational', value: 'Vocational' },
 ];
 
-const BACHELOR_DEGREE_CHIPS: AcademicChip[] = [
-  { label: 'B.Tech', value: 'B.Tech' },
-  { label: 'BBA', value: 'BBA' },
-  { label: 'B.Com', value: 'B.Com' },
-  { label: 'BA', value: 'BA' },
-  { label: 'BSc', value: 'BSc' },
-  { label: 'BCA', value: 'BCA' },
-];
+const BACHELOR_DEGREE_CHIPS: AcademicChip[] = BACHELOR_DEGREE_OPTIONS.map((value) => ({ label: value, value }));
 
-const MASTER_DEGREE_CHIPS: AcademicChip[] = [
-  { label: 'M.Tech', value: 'M.Tech' },
-  { label: 'MBA', value: 'MBA' },
-  { label: 'MSc', value: 'MSc' },
-  { label: 'MA', value: 'MA' },
-  { label: 'MCA', value: 'MCA' },
-  { label: 'M.Com', value: 'M.Com' },
-];
+const MASTER_DEGREE_CHIPS: AcademicChip[] = MASTER_DEGREE_OPTIONS.map((value) => ({ label: value, value }));
 
 const COMPLETION_CHIPS: AcademicChip[] = [
   { label: 'Completed', value: 'Completed' },
   { label: 'Pursuing', value: 'Pursuing' },
-];
-
-const DISCIPLINE_CHIPS: AcademicChip[] = [
-  { label: 'Engineering', value: 'Engineering' },
-  { label: 'Computer Science', value: 'Computer Science' },
-  { label: 'Commerce', value: 'Commerce' },
-  { label: 'Business Administration', value: 'Business Administration' },
-  { label: 'Science', value: 'Science' },
-  { label: 'Arts', value: 'Arts' },
 ];
 
 const OPTIONAL_CHIP: AcademicChip = { label: 'Skip for now', value: 'skip' };
@@ -227,11 +209,36 @@ export function qualificationPlaceholder(level?: string, programme?: string): st
 export function examPlaceholder(level?: string, programme?: string): string {
   const stage = academicStage(level, programme);
   const text = `${level || ''} ${programme || ''}`.toLowerCase();
+  const course = text.includes('computer') || text.includes('engineering')
+    ? 'engineering'
+    : text.includes('medical') || text.includes('medicine') || text.includes('pharm')
+      ? 'medical'
+      : text.includes('law') || text.includes('llb') || text.includes('legal')
+        ? 'law'
+        : text.includes('manage') || text.includes('business') || text.includes('mba')
+          ? 'management'
+          : text.includes('commerce') || text.includes('account')
+            ? 'commerce'
+            : text.includes('arts') || text.includes('humanities') || text.includes('design')
+              ? 'arts'
+              : 'general';
   if (stage === 'postgraduate') {
-    return /\bmba\b/.test(text) ? 'e.g. CAT / GMAT / XAT' : 'e.g. GATE / GRE / CUET-PG';
+    if (/\bmba\b/.test(text) || course === 'management') return 'e.g. CAT / GMAT / XAT';
+    if (course === 'engineering') return 'e.g. GATE / GRE / CUET-PG';
+    if (course === 'medical') return 'e.g. NEET-PG / GRE';
+    if (course === 'law') return 'e.g. CLAT-PG / LSAT / GRE';
+    if (course === 'commerce' || course === 'arts') return 'e.g. CUET-PG / GRE';
+    return 'e.g. GATE / GRE / CUET-PG';
   }
   if (stage === 'doctoral') return 'e.g. GATE / GRE / Research test';
-  if (stage === 'undergraduate') return 'e.g. JEE / CUET / NEET';
+  if (stage === 'undergraduate') {
+    if (course === 'medical') return 'e.g. NEET / CUET';
+    if (course === 'engineering') return 'e.g. JEE / CUET / SAT';
+    if (course === 'law') return 'e.g. CLAT / CUET / SAT';
+    if (course === 'management') return 'e.g. CUET / IPMAT / SAT';
+    if (course === 'arts' || course === 'commerce') return 'e.g. CUET / SAT';
+    return 'e.g. CUET / SAT';
+  }
   return 'e.g. Class 12 / JEE';
 }
 
@@ -578,7 +585,11 @@ export function academicPrompt(
       };
     }
     case 'specialization': {
-      const question =
+      const degree = route === 'bachelor' || route === 'master'
+        ? (details.degreeName || primary)
+        : '';
+      const examples = degreeFieldExamples(degree);
+      const baseQuestion =
         route === 'class12'
           ? `Which stream ${are} ${they} studying or ${did} ${they} study in Class 12?`
           : route === 'diploma'
@@ -588,6 +599,9 @@ export function academicPrompt(
               : route === 'master'
                 ? `What is ${your} postgraduate specialisation?`
                 : `What is ${your} stream, discipline, or specialisation?`;
+      const question = examples.length > 0
+        ? `${baseQuestion} For example: ${examples.slice(0, 6).join(', ')}.`
+        : baseQuestion;
       const label =
         route === 'class12'
           ? 'Class 12 stream'
@@ -601,15 +615,13 @@ export function academicPrompt(
       const chips =
         route === 'class12'
           ? CLASS12_STREAM_CHIPS
-          : route === 'bachelor' || route === 'master'
-            ? DISCIPLINE_CHIPS
-            : [];
+          : examples.map((example) => ({ label: example, value: example }));
       return {
         field,
         question,
         label,
         chips: optionalChips(chips, optional),
-        input: inputMeta('text', 'e.g. Computer Science'),
+        input: inputMeta('text', examples.length > 0 ? `e.g. ${examples.slice(0, 3).join(' / ')}` : 'Type your specialisation'),
         optional,
       };
     }
@@ -643,7 +655,7 @@ export function academicPrompt(
     case 'bachelorDegreeName':
       return {
         field,
-        question: `Which Bachelor's degree did ${they} complete?`,
+        question: `Which Bachelor's degree ${are} ${they} pursuing or ${have} completed?`,
         label: "Bachelor's degree",
         chips: BACHELOR_DEGREE_CHIPS,
         input: inputMeta('text', 'e.g. B.Tech / BBA / B.Com'),
@@ -651,7 +663,7 @@ export function academicPrompt(
     case 'bachelorInstitution':
       return {
         field,
-        question: `Which university or college awarded ${your} Bachelor's degree?`,
+        question: `Which university or college awarded ${your} Bachelor's degree (or will award it)?`,
         label: "Bachelor's university / college",
         chips: [],
         input: inputMeta('text', 'e.g. University of Delhi / IIT Bombay'),
@@ -659,7 +671,7 @@ export function academicPrompt(
     case 'bachelorGraduationYear':
       return {
         field,
-        question: `In which year did ${they} complete ${their} Bachelor's degree?`,
+        question: `In which year did ${they} complete, or expect to complete, ${their} Bachelor's degree?`,
         label: "Bachelor's graduation year",
         chips: [],
         input: inputMeta('text', 'e.g. 2021'),
@@ -667,7 +679,7 @@ export function academicPrompt(
     case 'bachelorPercentage':
       return {
         field,
-        question: `What was ${your} Bachelor's degree percentage or CGPA?`,
+        question: `What was, or is expected to be, ${your} Bachelor's degree percentage or CGPA?`,
         label: "Bachelor's percentage / CGPA",
         chips: [],
         input: inputMeta('text', 'e.g. 82% or 8.2 CGPA'),
@@ -875,6 +887,15 @@ export function answerAcademicQuestion(
   const nextProfile: StudentProfile = { ...profile, academicDetails: details };
 
   if (field === 'qualification') {
+    const previousQualification = String(
+      profile.academicQualification || details.qualification || details.degreeName || '',
+    ).trim();
+    if (previousQualification && previousQualification.toLowerCase() !== value.toLowerCase()) {
+      // A different qualification can change the route (for example Class 12
+      // to B.Tech), so a discipline collected for the old route is no longer
+      // dependable. Ask it again with the new route's examples.
+      delete details.specialization;
+    }
     nextProfile.academicQualification = value;
     nextProfile.qualificationSkipped = false;
     fit.qualification = value;
@@ -891,6 +912,9 @@ export function answerAcademicQuestion(
       details.graduationStatus = 'Pursuing';
     }
   } else if (field === 'degreeName') {
+    if (details.degreeName && details.degreeName.toLowerCase() !== value.toLowerCase()) {
+      delete details.specialization;
+    }
     details.degreeName = value;
   } else if (field === 'institution') {
     details.universityBoard = value;

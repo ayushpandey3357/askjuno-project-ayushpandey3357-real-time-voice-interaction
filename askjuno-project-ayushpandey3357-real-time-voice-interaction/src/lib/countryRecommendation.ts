@@ -541,10 +541,10 @@ function summariseProgrammeEligibility(
         checks.push('not_required');
       } else {
         const answer = String(profile.onboardingAnswers?.greGmatStatus || profile.onboardingAnswers?.entranceExam || '');
-        const wantsGmat = /gmat/i.test(entranceText);
-        const wantsGre = /\bgre\b/i.test(entranceText);
-        const has = (wantsGmat && /gmat/i.test(answer)) || (wantsGre && /gre/i.test(answer));
-        checks.push(has ? 'met' : answer ? 'not_met' : 'missing');
+        const listedTests = ['gmat', 'gre', 'gate', 'cuet', 'cat', 'xat', 'neet', 'jee', 'clat', 'sat', 'act']
+          .filter((test) => new RegExp(`\\b${test}\\b`, 'i').test(entranceText));
+        const has = listedTests.some((test) => new RegExp(`\\b${test}\\b`, 'i').test(answer));
+        checks.push(has ? 'met' : listedTests.length === 0 ? 'missing' : answer ? 'not_met' : 'missing');
       }
     } else if (level === 'MBA' || level === "Master's") {
       checks.push('missing');

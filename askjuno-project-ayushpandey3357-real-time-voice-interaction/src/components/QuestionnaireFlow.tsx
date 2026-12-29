@@ -19,6 +19,7 @@ import { Badge, Button, Card } from './ui';
 import { UniversityResultsPage } from './UniversityResultsPage';
 import { api } from '../lib/api';
 import { COURSES } from '../data';
+import { targetSpecialisationPlaceholder } from '../lib/academicDisciplines';
 import { getLiveFxRates, loadLiveFxRates } from '../lib/fx';
 import {
   QUESTIONNAIRE_BUDGET_MODES,
@@ -799,7 +800,11 @@ export function QuestionnaireFlow({
                 <select
                   id="q-course"
                   value={profile.course || ''}
-                  onChange={(event) => setProfile((current) => ({ ...current, course: event.target.value as StudentProfile['course'] }))}
+                  onChange={(event) => setProfile((current) => {
+                    const course = event.target.value as StudentProfile['course'];
+                    if (course === current.course) return current;
+                    return { ...current, course, specialization: '', specializationSkipped: false };
+                  })}
                   className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
                 >
                   <option value="">Select a course…</option>
@@ -815,7 +820,7 @@ export function QuestionnaireFlow({
                   type="text"
                   value={profile.specialization || ''}
                   onChange={(event) => setProfile((current) => ({ ...current, specialization: event.target.value, specializationSkipped: false }))}
-                  placeholder="For example: AI, Finance, Marketing"
+                  placeholder={targetSpecialisationPlaceholder(profile.level, profile.course)}
                   className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800"
                 />
               </div>
