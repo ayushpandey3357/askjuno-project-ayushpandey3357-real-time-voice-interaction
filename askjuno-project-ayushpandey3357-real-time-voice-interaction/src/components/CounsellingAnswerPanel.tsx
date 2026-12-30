@@ -116,7 +116,7 @@ export function AnswerPanel({
       onClick={skip}
       className="self-start text-xs font-medium text-neutral-500 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-600"
     >
-      {SKIP_LABEL}
+      {step.skipLabel ?? SKIP_LABEL}
     </button>
   ) : null;
 
@@ -287,7 +287,7 @@ export function AnswerPanel({
           {errorBlock}
           {step.optional && (
             <button type="button" onClick={skip} className="text-xs font-medium text-neutral-500 underline">
-              {SKIP_LABEL}
+              {step.skipLabel ?? SKIP_LABEL}
             </button>
           )}
         </div>
@@ -337,7 +337,7 @@ export function AnswerPanel({
           </button>
           {step.optional && selected.length === 0 && (
             <button type="button" onClick={skip} className="text-xs font-medium text-neutral-500 underline">
-              {SKIP_LABEL}
+              {step.skipLabel ?? SKIP_LABEL}
             </button>
           )}
         </div>

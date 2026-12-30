@@ -80,6 +80,8 @@ export interface CounsellingStep {
   options?: CounsellingOption[];
   allowCustom?: boolean;
   optional?: boolean;
+  /** Wording for the skip control. Defaults to `SKIP_LABEL`. */
+  skipLabel?: string;
   placeholder?: string;
   format?: 'year' | 'score' | 'text';
   currencyPicker?: boolean;
@@ -105,6 +107,17 @@ export interface CounsellingEditResult {
   clearedStepIds: string[];
   nextStepId: string | null;
 }
+
+/**
+ * A plan builder is any pure function that turns a profile into an ordered
+ * question plan. The full counselling journey and the Stage 1 discovery
+ * journey share the same steps, the same answer handling and the same results
+ * components; only the builder differs.
+ */
+export type CounsellingPlanBuilder = (
+  profile: StudentProfile,
+  ctx: CounsellingContext,
+) => CounsellingStep[];
 
 export interface CounsellingProgress {
   answered: number;
@@ -804,6 +817,30 @@ export function buildCounsellingPlan(
   return steps;
 }
 
+/**
+ * The individual step factories behind `buildCounsellingPlan`, exposed so the
+ * Stage 1 discovery journey (`src/lib/stageOneFlow.ts`) can compose a shorter
+ * plan from exactly the same questions, validation and profile mapping. This
+ * is not a second counselling system: every factory here is the one used by
+ * the full plan above.
+ *
+ * Deliberately narrow: only the steps the discovery journey reuses. Work
+ * experience, English/entrance tests, accommodation and priorities stay in the
+ * full plan and are not part of this surface.
+ */
+export const counsellingStepFactories = {
+  about: aboutSteps,
+  destination: destinationStep,
+  countries: countriesStep,
+  level: levelStep,
+  degree: degreeStep,
+  course: courseStep,
+  intake: intakeStep,
+  totalBudget: totalBudgetStep,
+  scholarship: scholarshipStep,
+  onboarding: onboardingStep,
+} as const;
+
 /** The next unanswered question, or null when the journey is complete. */
 export function getNextCounsellingStep(
   profile: StudentProfile,
@@ -841,8 +878,9 @@ export function applyCounsellingEdit(
   stepId: string,
   input: CounsellingAnswerInput,
   ctx: CounsellingContext,
+  buildPlan: CounsellingPlanBuilder = buildCounsellingPlan,
 ): CounsellingEditResult | { ok: false; error: string } {
-  const previousPlan = buildCounsellingPlan(profile, ctx);
+  const previousPlan = buildPlan(profile, ctx);
   const step = previousPlan.find((item) => item.id === stepId);
   if (!step) return { ok: false, error: 'That question is not part of your current journey.' };
 
@@ -852,7 +890,7 @@ export function applyCounsellingEdit(
   let nextProfile = resetDependentAnswers(profile, applied.profile, stepId);
   nextProfile = pruneInactiveOnboardingAnswers(nextProfile, ctx);
 
-  const nextPlan = buildCounsellingPlan(nextProfile, ctx);
+  const nextPlan = buildPlan(nextProfile, ctx);
   const nextById = new Map(nextPlan.map((item) => [item.id, item]));
   const editedIndex = previousPlan.findIndex((item) => item.id === stepId);
   const clearedStepIds: string[] = [];
@@ -938,8 +976,8 @@ function pruneInactiveOnboardingAnswers(profile: StudentProfile, ctx: Counsellin
 export function getCounsellingProgress(
   profile: StudentProfile,
   ctx: CounsellingContext,
+  plan: CounsellingStep[] = buildCounsellingPlan(profile, ctx),
 ): CounsellingProgress {
-  const plan = buildCounsellingPlan(profile, ctx);
   const answered = plan.filter((step) => step.isAnswered(profile)).length;
   const total = plan.length;
   const next = plan.find((step) => !step.isAnswered(profile)) ?? null;
@@ -981,8 +1019,8 @@ function budgetText(profile: StudentProfile): string {
 export function counsellingSummary(
   profile: StudentProfile,
   ctx: CounsellingContext,
+  plan: CounsellingStep[] = buildCounsellingPlan(profile, ctx),
 ): CounsellingSummarySection[] {
-  const plan = buildCounsellingPlan(profile, ctx);
   const activeAnsweredOnboarding = plan.filter(
     (step) => step.onboardingId && step.isAnswered(profile),
   );

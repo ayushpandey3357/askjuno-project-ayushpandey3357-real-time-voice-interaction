@@ -653,3 +653,170 @@ test('the chat transcript offers an edit control for every current answer', asyn
     }
   }
 });
+
+test('a signed-in account opens the Stage 1 discovery journey with the journey switch', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+  const { buildDiscoveryPlan, nextStepInPlan } = await vite.ssrLoadModule('/src/lib/stageOneFlow.ts');
+
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'account',
+    role: 'student',
+    profile: emptyCounsellingProfile(),
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      { id: 2, role: 'juno', text: 'To start, what should I call you?', step: 'flow:student-name' },
+    ],
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'account',
+          role: 'student',
+          onRoleChange: () => {},
+        }),
+      ),
+    );
+    assert.match(html, /aria-label="Counselling journey"/, 'the switch must be offered to signed-in accounts');
+    assert.match(html, /Stage 1 · Discovery/);
+    assert.match(html, /Full plan/);
+    assert.match(html, /Stage 1 of 3 · Discovery/);
+    // The first Stage 1 question is the same first question of the plan builder.
+    const first = nextStepInPlan(
+      buildDiscoveryPlan(emptyCounsellingProfile(), CONTEXT),
+      emptyCounsellingProfile(),
+    );
+    assert.equal(first?.id, 'flow:student-name');
+    assert.match(html, /what should I call you/i);
+    assert.match(html, /data-step="flow:student-name"/, 'the Stage 1 answer panel must be active');
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
+test('a completed Stage 1 plan renders the journey nav, the ₹9 offer and the Stage 2 hand-off', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+  const { buildDiscoveryPlan, nextStepInPlan } = await vite.ssrLoadModule('/src/lib/stageOneFlow.ts');
+
+  let profile = prepareCounsellingProfile({ studentName: 'Asha Rao', destination: 'India' });
+  const answers: Record<string, { value?: string; values?: string[]; skipped?: boolean }> = {
+    'flow:level': { value: "Master's" },
+    'flow:course': { value: 'Engineering' },
+    'flow:onboarding:bachelorDegree': { value: 'B.Tech' },
+    'flow:onboarding:bachelorField': { value: 'Computer Science' },
+    'flow:onboarding:bachelorPercentage': { skipped: true },
+    'flow:total-budget': { skipped: true },
+  };
+  for (let guard = 0; guard < 40; guard += 1) {
+    const step = nextStepInPlan(buildDiscoveryPlan(profile, CONTEXT), profile);
+    if (!step) break;
+    const input = answers[step.id]
+      ?? (step.kind === 'single'
+        ? { value: step.options?.[0]?.value ?? 'Yes' }
+        : step.kind === 'multi'
+          ? { values: [step.options?.[0]?.value ?? 'Yes'] }
+          : { value: '78' });
+    const result = step.apply(profile, input, CONTEXT);
+    assert.ok(result.ok, `${step.id}: ${(result as { error?: string }).error ?? ''}`);
+    profile = (result as { ok: true; profile: StudentProfile }).profile;
+  }
+
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile,
+    conversation: [],
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    assert.match(html, /Stage 1 · Discovery complete/);
+    assert.match(html, /indicative university match report/i);
+    assert.match(html, /not an admission decision/i);
+    // The journey strip shows where the student is, and Stage 1 is the current step.
+    assert.match(html, /Three-stage journey/);
+    assert.match(html, /aria-current="step"/);
+    assert.match(html, /1 of 3 stages complete/);
+    // The ₹9 offer is presented as proposed, never as charged.
+    assert.match(html, /Unlock report/);
+    assert.match(html, /Payment not connected/);
+    assert.match(html, /proposed price/i);
+    // The complimentary webinar is present and honest about registration.
+    assert.match(html, /Country Guidance Webinar/);
+    // Stage 2 is now a real next step, not a "coming soon" card.
+    assert.match(html, /Next · Stage 2 · Evaluate/);
+    assert.match(html, /₹1,999/);
+    assert.match(html, /Open Stage 2 · Evaluate/);
+    assert.match(html, /Payments and bookings are not connected/i);
+    // Nothing is presented as paid, unlocked or purchased.
+    assert.doesNotMatch(html, /payment (successful|complete)|already paid|unlocked by your payment|payment received/i);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});

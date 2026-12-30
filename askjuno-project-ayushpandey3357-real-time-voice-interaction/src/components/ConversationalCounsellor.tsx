@@ -40,7 +40,14 @@ import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { buildChatPreferencesUpdate, buildChatProfileUpdate } from '../lib/profilePersistence';
 import { getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { normalizeCountryLookupItems } from '../lib/questionnaire';
-import type { AccountState, College, ConversationEntry, ConversationRichCard, StudentProfile } from '../types';
+import type {
+  AcademicDocument,
+  AccountState,
+  College,
+  ConversationEntry,
+  ConversationRichCard,
+  StudentProfile,
+} from '../types';
 import {
   applyCounsellingEdit,
   buildCounsellingPlan,
@@ -49,9 +56,7 @@ import {
   counsellingSummary,
   createCounsellingSessionId,
   emptyCounsellingProfile,
-  findCounsellingStep,
   getCounsellingProgress,
-  getNextCounsellingStep,
   mirrorGuestCounsellingState,
   prepareCounsellingProfile,
   readCounsellingState,
@@ -64,6 +69,40 @@ import {
   type CounsellingPersistedState,
   type CounsellingStep,
 } from '../lib/counsellingFlow';
+import {
+  journeyPlanBuilder,
+  nextStepInPlan,
+  type CounsellingJourneyVariant,
+} from '../lib/stageOneFlow';
+import {
+  resolveJourneyVariant,
+  stageOneJourneyEnabled,
+  threeStageJourneyEnabled,
+  writeJourneyVariant,
+} from '../lib/journeyVariant';
+import {
+  StageOneNextSteps,
+  StageOneOffer,
+  StageOneReportIntro,
+  StageOneWebinar,
+} from './StageOneReport';
+import {
+  journeyStatuses,
+  readStageThreeDraft,
+  readStageTwoDraft,
+  stageThreeProgress,
+  stageTwoProgress,
+  writeStageThreeDraft,
+  writeStageTwoDraft,
+  type StageThreeDraft,
+  type StageTwoDraft,
+} from '../lib/threeStageJourney';
+import { JourneyNav, type JourneyTab } from './journey/JourneyNav';
+import { JourneyDashboard } from './journey/JourneyDashboard';
+import { StageTwoEvaluate } from './journey/StageTwoEvaluate';
+import { StageThreePlan } from './journey/StageThreePlan';
+import type { DocumentLibraryState } from './journey/DocumentChecklist';
+import { PendingActionDialog, type PendingActionContent } from './journey/primitives';
 import type { AudienceRole } from '../lib/roles';
 import { HOW_MATCHING_WORKS } from '../lib/provenance';
 
@@ -107,8 +146,14 @@ function welcomeMessage(role: AudienceRole, profile: StudentProfile): Conversati
   return { id: 1, role: 'juno', text, step: WELCOME_STEP };
 }
 
-function summaryCard(profile: StudentProfile, ctx: CounsellingContext): ConversationRichCard {
-  const sections = counsellingSummary(profile, ctx);
+function summaryCard(
+  profile: StudentProfile,
+  ctx: CounsellingContext,
+  plan?: CounsellingStep[],
+): ConversationRichCard {
+  // Same plan as the panel, so a Stage 1 profile never shows a full-plan value
+  // (e.g. the marks question's skip label) in the completion card.
+  const sections = counsellingSummary(profile, ctx, plan);
   const items = sections
     .flatMap((section) => section.rows)
     .filter((row) => row.value && row.value !== 'Not provided')
@@ -123,12 +168,16 @@ function summaryCard(profile: StudentProfile, ctx: CounsellingContext): Conversa
   };
 }
 
-function summaryMessage(profile: StudentProfile, ctx: CounsellingContext): Omit<ConversationEntry, 'id'> {
+function summaryMessage(
+  profile: StudentProfile,
+  ctx: CounsellingContext,
+  plan?: CounsellingStep[],
+): Omit<ConversationEntry, 'id'> {
   return {
     role: 'juno',
     step: SUMMARY_STEP,
     text: "That's everything I need. I've summarised your requirements. Check the live university and scholarship sections below for their latest results and load status.",
-    richCard: summaryCard(profile, ctx),
+    richCard: summaryCard(profile, ctx, plan),
   };
 }
 
@@ -229,6 +278,19 @@ export function ConversationalCounsellor({
   const [fxStatus, setFxStatus] = useState<'loading' | 'ready' | 'unavailable'>(() => (getLiveFxRates() ? 'ready' : 'loading'));
   const [budgetCurrency, setBudgetCurrency] = useState(() => boot.profile.budgetCurrency || 'INR');
   const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
+  // Stage 1 (Discover) is the default journey; the flag can remove it entirely,
+  // and the switch below lets anyone continue in the full counselling plan.
+  const [journeyVariant, setJourneyVariant] = useState<CounsellingJourneyVariant>(() => resolveJourneyVariant());
+  // Three-stage product shell (journey overview + Stage 2 + Stage 3). The
+  // counselling conversation itself is untouched; these are additive screens.
+  const [journeyTab, setJourneyTab] = useState<JourneyTab>('discover');
+  const [stageTwoDraft, setStageTwoDraft] = useState<StageTwoDraft>(() => readStageTwoDraft());
+  const [stageThreeDraft, setStageThreeDraft] = useState<StageThreeDraft>(() => readStageThreeDraft());
+  const [pendingAction, setPendingAction] = useState<PendingActionContent | null>(null);
+  const [documentLibrary, setDocumentLibrary] = useState<{
+    state: DocumentLibraryState;
+    documents: AcademicDocument[] | null;
+  }>({ state: 'unavailable', documents: null });
   const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
     () => new Set(['About you', 'Study plans']),
   );
@@ -245,10 +307,11 @@ export function ConversationalCounsellor({
     fxRates,
   }), [role, countries, requirements, fxRates]);
 
-  const plan = useMemo(() => buildCounsellingPlan(profile, ctx), [profile, ctx]);
-  const progress = useMemo(() => getCounsellingProgress(profile, ctx), [profile, ctx]);
-  const summary = useMemo(() => counsellingSummary(profile, ctx), [profile, ctx]);
-  const nextStep = useMemo(() => plan.find((step) => !step.isAnswered(profile)) ?? null, [plan, profile]);
+  const planBuilder = useMemo(() => journeyPlanBuilder(journeyVariant), [journeyVariant]);
+  const plan = useMemo(() => planBuilder(profile, ctx), [planBuilder, profile, ctx]);
+  const progress = useMemo(() => getCounsellingProgress(profile, ctx, plan), [profile, ctx, plan]);
+  const summary = useMemo(() => counsellingSummary(profile, ctx, plan), [profile, ctx, plan]);
+  const nextStep = useMemo(() => nextStepInPlan(plan, profile), [plan, profile]);
   const activeStep = useMemo(() => {
     if (editingStepId) {
       const editing = plan.find((step) => step.id === editingStepId);
@@ -359,24 +422,20 @@ export function ConversationalCounsellor({
   useEffect(() => {
     if (bootRef.current) return;
     bootRef.current = true;
-    const bootCtx: CounsellingContext = {
-      role,
-      countries: [],
-      requirements,
-      fxRates,
-    };
-    const firstStep = getNextCounsellingStep(profile, bootCtx);
+    // `plan` is the first render's plan for the journey being opened, so the
+    // greeting asks the first Stage 1 question when the discovery journey is on.
+    const firstStep = nextStepInPlan(plan, profile);
     setMessages((previous) => {
       if (previous.length === 0) {
         const intro = welcomeMessage(role, profile);
         return firstStep
           ? [intro, { ...questionMessage(firstStep), id: 2 }]
-          : [intro, { ...summaryMessage(profile, bootCtx), id: 2 }];
+          : [intro, { ...summaryMessage(profile, ctx, plan), id: 2 }];
       }
       if (!firstStep) {
         return previous.some((message) => message.step === SUMMARY_STEP)
           ? previous
-          : [...previous, { ...summaryMessage(profile, bootCtx), id: nextMessageId(previous) }];
+          : [...previous, { ...summaryMessage(profile, ctx, plan), id: nextMessageId(previous) }];
       }
       return previous.some((message) => message.role === 'juno' && message.step === firstStep.id)
         ? previous
@@ -413,11 +472,11 @@ export function ConversationalCounsellor({
       // contain copy from a previous build (including the old "pulled live"
       // claim), and a reopened plan can leave the summary before newer turns.
       const existing = previous.find((message) => message.step === SUMMARY_STEP);
-      const fresh = { ...summaryMessage(profile, ctx), id: existing?.id ?? nextMessageId(previous) };
+      const fresh = { ...summaryMessage(profile, ctx, plan), id: existing?.id ?? nextMessageId(previous) };
       return [...previous.filter((message) => message.step !== SUMMARY_STEP), fresh];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStep, profile, ctx]);
+  }, [activeStep, profile, ctx, plan]);
 
   // Scroll to the newest turn.
   useEffect(() => {
@@ -532,14 +591,14 @@ export function ConversationalCounsellor({
     if (!step) return false;
     const wasEditing = editingStepId !== null;
     const result = wasEditing
-      ? applyCounsellingEdit(profile, step.id, input, ctx)
+      ? applyCounsellingEdit(profile, step.id, input, ctx, planBuilder)
       : step.apply(profile, input, ctx);
     if (!result.ok) {
       setAnswerError(result.error);
       return false;
     }
     const display = step.answerText(result.profile) || input.value || (input.skipped ? 'Skip for now' : '');
-    const nextStepAfterAnswer = getNextCounsellingStep(result.profile, ctx);
+    const nextStepAfterAnswer = nextStepInPlan(planBuilder(result.profile, ctx), result.profile);
     const continueBranch = wasEditing || branchingAfterEdit;
     setAnswerError('');
     setEditingStepId(null);
@@ -566,13 +625,26 @@ export function ConversationalCounsellor({
         const withoutSummary = next.filter((message) => message.step !== SUMMARY_STEP);
         return [
           ...withoutSummary,
-          { ...summaryMessage(result.profile, ctx), id: nextMessageId(withoutSummary) },
+          { ...summaryMessage(result.profile, ctx, planBuilder(result.profile, ctx)), id: nextMessageId(withoutSummary) },
         ];
       }
       return next;
     });
     return true;
-  }, [activeStep, profile, ctx, editingStepId, branchingAfterEdit]);
+  }, [activeStep, profile, ctx, editingStepId, branchingAfterEdit, planBuilder]);
+
+  const changeJourneyVariant = useCallback((next: CounsellingJourneyVariant) => {
+    setJourneyVariant((current) => {
+      if (current === next) return current;
+      writeJourneyVariant(next);
+      return next;
+    });
+    // Switching journey changes which step is active; a half-finished edit in
+    // the other plan must not carry over.
+    setEditingStepId(null);
+    setBranchingAfterEdit(false);
+    setAnswerError('');
+  }, []);
 
   const onVoiceTranscript = useCallback((transcript: string): boolean => {
     if (!activeStep) return false;
@@ -607,9 +679,13 @@ export function ConversationalCounsellor({
 
   const beginEdit = useCallback((stepId: string) => {
     if (editingStepId === stepId) return;
-    const step = findCounsellingStep(profile, stepId, ctx);
+    const step = plan.find((item) => item.id === stepId) ?? null;
     if (!step) {
-      setAnswerError('That answer is no longer part of your current plan. Finish the current question first.');
+      setAnswerError(
+        journeyVariant === 'discover'
+          ? 'That detail belongs to the full counselling plan. Switch to Full plan above to edit it — your answers are kept either way.'
+          : 'That answer is no longer part of your current plan. Finish the current question first.',
+      );
       return;
     }
     if (step.id === 'flow:total-budget') {
@@ -640,13 +716,13 @@ export function ConversationalCounsellor({
           : undefined,
       },
     ]);
-  }, [profile, ctx, editingStepId]);
+  }, [plan, profile, journeyVariant, editingStepId]);
 
   const startOver = useCallback(() => {
     if (!window.confirm('Clear your answers and start the conversation again? Your saved colleges stay saved.')) return;
     const fresh = emptyCounsellingProfile();
     const freshCtx: CounsellingContext = { role, countries, requirements, fxRates };
-    const firstStep = getNextCounsellingStep(fresh, freshCtx);
+    const firstStep = nextStepInPlan(planBuilder(fresh, freshCtx), fresh);
     setProfile(fresh);
     setEditingStepId(null);
     setBranchingAfterEdit(false);
@@ -659,7 +735,7 @@ export function ConversationalCounsellor({
       welcomeMessage(role, fresh),
       ...(firstStep ? [{ ...questionMessage(firstStep), id: 2 }] : []),
     ]);
-  }, [role, countries, requirements, fxRates]);
+  }, [role, countries, requirements, fxRates, planBuilder]);
 
   const startSignup = () => {
     if (!onSignupReady) return;
@@ -757,7 +833,57 @@ export function ConversationalCounsellor({
     });
     return latest;
   }, [messages]);
-  const stepById = useMemo(() => new Map(plan.map((step) => [step.id, step])), [plan]);
+  // Steps answered earlier stay editable from the transcript even when the
+  // journey being shown no longer asks them (a Stage 1 profile can carry full
+  // plan answers). `beginEdit` explains where that detail lives.
+  const stepById = useMemo(() => {
+    const map = new Map(plan.map((step) => [step.id, step]));
+    if (journeyVariant === 'full') return map;
+    for (const step of buildCounsellingPlan(profile, ctx)) {
+      if (!map.has(step.id)) map.set(step.id, step);
+    }
+    return map;
+  }, [plan, journeyVariant, profile, ctx]);
+
+  // ---- Three-stage journey shell ----------------------------------------
+  const threeStage = threeStageJourneyEnabled();
+  const stageTwoState = useMemo(() => stageTwoProgress(profile, stageTwoDraft), [profile, stageTwoDraft]);
+  const stageThreeState = useMemo(() => stageThreeProgress(stageThreeDraft), [stageThreeDraft]);
+  const stageStatuses = useMemo(
+    () => journeyStatuses(profile, stageTwoDraft, stageThreeDraft, planComplete),
+    [profile, stageTwoDraft, stageThreeDraft, planComplete],
+  );
+
+  const updateStageTwo = useCallback((patch: Partial<StageTwoDraft>) => {
+    setStageTwoDraft((previous) => writeStageTwoDraft({ ...previous, ...patch }));
+  }, []);
+  const updateStageThree = useCallback((patch: Partial<StageThreeDraft>) => {
+    setStageThreeDraft((previous) => writeStageThreeDraft({ ...previous, ...patch }));
+  }, []);
+
+  // Documents the student already uploaded live in the account library; they
+  // are never assumed. Guests and a failed read stay "could not check".
+  useEffect(() => {
+    if (mode !== 'account' || !user) {
+      setDocumentLibrary({ state: 'unavailable', documents: null });
+      return;
+    }
+    let cancelled = false;
+    setDocumentLibrary({ state: 'loading', documents: null });
+    api.documents
+      .list()
+      .then((res) => {
+        if (cancelled) return;
+        setDocumentLibrary({ state: 'ready', documents: Array.isArray(res.documents) ? res.documents : [] });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDocumentLibrary({ state: 'unavailable', documents: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, user]);
 
   const toggleSummarySection = useCallback((title: string) => {
     setExpandedSummarySections((previous) => {
@@ -770,6 +896,58 @@ export function ConversationalCounsellor({
 
   return (
     <div className="mx-auto max-w-7xl">
+      {threeStage && (
+        <div className="mb-4">
+          <JourneyNav
+            tab={journeyTab}
+            onTabChange={setJourneyTab}
+            statuses={stageStatuses}
+            completedStages={
+              (['discover', 'evaluate', 'plan'] as const).filter((id) => stageStatuses[id] === 'complete').length
+            }
+          />
+        </div>
+      )}
+
+      {threeStage && journeyTab === 'overview' && (
+        <JourneyDashboard
+          profile={profile}
+          statuses={stageStatuses}
+          discoverPercent={progress.percent}
+          stageTwo={stageTwoState}
+          stageThree={stageThreeState}
+          onOpenStage={setJourneyTab}
+        />
+      )}
+
+      {threeStage && journeyTab === 'evaluate' && (
+        <StageTwoEvaluate
+          profile={profile}
+          draft={stageTwoDraft}
+          onChange={updateStageTwo}
+          documents={documentLibrary.documents}
+          libraryState={documentLibrary.state}
+          isGuest={mode === 'guest'}
+          statuses={stageStatuses}
+          discoverComplete={planComplete}
+          onOpenStage={setJourneyTab}
+          onPendingAction={setPendingAction}
+        />
+      )}
+
+      {threeStage && journeyTab === 'plan' && (
+        <StageThreePlan
+          profile={profile}
+          draft={stageThreeDraft}
+          onChange={updateStageThree}
+          statuses={stageStatuses}
+          onOpenStage={setJourneyTab}
+          onPendingAction={setPendingAction}
+        />
+      )}
+
+      {(!threeStage || journeyTab === 'discover') && (
+      <>
       <div className="grid items-start gap-5 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[22rem_minmax(0,1fr)]">
         {/* Plan summary panel — left column */}
         <aside
@@ -926,6 +1104,46 @@ export function ConversationalCounsellor({
                 </button>
               </div>
             </div>
+            {stageOneJourneyEnabled() && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-neutral-400">Journey</span>
+                <div
+                  role="group"
+                  aria-label="Counselling journey"
+                  className="inline-grid w-[19.5rem] shrink-0 grid-cols-2 gap-1 rounded-full border border-neutral-200 bg-neutral-100 p-1 shadow-inner"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={journeyVariant === 'discover'}
+                    onClick={() => changeJourneyVariant('discover')}
+                    className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
+                      journeyVariant === 'discover'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
+                    }`}
+                  >
+                    Stage 1 · Discovery
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={journeyVariant === 'full'}
+                    onClick={() => changeJourneyVariant('full')}
+                    className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
+                      journeyVariant === 'full'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
+                    }`}
+                  >
+                    Full plan
+                  </button>
+                </div>
+                <span className="text-[11px] text-neutral-500">
+                  {journeyVariant === 'discover'
+                    ? 'A short discovery pass that ends in an indicative match report.'
+                    : 'Every question, including tests, work experience and accommodation.'}
+                </span>
+              </div>
+            )}
           </header>
 
           {(storageError || accountSaveError) && (
@@ -956,9 +1174,13 @@ export function ConversationalCounsellor({
                   {progressDisplay.heading}
                 </p>
                 <p className="text-xs text-neutral-500">
-                  {planComplete
-                    ? 'Review your summary and recommendations below.'
-                    : 'Juno only asks what is needed for your plan.'}
+                  {journeyVariant === 'discover'
+                    ? planComplete
+                      ? 'Stage 1 discovery is complete — your indicative match report is below.'
+                      : 'Stage 1 of 3 · Discovery. Juno only asks what the first match report needs.'
+                    : planComplete
+                      ? 'Review your summary and recommendations below.'
+                      : 'Juno only asks what is needed for your plan.'}
                 </p>
               </div>
               <span className="text-xs font-semibold text-indigo-600">{progressDisplay.summary}</span>
@@ -978,13 +1200,15 @@ export function ConversationalCounsellor({
               />
             </div>
             <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-neutral-400">
-              <span>Study information</span>
-              <span>·</span>
-              <span>Study preferences</span>
-              <span>·</span>
-              <span>Further details</span>
-              <span>·</span>
-              <span>Recommendations</span>
+              {(journeyVariant === 'discover'
+                ? ['Your details', 'Study plans', 'Academics & marks', 'Budget & funding', 'Match report']
+                : ['Study information', 'Study preferences', 'Further details', 'Recommendations']
+              ).map((label, index, all) => (
+                <span key={label} className="flex items-center gap-3">
+                  <span>{label}</span>
+                  {index < all.length - 1 && <span aria-hidden="true">·</span>}
+                </span>
+              ))}
             </div>
           </Card>
 
@@ -1126,7 +1350,41 @@ export function ConversationalCounsellor({
       </div>
 
       {planComplete && (
-        <div id="counselling-results" className="mt-5 scroll-mt-20">
+        <div id="counselling-results" className="mt-5 scroll-mt-20 space-y-4">
+          {journeyVariant === 'discover' && <StageOneReportIntro />}
+          {journeyVariant === 'discover' && threeStage && (
+            <>
+              <StageOneOffer
+                onUnlock={() =>
+                  setPendingAction({
+                    title: 'Payment is not connected',
+                    description:
+                      'This build has no payment gateway and no order flow, so the ₹9 unlock cannot be completed here. Nothing has been charged and no report has been unlocked or stored.',
+                    points: [
+                      'The ₹9 price is a proposal for review, not a live offer.',
+                      'The report preview below is already complete in this build.',
+                      'No entitlement, receipt or paid access is created.',
+                    ],
+                    footnote: 'When the payment service is approved, this button becomes the unlock step.',
+                  })
+                }
+              />
+              <StageOneWebinar
+                onRegister={() =>
+                  setPendingAction({
+                    title: 'Webinar registration is not connected',
+                    description:
+                      'The complimentary Country Guidance Webinar is part of Stage 1, but registration needs a scheduling service that is not connected in this build.',
+                    points: [
+                      'No seat is reserved and no email is sent.',
+                      'Nothing is charged — the webinar is complimentary.',
+                    ],
+                    footnote: 'Once registration is connected, the invitation and joining link will arrive by email.',
+                  })
+                }
+              />
+            </>
+          )}
           <CounsellingResults
             profile={profile}
             role={role}
@@ -1145,8 +1403,27 @@ export function ConversationalCounsellor({
             onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
             onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
           />
+          {journeyVariant === 'discover' && (
+            <StageOneNextSteps
+              stageTwoAvailable={threeStage}
+              onOpenStage={threeStage ? () => setJourneyTab('evaluate') : undefined}
+              onNavigate={onNavigate}
+              onSavePlan={onSignupReady ? startSignup : undefined}
+            />
+          )}
         </div>
       )}
+      </>
+      )}
+
+      <PendingActionDialog
+        open={Boolean(pendingAction)}
+        title={pendingAction?.title ?? ''}
+        description={pendingAction?.description ?? ''}
+        points={pendingAction?.points}
+        footnote={pendingAction?.footnote}
+        onClose={() => setPendingAction(null)}
+      />
 
       {/* Role switch confirmation */}
       {pendingRole && (
