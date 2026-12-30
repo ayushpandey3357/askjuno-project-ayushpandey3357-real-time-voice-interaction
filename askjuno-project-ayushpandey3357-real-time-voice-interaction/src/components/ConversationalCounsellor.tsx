@@ -17,7 +17,6 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
-  ChevronDown,
   GraduationCap,
   Pencil,
   RotateCcw,
@@ -27,7 +26,7 @@ import {
 import { AnswerPanel } from './CounsellingAnswerPanel';
 import { CounsellingResults } from './CounsellingResults';
 import { VoiceAssistant } from './VoiceAssistant';
-import { Badge, Button, Card } from './ui';
+import { Button, Card } from './ui';
 import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
 import { emptyAccountState } from '../lib/accountState';
@@ -231,7 +230,6 @@ export function ConversationalCounsellor({
   const [fxRates, setFxRates] = useState<Record<string, number> | null>(() => getLiveFxRates());
   const [fxStatus, setFxStatus] = useState<'loading' | 'ready' | 'unavailable'>(() => (getLiveFxRates() ? 'ready' : 'loading'));
   const [budgetCurrency, setBudgetCurrency] = useState(() => boot.profile.budgetCurrency || 'INR');
-  const [showReview, setShowReview] = useState(false);
   const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const accountSnapshotRef = useRef<AccountState | null>(null);
@@ -622,7 +620,6 @@ export function ConversationalCounsellor({
     setEditingStepId(stepId);
     setBranchingAfterEdit(true);
     setAnswerError('');
-    setShowReview(false);
     setMessages((previous) => [
       ...previous,
       {
@@ -761,64 +758,83 @@ export function ConversationalCounsellor({
   const stepById = useMemo(() => new Map(plan.map((step) => [step.id, step])), [plan]);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
-            <Sparkles className="size-3.5" /> Ask Juno counselling
-          </p>
-          <h1 className="mt-1 font-serif text-3xl leading-tight text-neutral-900 sm:text-4xl">
-            Your admission plan, one question at a time
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm text-neutral-600">
-            Tell Juno about your studies, preferences and budget in one conversation. The next question adapts to your
-            last answer, and every answer stays editable.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={role === 'parent' ? 'amber' : 'indigo'}>
-            {role === 'parent' ? 'Parent perspective' : 'Student perspective'}
-          </Badge>
-          <button
-            type="button"
-            onClick={() => setPendingRole(role === 'student' ? 'parent' : 'student')}
-            className="rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
-          >
-            Switch to {role === 'student' ? 'parent' : 'student'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowReview((value) => !value)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600 lg:hidden"
-          >
-            <Pencil className="size-3" /> Review answers
-          </button>
-        </div>
-      </div>
+    <div className="mx-auto max-w-7xl">
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
+        <section aria-labelledby="counselling-main-heading" className="min-w-0 space-y-4">
+          {/* Main counselling panel */}
+          <header>
+            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
+              <Sparkles className="size-3.5" /> Ask Juno counselling
+            </p>
+            <h1
+              id="counselling-main-heading"
+              className="mt-1 max-w-3xl font-serif text-3xl leading-tight text-neutral-900 sm:text-4xl"
+            >
+              Your admission plan, one question at a time
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm text-neutral-600">
+              Tell Juno about your studies, preferences and budget in one conversation. The next question adapts to your
+              last answer, and every answer stays editable.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-neutral-400">Viewing as</span>
+              <div
+                role="group"
+                aria-label="Student or parent perspective"
+                className="inline-flex rounded-full border border-neutral-200 bg-white p-0.5 shadow-sm"
+              >
+                <button
+                  type="button"
+                  aria-pressed={role === 'student'}
+                  onClick={() => {
+                    if (role !== 'student') setPendingRole('student');
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                    role === 'student'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-neutral-500 hover:text-indigo-600'
+                  }`}
+                >
+                  Student
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={role === 'parent'}
+                  onClick={() => {
+                    if (role !== 'parent') setPendingRole('parent');
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                    role === 'parent'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-neutral-500 hover:text-indigo-600'
+                  }`}
+                >
+                  Parent
+                </button>
+              </div>
+            </div>
+          </header>
 
-      {(storageError || accountSaveError) && (
-        <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          <span className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            {storageError || accountSaveError}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setStorageError('');
-              setAccountSaveError('');
-              void persistAccount();
-            }}
-            className="shrink-0 text-xs font-semibold underline"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+          {(storageError || accountSaveError) && (
+            <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              <span className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                {storageError || accountSaveError}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStorageError('');
+                  setAccountSaveError('');
+                  void persistAccount();
+                }}
+                className="shrink-0 text-xs font-semibold underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_310px]">
-        <div className="min-w-0 space-y-4">
           {/* Progress */}
           <Card className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -992,46 +1008,19 @@ export function ConversationalCounsellor({
             )}
           </div>
 
-          {planComplete && (
-            <div id="counselling-results" className="scroll-mt-20">
-              <CounsellingResults
-                profile={profile}
-                role={role}
-                mode={mode}
-                summary={summary}
-                saved={saved}
-                onToggleSave={(college) => void toggleSave(college)}
-                compareIds={compareIds}
-                onToggleCompare={toggleCompare}
-                onClearCompare={() => setCompareIds([])}
-                compareColleges={compareColleges}
-                onStartSignup={mode === 'guest' ? startSignup : undefined}
-                onEditAnswer={beginEdit}
-                onRecommendationsLoaded={handleRecommendationsLoaded}
-                onOpenCompare={onOpenCompare ? openCompare : undefined}
-                onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
-                onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
-              />
-            </div>
-          )}
-        </div>
+        </section>
 
-        {/* Review panel */}
-        <aside className={`${showReview ? 'block' : 'hidden'} lg:sticky lg:top-4 lg:block`}>
-          <Card className="p-4">
+        {/* Plan summary sidebar */}
+        <aside
+          aria-labelledby="plan-summary-heading"
+          className="min-w-0 self-start lg:sticky lg:top-4"
+        >
+          <Card className="p-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
-                <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
+                <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
+                <p className="mt-0.5 text-xs text-neutral-500">Updates as you answer. Edit any earlier answer.</p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowReview(false)}
-                className="rounded-full px-2 py-1 text-xs text-neutral-400 hover:text-neutral-600 lg:hidden"
-                aria-label="Close review"
-              >
-                <ChevronDown className="size-4" />
-              </button>
             </div>
             <div className="mt-3 space-y-4">
               {summary.map((section) => (
@@ -1083,6 +1072,29 @@ export function ConversationalCounsellor({
           </Card>
         </aside>
       </div>
+
+      {planComplete && (
+        <div id="counselling-results" className="mt-5 scroll-mt-20">
+          <CounsellingResults
+            profile={profile}
+            role={role}
+            mode={mode}
+            summary={summary}
+            saved={saved}
+            onToggleSave={(college) => void toggleSave(college)}
+            compareIds={compareIds}
+            onToggleCompare={toggleCompare}
+            onClearCompare={() => setCompareIds([])}
+            compareColleges={compareColleges}
+            onStartSignup={mode === 'guest' ? startSignup : undefined}
+            onEditAnswer={beginEdit}
+            onRecommendationsLoaded={handleRecommendationsLoaded}
+            onOpenCompare={onOpenCompare ? openCompare : undefined}
+            onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
+            onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
+          />
+        </div>
+      )}
 
       {/* Role switch confirmation */}
       {pendingRole && (
