@@ -44,6 +44,7 @@ import {
   type ScholarshipViewState,
 } from '../lib/scholarshipService';
 import type { CounsellingSummarySection } from '../lib/counsellingFlow';
+import { PROVIDER_DATA_NOTE } from '../lib/provenance';
 import type { AudienceRole } from '../lib/roles';
 import type { College, StudentProfile } from '../types';
 import {
@@ -1072,9 +1073,8 @@ export function CounsellingResults({
       </Card>
 
       <p className="text-[11px] leading-relaxed text-neutral-400">
-        University information comes from MeetUniversity and scholarship information from the Scholarship Engine. Fields
-        the providers do not publish are shown as {NOT_LISTED}. Awards are not an eligibility decision — always confirm
-        details with {role === 'parent' ? 'your student’s chosen' : 'your chosen'} institution before applying.
+        {PROVIDER_DATA_NOTE} Awards are not an eligibility decision — always confirm details with{' '}
+        {role === 'parent' ? 'your student’s chosen' : 'your chosen'} institution before applying.
       </p>
     </div>
   );

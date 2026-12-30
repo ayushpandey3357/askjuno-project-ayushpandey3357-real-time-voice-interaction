@@ -30,6 +30,7 @@ import {
 } from '../lib/scholarshipService';
 import type { College, Recommendation, StudentProfile } from '../types';
 import type { AudienceRole } from '../lib/roles';
+import { PROVIDER_DATA_NOTE } from '../lib/provenance';
 
 export function GuestExplore({
   recommendations,
@@ -94,7 +95,7 @@ export function GuestExplore({
       </div>
 
       <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900">
-        University details come from MeetUniversity and may be incomplete. Scholarships load live from the Scholarship Engine. Confirm details directly with each provider before making decisions.
+        {PROVIDER_DATA_NOTE}
       </p>
 
       {/* College cards */}

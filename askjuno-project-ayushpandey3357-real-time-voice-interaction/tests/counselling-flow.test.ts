@@ -4,6 +4,7 @@ import {
   applyCounsellingAnswer,
   applyCounsellingEdit,
   buildCounsellingPlan,
+  counsellingProgressDisplay,
   counsellingSummary,
   emptyCounsellingProfile,
   getCounsellingProgress,
@@ -368,6 +369,46 @@ test('Preferred countries stays visible in the summary with a fallback when it i
   const chosen = answer(abroad, 'flow:countries', { values: ['Canada', 'Germany'], value: 'Canada, Germany' }, ctx);
   assert.equal(preferredRow(chosen)?.value, 'Canada, Germany');
   assert.equal(preferredRow(chosen)?.stepId, 'flow:countries');
+  const countriesStep = buildCounsellingPlan(chosen, ctx).find((step) => step.id === 'flow:countries');
+  assert.deepEqual(countriesStep?.selectedValues?.(chosen), ['Canada', 'Germany']);
+  assert.equal(countriesStep?.answerText?.(chosen), 'Canada, Germany');
+
+  const both = answer(emptyCounsellingProfile(), 'flow:destination', { value: 'Both' }, ctx);
+  const bothChosen = answer(both, 'flow:countries', { values: ['United Kingdom'], value: 'United Kingdom' }, ctx);
+  assert.equal(preferredRow(bothChosen)?.value, 'United Kingdom');
+  assert.equal(preferredRow(bothChosen)?.stepId, 'flow:countries');
+});
+
+test('progress card derives the question number, total and percentage from one progress value', () => {
+  const ctx = studentContext();
+  let profile = emptyCounsellingProfile();
+  profile = answer(profile, 'flow:student-name', { value: 'Asha Rao' }, ctx);
+  profile = answer(profile, 'flow:destination', { value: 'India' }, ctx);
+  profile = answer(profile, 'flow:level', { value: "Master's" }, ctx);
+  profile = answer(profile, 'flow:course', { value: 'Computer Science' }, ctx);
+  const progress = getCounsellingProgress(profile, ctx);
+  const display = counsellingProgressDisplay(progress);
+
+  assert.equal(display.total, buildCounsellingPlan(profile, ctx).length);
+  assert.equal(display.answered, progress.answered);
+  assert.equal(display.questionNumber, Math.min(progress.answered + 1, progress.total));
+  assert.equal(display.percent, Math.round((progress.answered / progress.total) * 100));
+  assert.match(display.heading, new RegExp(`^Question ${display.questionNumber} of ${display.total}$`));
+  assert.equal(display.summary, `${display.percent}% complete · ${display.answered} answered`);
+  assert.equal(display.ariaValueText, `${display.answered} of ${display.total} questions answered (${display.percent}%)`);
+
+  const eighteenOfTwentyTwo = counsellingProgressDisplay({ answered: 18, total: 22, percent: 82, nextStepId: 'flow:example', phase: 'review' });
+  assert.equal(eighteenOfTwentyTwo.heading, 'Question 19 of 22');
+  assert.equal(eighteenOfTwentyTwo.summary, '82% complete · 18 answered');
+  assert.equal(eighteenOfTwentyTwo.ariaValueText, '18 of 22 questions answered (82%)');
+
+  const complete = counsellingProgressDisplay({ answered: 20, total: 20, percent: 100, nextStepId: null, phase: 'review' });
+  assert.equal(complete.heading, 'Plan complete');
+  assert.equal(complete.summary, '100% complete · 20 answered');
+
+  const editing = counsellingProgressDisplay({ answered: 20, total: 20, percent: 100, nextStepId: null, phase: 'review' }, { editing: true, complete: false });
+  assert.equal(editing.heading, 'Editing an earlier answer');
+  assert.equal(editing.summary, '100% complete · 20 answered');
 });
 
 test('a parent perspective asks for parent details before the student name', () => {

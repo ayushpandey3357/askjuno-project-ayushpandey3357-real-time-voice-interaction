@@ -114,6 +114,42 @@ export interface CounsellingProgress {
   phase: CounsellingPhase | 'review';
 }
 
+/**
+ * One source for every number shown in the progress card. The question number
+ * is the question currently being asked; the percentage and answered count
+ * describe completed questions, so they must never be calculated separately.
+ */
+export interface CounsellingProgressDisplay {
+  questionNumber: number;
+  total: number;
+  answered: number;
+  percent: number;
+  heading: string;
+  summary: string;
+  ariaValueText: string;
+}
+
+export function counsellingProgressDisplay(
+  progress: CounsellingProgress,
+  options: { complete?: boolean; editing?: boolean } = {},
+): CounsellingProgressDisplay {
+  const complete = options.complete ?? (progress.total > 0 && progress.answered >= progress.total);
+  const questionNumber = progress.total > 0 ? Math.min(progress.answered + 1, progress.total) : 0;
+  return {
+    questionNumber,
+    total: progress.total,
+    answered: progress.answered,
+    percent: progress.percent,
+    heading: options.editing
+      ? 'Editing an earlier answer'
+      : complete
+        ? 'Plan complete'
+        : `Question ${questionNumber} of ${progress.total}`,
+    summary: `${progress.percent}% complete · ${progress.answered} answered`,
+    ariaValueText: `${progress.answered} of ${progress.total} questions answered (${progress.percent}%)`,
+  };
+}
+
 export interface CounsellingSummaryRow {
   label: string;
   value: string;

@@ -16,6 +16,7 @@ import {
   type StorageLike,
 } from '../src/lib/counsellingFlow.ts';
 import { UNKNOWN_REQUIREMENTS } from '../src/lib/onboardingEngine.ts';
+import { HOW_MATCHING_WORKS, PROVIDER_DATA_NOTE } from '../src/lib/provenance.ts';
 import type { StudentProfile } from '../src/types.ts';
 
 // Node strips TypeScript but does not transform JSX. Use Vite's SSR loader,
@@ -133,6 +134,10 @@ test('the chat renders the active question, its selectable options and progress'
     assert.match(html, /Your plan so far/);
     assert.match(html, /% complete/);
     assert.match(html, /Answers save automatically/);
+    assert.match(html, /inline-grid w-\[11\.5rem\] shrink-0 grid-cols-2/);
+    assert.match(html, /Universities come from MeetUniversity and scholarships from the Scholarship Engine\./);
+    assert.match(html, /Ask Juno compares their published fields with your profile and shows missing information as unavailable\./);
+    assert.doesNotMatch(html, /University data comes from MeetUniversity/);
   } finally {
     if (original === undefined) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -147,6 +152,16 @@ test('the chat renders the active question, its selectable options and progress'
       Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
     }
   }
+});
+
+test('provider provenance copy has one canonical source', () => {
+  assert.deepEqual(HOW_MATCHING_WORKS, [
+    'Universities come from MeetUniversity and scholarships from the Scholarship Engine.',
+    'Ask Juno compares their published fields with your profile and shows missing information as unavailable.',
+  ]);
+  assert.match(PROVIDER_DATA_NOTE, /^University information comes from MeetUniversity and scholarship information from the Scholarship Engine\./);
+  assert.match(PROVIDER_DATA_NOTE, /shown as unavailable/);
+  assert.doesNotMatch(PROVIDER_DATA_NOTE, /may be incomplete|Missing fields/);
 });
 
 function completeProfile(): StudentProfile {

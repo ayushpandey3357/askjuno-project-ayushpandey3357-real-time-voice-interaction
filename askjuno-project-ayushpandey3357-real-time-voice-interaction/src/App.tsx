@@ -35,6 +35,7 @@ import { DashboardDrawer } from './components/DashboardDrawer';
 import { JunoMark } from './components/JunoMark';
 import type { StudentProfile } from './types';
 import { parseAudienceRole, roleFromGuestData, ROLE_STORAGE_KEY, type AudienceRole } from './lib/roles';
+import { PROVIDER_DATA_NOTE } from './lib/provenance';
 
 // Account state stores a partial student profile; the journey helpers need the
 // full shape, so fill the gaps with empty values.
@@ -462,7 +463,7 @@ function AppShell() {
       </main>
 
       <footer className="px-5 py-4 text-center text-[11px] text-neutral-400">
-        University data comes from MeetUniversity and may be incomplete. Missing fields are shown as not available. Confirm current details with each institution.
+        {PROVIDER_DATA_NOTE}
       </footer>
 
       {guestDrawer}

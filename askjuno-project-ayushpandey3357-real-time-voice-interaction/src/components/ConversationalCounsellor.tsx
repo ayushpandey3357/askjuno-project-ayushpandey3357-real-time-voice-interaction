@@ -45,6 +45,7 @@ import {
   applyCounsellingEdit,
   buildCounsellingPlan,
   clearCounsellingState,
+  counsellingProgressDisplay,
   counsellingSummary,
   createCounsellingSessionId,
   emptyCounsellingProfile,
@@ -64,6 +65,7 @@ import {
   type CounsellingStep,
 } from '../lib/counsellingFlow';
 import type { AudienceRole } from '../lib/roles';
+import { HOW_MATCHING_WORKS } from '../lib/provenance';
 
 const SUMMARY_STEP = 'flow:summary';
 const WELCOME_STEP = 'flow:welcome';
@@ -117,7 +119,7 @@ function summaryCard(profile: StudentProfile, ctx: CounsellingContext): Conversa
     title: 'Your requirements summary',
     subtitle: 'Ask Juno uses live MeetUniversity records and Scholarship Engine awards to match this profile.',
     items,
-    note: 'Missing fields stay marked as unavailable. Edit any answer and the recommendations refresh.',
+    note: 'Fields the providers do not publish stay marked as unavailable. Edit any answer and the recommendations refresh.',
   };
 }
 
@@ -145,10 +147,6 @@ function questionMessage(step: CounsellingStep): Omit<ConversationEntry, 'id'> {
         }
       : undefined,
   };
-}
-
-function progressLabel(percent: number, answered: number, total: number): string {
-  return `${percent}% complete · ${answered} of ${total} questions`;
 }
 
 export function ConversationalCounsellor({
@@ -263,6 +261,7 @@ export function ConversationalCounsellor({
   // be shown. A saved `completed` flag can belong to an older question set; the
   // stale summary above it must not survive while the plan is incomplete.
   const planComplete = activeStep === null;
+  const progressDisplay = counsellingProgressDisplay(progress, { complete: planComplete, editing: Boolean(editingStepId) });
 
   const activeQuestion = useMemo(() => {
     if (!activeStep) return null;
@@ -793,7 +792,7 @@ export function ConversationalCounsellor({
               <div
                 role="group"
                 aria-label="Student or parent perspective"
-                className="inline-flex items-center gap-1 rounded-full border border-neutral-200 bg-neutral-50 p-1 shadow-sm"
+                className="inline-grid w-[11.5rem] shrink-0 grid-cols-2 gap-1 rounded-full border border-neutral-200 bg-neutral-100 p-1 shadow-inner"
               >
                 <button
                   type="button"
@@ -801,7 +800,7 @@ export function ConversationalCounsellor({
                   onClick={() => {
                     if (role !== 'student') setPendingRole('student');
                   }}
-                  className={`min-w-[4.5rem] rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
                     role === 'student'
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
@@ -815,7 +814,7 @@ export function ConversationalCounsellor({
                   onClick={() => {
                     if (role !== 'parent') setPendingRole('parent');
                   }}
-                  className={`min-w-[4.5rem] rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
                     role === 'parent'
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
@@ -852,7 +851,7 @@ export function ConversationalCounsellor({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-sm font-semibold text-neutral-800">
-                  {planComplete ? 'Plan complete' : `Question ${Math.min(progress.answered + 1, progress.total)} of ${progress.total}`}
+                  {progressDisplay.heading}
                 </p>
                 <p className="text-xs text-neutral-500">
                   {planComplete
@@ -860,7 +859,7 @@ export function ConversationalCounsellor({
                     : 'Juno only asks what is needed for your plan.'}
                 </p>
               </div>
-              <span className="text-xs font-semibold text-indigo-600">{progressLabel(progress.percent, progress.answered, progress.total)}</span>
+              <span className="text-xs font-semibold text-indigo-600">{progressDisplay.summary}</span>
             </div>
             <div
               className="mt-3 h-2 overflow-hidden rounded-full bg-neutral-100"
@@ -868,6 +867,7 @@ export function ConversationalCounsellor({
               aria-valuenow={progress.percent}
               aria-valuemin={0}
               aria-valuemax={100}
+              aria-valuetext={progressDisplay.ariaValueText}
               aria-label="Conversation progress"
             >
               <div
@@ -1070,10 +1070,13 @@ export function ConversationalCounsellor({
                               <button
                                 type="button"
                                 onClick={() => beginEdit(row.stepId!)}
-                                className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                                className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
+                                  row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
+                                }`}
                                 aria-label={`Edit ${row.label}`}
                               >
                                 <Pencil className="size-3" />
+                                {row.stepId === 'flow:countries' && <span>Edit</span>}
                               </button>
                             )}
                           </div>
@@ -1103,8 +1106,9 @@ export function ConversationalCounsellor({
                 </h3>
                 <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
                   <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
-                    <li>Universities come from MeetUniversity and scholarships from the Scholarship Engine.</li>
-                    <li>Ask Juno compares their published fields with your profile and shows missing information as unavailable.</li>
+                    {HOW_MATCHING_WORKS.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
                   </ul>
                 </div>
               </section>
