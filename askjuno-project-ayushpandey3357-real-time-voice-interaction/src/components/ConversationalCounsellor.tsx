@@ -793,7 +793,7 @@ export function ConversationalCounsellor({
               <div
                 role="group"
                 aria-label="Student or parent perspective"
-                className="inline-flex rounded-full border border-neutral-200 bg-white p-0.5 shadow-sm"
+                className="inline-flex items-center gap-1 rounded-full border border-neutral-200 bg-neutral-50 p-1 shadow-sm"
               >
                 <button
                   type="button"
@@ -801,10 +801,10 @@ export function ConversationalCounsellor({
                   onClick={() => {
                     if (role !== 'student') setPendingRole('student');
                   }}
-                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                  className={`min-w-[4.5rem] rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                     role === 'student'
                       ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-neutral-500 hover:text-indigo-600'
+                      : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
                   }`}
                 >
                   Student
@@ -815,10 +815,10 @@ export function ConversationalCounsellor({
                   onClick={() => {
                     if (role !== 'parent') setPendingRole('parent');
                   }}
-                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                  className={`min-w-[4.5rem] rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                     role === 'parent'
                       ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-neutral-500 hover:text-indigo-600'
+                      : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
                   }`}
                 >
                   Parent
@@ -1102,10 +1102,10 @@ export function ConversationalCounsellor({
                   </button>
                 </h3>
                 <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
-                  <div className="space-y-1.5 px-1 text-[11px] leading-relaxed text-neutral-600">
-                    <p>Universities come from MeetUniversity and scholarships from the Scholarship Engine.</p>
-                    <p>Ask Juno compares their published fields with your profile and shows missing information as unavailable.</p>
-                  </div>
+                  <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
+                    <li>Universities come from MeetUniversity and scholarships from the Scholarship Engine.</li>
+                    <li>Ask Juno compares their published fields with your profile and shows missing information as unavailable.</li>
+                  </ul>
                 </div>
               </section>
             </div>

@@ -10,6 +10,7 @@ import {
   getNextCounsellingStep,
   isCounsellingComplete,
   mirrorGuestCounsellingState,
+  OPEN_TO_SUGGESTIONS,
   prepareCounsellingProfile,
   readCounsellingState,
   readStoredCounsellingProfile,
@@ -343,6 +344,30 @@ test('the full conversation converges at 100% and every answer appears in the su
   const destinationRow = summary.flatMap((section) => section.rows).find((row) => row.label === 'Study destination');
   assert.equal(destinationRow?.stepId, 'flow:destination');
   assert.ok(summary.some((section) => section.title === 'Academics' && section.rows.some((row) => row.stepId?.startsWith('flow:onboarding:'))));
+});
+
+test('Preferred countries stays visible in the summary with a fallback when it is not part of the flow', () => {
+  const ctx = studentContext();
+  const preferredRow = (profile: StudentProfile) => counsellingSummary(profile, ctx)
+    .find((section) => section.title === 'Study plans')
+    ?.rows.find((row) => row.label === 'Preferred countries');
+
+  const blank = preferredRow(emptyCounsellingProfile());
+  assert.equal(blank?.value, OPEN_TO_SUGGESTIONS);
+  assert.equal(blank?.stepId, undefined);
+
+  const india = answer(emptyCounsellingProfile(), 'flow:destination', { value: 'India' }, ctx);
+  const indiaRow = preferredRow(india);
+  assert.equal(indiaRow?.value, OPEN_TO_SUGGESTIONS);
+  assert.equal(indiaRow?.stepId, undefined);
+
+  const abroad = answer(emptyCounsellingProfile(), 'flow:destination', { value: 'Abroad' }, ctx);
+  assert.equal(preferredRow(abroad)?.value, OPEN_TO_SUGGESTIONS);
+  assert.equal(preferredRow(abroad)?.stepId, 'flow:countries');
+
+  const chosen = answer(abroad, 'flow:countries', { values: ['Canada', 'Germany'], value: 'Canada, Germany' }, ctx);
+  assert.equal(preferredRow(chosen)?.value, 'Canada, Germany');
+  assert.equal(preferredRow(chosen)?.stepId, 'flow:countries');
 });
 
 test('a parent perspective asks for parent details before the student name', () => {

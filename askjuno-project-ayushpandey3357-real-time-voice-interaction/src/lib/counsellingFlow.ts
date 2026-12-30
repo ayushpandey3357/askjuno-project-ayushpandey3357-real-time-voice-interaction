@@ -953,6 +953,7 @@ export function counsellingSummary(
   const countryRow = profile.preferredCountries?.length
     ? profile.preferredCountries.join(', ')
     : String(profile.location || '').trim() || OPEN_TO_SUGGESTIONS;
+  const canEditPreferredCountries = profile.destination === 'Abroad' || profile.destination === 'Both';
 
   const sections: CounsellingSummarySection[] = [
     {
@@ -970,9 +971,11 @@ export function counsellingSummary(
       title: 'Study plans',
       rows: [
         { label: 'Study destination', value: profile.destination || 'Not provided', stepId: 'flow:destination' },
-        ...(profile.destination === 'Abroad' || profile.destination === 'Both'
-          ? [{ label: 'Preferred countries', value: countryRow, stepId: 'flow:countries' }]
-          : []),
+        {
+          label: 'Preferred countries',
+          value: countryRow,
+          ...(canEditPreferredCountries ? { stepId: 'flow:countries' } : {}),
+        },
         { label: 'Education level', value: profile.level || 'Not provided', stepId: 'flow:level' },
         ...(degreeStep(profile)
           ? [{ label: 'Degree / programme', value: String(profile.programmeName || '') || 'Not provided', stepId: 'flow:degree' }]
