@@ -129,6 +129,10 @@ test('the chat renders the active question, its selectable options and progress'
       ),
     );
     assert.match(html, /Your admission plan, one question at a time/);
+    const summaryPosition = html.indexOf('Your plan so far');
+    const counsellingPosition = html.indexOf('Your admission plan, one question at a time');
+    assert.ok(summaryPosition >= 0 && summaryPosition < counsellingPosition, 'summary panel precedes counselling panel in the document');
+    assert.match(html, /lg:grid-cols-\[20rem_minmax\(0,1fr\)\]/);
     assert.match(html, /Where would you like to study\?/);
     assert.match(html, /Both India and abroad/);
     assert.match(html, /Your plan so far/);

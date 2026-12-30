@@ -770,7 +770,109 @@ export function ConversationalCounsellor({
 
   return (
     <div className="mx-auto max-w-7xl">
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid items-start gap-5 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[22rem_minmax(0,1fr)]">
+        {/* Plan summary panel — left column */}
+        <aside
+          aria-labelledby="plan-summary-heading"
+          className="min-w-0 self-start lg:sticky lg:top-4"
+        >
+          <Card className="p-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
+            <div>
+              <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
+              <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
+            </div>
+            <div className="mt-3 divide-y divide-neutral-100 border-y border-neutral-100">
+              {summary.map((section) => {
+                const expanded = expandedSummarySections.has(section.title);
+                const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                return (
+                  <section key={section.title}>
+                    <h3>
+                      <button
+                        type="button"
+                        onClick={() => toggleSummarySection(section.title)}
+                        aria-expanded={expanded}
+                        aria-controls={contentId}
+                        className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                      >
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                          {section.title}
+                        </span>
+                        <ChevronDown
+                          className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </h3>
+                    <div id={contentId} hidden={!expanded} className="pb-2">
+                      <dl className="space-y-1.5 px-1">
+                        {section.rows.length === 0 && (
+                          <p className="text-xs text-neutral-400">Not collected yet.</p>
+                        )}
+                        {section.rows.map((row) => (
+                          <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
+                            <div className="min-w-0">
+                              <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                              <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                            </div>
+                            {row.stepId && (
+                              <button
+                                type="button"
+                                onClick={() => beginEdit(row.stepId!)}
+                                className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
+                                  row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
+                                }`}
+                                aria-label={`Edit ${row.label}`}
+                              >
+                                <Pencil className="size-3" />
+                                {row.stepId === 'flow:countries' && <span>Edit</span>}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  </section>
+                );
+              })}
+              <section>
+                <h3>
+                  <button
+                    type="button"
+                    onClick={() => toggleSummarySection('How matching works')}
+                    aria-expanded={expandedSummarySections.has('How matching works')}
+                    aria-controls="plan-summary-how-matching-works"
+                    className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                      How matching works
+                    </span>
+                    <ChevronDown
+                      className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </h3>
+                <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
+                  <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
+                    {HOW_MATCHING_WORKS.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              </section>
+            </div>
+            {planComplete && (
+              <a
+                href="#counselling-results"
+                className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <GraduationCap className="size-3.5" /> View recommendations
+              </a>
+            )}
+          </Card>
+        </aside>
+
         <section aria-labelledby="counselling-main-heading" className="min-w-0 space-y-4">
           {/* Main counselling panel */}
           <header>
@@ -1021,108 +1123,6 @@ export function ConversationalCounsellor({
           </div>
 
         </section>
-
-        {/* Plan summary sidebar */}
-        <aside
-          aria-labelledby="plan-summary-heading"
-          className="min-w-0 self-start lg:sticky lg:top-4"
-        >
-          <Card className="p-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
-            <div>
-              <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
-              <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
-            </div>
-            <div className="mt-3 divide-y divide-neutral-100 border-y border-neutral-100">
-              {summary.map((section) => {
-                const expanded = expandedSummarySections.has(section.title);
-                const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-                return (
-                  <section key={section.title}>
-                    <h3>
-                      <button
-                        type="button"
-                        onClick={() => toggleSummarySection(section.title)}
-                        aria-expanded={expanded}
-                        aria-controls={contentId}
-                        className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                      >
-                        <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                          {section.title}
-                        </span>
-                        <ChevronDown
-                          className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </h3>
-                    <div id={contentId} hidden={!expanded} className="pb-2">
-                      <dl className="space-y-1.5 px-1">
-                        {section.rows.length === 0 && (
-                          <p className="text-xs text-neutral-400">Not collected yet.</p>
-                        )}
-                        {section.rows.map((row) => (
-                          <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
-                            <div className="min-w-0">
-                              <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                              <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                            </div>
-                            {row.stepId && (
-                              <button
-                                type="button"
-                                onClick={() => beginEdit(row.stepId!)}
-                                className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
-                                  row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
-                                }`}
-                                aria-label={`Edit ${row.label}`}
-                              >
-                                <Pencil className="size-3" />
-                                {row.stepId === 'flow:countries' && <span>Edit</span>}
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  </section>
-                );
-              })}
-              <section>
-                <h3>
-                  <button
-                    type="button"
-                    onClick={() => toggleSummarySection('How matching works')}
-                    aria-expanded={expandedSummarySections.has('How matching works')}
-                    aria-controls="plan-summary-how-matching-works"
-                    className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                  >
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                      How matching works
-                    </span>
-                    <ChevronDown
-                      className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </h3>
-                <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
-                  <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
-                    {HOW_MATCHING_WORKS.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
-              </section>
-            </div>
-            {planComplete && (
-              <a
-                href="#counselling-results"
-                className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                <GraduationCap className="size-3.5" /> View recommendations
-              </a>
-            )}
-          </Card>
-        </aside>
       </div>
 
       {planComplete && (
