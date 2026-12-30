@@ -280,6 +280,29 @@ export function allowedPriorities(profile: StudentProfile): string[] {
   return allowed.has(single) ? [single] : [];
 }
 
+/**
+ * Keep the visible country answer (`location`) and the saved
+ * `preferredCountries` array in sync on the questionnaire. Saving only
+ * `location` used to leave an older preferred-country array in place, so a
+ * student who changed their choice to the UAE could still be matched against
+ * the countries they had picked before.
+ */
+export function applyPreferredCountries(
+  profile: StudentProfile,
+  countries: string[],
+): StudentProfile {
+  const clean = [...new Set(
+    (Array.isArray(countries) ? countries : [])
+      .map((country) => String(country ?? '').trim())
+      .filter((country) => Boolean(country) && !/^open to suggestions$/i.test(country) && !/^other/i.test(country)),
+  )];
+  return {
+    ...profile,
+    preferredCountries: clean,
+    location: clean.length > 0 ? clean.join(', ') : 'Open to suggestions',
+  };
+}
+
 export function applyPriorities(profile: StudentProfile, priorities: string[]): StudentProfile {
   const allowed = new Set(QUESTIONNAIRE_PRIORITIES.map((item) => item.value));
   const clean = priorities.filter((value, index) => allowed.has(value) && priorities.indexOf(value) === index);

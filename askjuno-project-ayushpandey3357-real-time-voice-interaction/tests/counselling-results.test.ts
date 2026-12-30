@@ -245,16 +245,18 @@ test('global university ranking returns three disjoint best, preferred and globa
   assert.ok(sections.global.every((card) => !card.countryPreferred));
 });
 
-test('university-ranking priority returns one ranking-ordered list for the complete set', () => {
+test('university-ranking priority keeps preferred countries separate and preserves rank order', () => {
   const colleges = [
-    university({ id: 'portal-1', name: 'Rank Forty', ranking: '#40', annualFees: 10000 }),
-    university({ id: 'portal-2', name: 'No Rank Listed', ranking: undefined, annualFees: 9000 }),
-    university({ id: 'portal-3', name: 'Rank Three', ranking: '#3', annualFees: 60000 }),
-    university({ id: 'portal-4', name: 'Rank Twelve', ranking: '#12', annualFees: 30000 }),
-    university({ id: 'portal-5', name: 'Invalid Rank', ranking: 'N/A', annualFees: 5000 }),
+    university({ id: 'portal-1', name: 'Rank Forty Canada', country: 'Canada', ranking: '#40', annualFees: 10000 }),
+    university({ id: 'portal-2', name: 'Unranked Canada', country: 'Canada', ranking: undefined, annualFees: 9000 }),
+    university({ id: 'portal-3', name: 'Rank Three Canada', country: 'Canada', ranking: '#3', annualFees: 60000 }),
+    university({ id: 'portal-4', name: 'Rank One Australia', country: 'Australia', ranking: '#1', annualFees: 30000 }),
+    university({ id: 'portal-5', name: 'Rank Two New Zealand', country: 'New Zealand', ranking: '#2', annualFees: 5000 }),
   ];
   const profile: StudentProfile = {
     ...PROFILE,
+    location: 'Canada',
+    preferredCountries: ['Canada'],
     countryPriorities: ['Better university rankings'],
     profileFitAnswers: { ...PROFILE.profileFitAnswers!, priorities: 'Better university rankings' },
   };
@@ -264,16 +266,211 @@ test('university-ranking priority returns one ranking-ordered list for the compl
   assert.equal(sections.rankingPriority, true);
   assert.deepEqual(
     sections.ranked.map((card) => card.college.id),
-    ['portal-3', 'portal-4', 'portal-1', 'portal-5', 'portal-2'],
+    ['portal-4', 'portal-5', 'portal-3', 'portal-1', 'portal-2'],
     'ranked records come first in ascending rank; unranked records keep relevance order at the end',
   );
   assert.deepEqual(
-    sections.bestMatches.map((card) => card.college.id),
-    sections.ranked.map((card) => card.college.id),
-    'the whole eligible set is one page list so ranking order is not broken by sections',
+    [...sections.bestMatches, ...sections.preferred].map((card) => card.college.id),
+    ['portal-3', 'portal-1', 'portal-2'],
+    'preferred-country results keep the ranking order across the shortlist sections',
   );
+  assert.ok(
+    [...sections.bestMatches, ...sections.preferred].every((card) => card.college.country === 'Canada'),
+    'the preferred-country shortlist contains only the selected country',
+  );
+  assert.deepEqual(
+    sections.global.map((card) => card.college.id),
+    ['portal-4', 'portal-5'],
+    'worldwide records stay in the global list in ranking order',
+  );
+});
+
+test('a UAE preference shows only UAE universities in the shortlist', () => {
+  const colleges = [
+    university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' }),
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+    university({ id: 'portal-au-1', name: 'University of Melbourne', country: 'Australia' }),
+    university({ id: 'portal-uae-2', name: 'BITS Pilani, Dubai', country: 'United Arab Emirates' }),
+  ];
+  const profile: StudentProfile = {
+    ...PROFILE,
+    location: 'United Arab Emirates',
+    preferredCountries: ['United Arab Emirates'],
+  };
+  const cards = buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []);
+  const sections = rankUniversityRecommendations(cards, profile);
+  const shortlist = [...sections.bestMatches, ...sections.preferred];
+
+  assert.deepEqual(sections.preferredCountries, ['uae']);
+  assert.ok(shortlist.length > 0);
+  assert.ok(shortlist.every((card) => card.college.country === 'United Arab Emirates'));
+  assert.deepEqual(
+    sections.global.map((card) => card.college.country).sort(),
+    ['Australia', 'New Zealand'],
+    'New Zealand and Australia are kept in the separately labelled global list',
+  );
+  assert.equal(
+    new Set([...shortlist, ...sections.global].map((card) => card.college.id)).size,
+    colleges.length,
+    'every loaded university still appears exactly once',
+  );
+});
+
+test('the country filter is dynamic for Australia and New Zealand', () => {
+  const colleges = [
+    university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' }),
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+    university({ id: 'portal-au-1', name: 'University of Melbourne', country: 'Australia' }),
+  ];
+  for (const country of ['Australia', 'New Zealand']) {
+    const profile: StudentProfile = { ...PROFILE, location: country, preferredCountries: [country] };
+    const sections = rankUniversityRecommendations(
+      buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []),
+      profile,
+    );
+    const shortlist = [...sections.bestMatches, ...sections.preferred];
+    assert.ok(shortlist.length > 0, `${country} should have a shortlist card`);
+    assert.ok(shortlist.every((card) => card.college.country === country));
+    assert.ok(sections.global.every((card) => card.college.country !== country));
+  }
+});
+
+test('multiple selected countries are all included and no other country leaks in', () => {
+  const colleges = [
+    university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' }),
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+    university({ id: 'portal-au-1', name: 'University of Melbourne', country: 'Australia' }),
+  ];
+  const profile: StudentProfile = {
+    ...PROFILE,
+    location: 'United Arab Emirates, Australia',
+    preferredCountries: ['United Arab Emirates', 'Australia'],
+  };
+  const sections = rankUniversityRecommendations(
+    buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []),
+    profile,
+  );
+  const shortlistCountries = [...new Set(
+    [...sections.bestMatches, ...sections.preferred].map((card) => card.college.country),
+  )].sort();
+  assert.deepEqual(shortlistCountries, ['Australia', 'United Arab Emirates']);
+  assert.deepEqual(sections.global.map((card) => card.college.country), ['New Zealand']);
+});
+
+test('a selected country with no match shows an empty shortlist, not unrelated countries', () => {
+  const colleges = [
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+    university({ id: 'portal-au-1', name: 'University of Melbourne', country: 'Australia' }),
+  ];
+  const profile: StudentProfile = {
+    ...PROFILE,
+    location: 'United Arab Emirates',
+    preferredCountries: ['United Arab Emirates'],
+  };
+  const sections = rankUniversityRecommendations(
+    buildUniversityCards(colleges, profile, { CAD: 61, INR: 1 }, []),
+    profile,
+  );
+
+  assert.equal(sections.bestMatches.length, 0, 'no unrelated university may fill the shortlist');
   assert.equal(sections.preferred.length, 0);
-  assert.equal(sections.global.length, 0);
+  assert.deepEqual(
+    sections.global.map((card) => card.college.country).sort(),
+    ['Australia', 'New Zealand'],
+    'the worldwide options stay in their own section',
+  );
+});
+
+test('changing the selected country discards the previous shortlist', () => {
+  const colleges = [
+    university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' }),
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+    university({ id: 'portal-au-1', name: 'University of Melbourne', country: 'Australia' }),
+  ];
+  const oldProfile: StudentProfile = {
+    ...PROFILE,
+    location: 'New Zealand, Australia',
+    preferredCountries: ['New Zealand', 'Australia'],
+  };
+  const oldSections = rankUniversityRecommendations(
+    buildUniversityCards(colleges, oldProfile, { CAD: 61, INR: 1 }, []),
+    oldProfile,
+  );
+  assert.ok(oldSections.bestMatches.every((card) => card.college.country !== 'United Arab Emirates'));
+
+  const newProfile: StudentProfile = {
+    ...PROFILE,
+    location: 'United Arab Emirates',
+    // A stale array from an earlier plan must not override the visible answer.
+    preferredCountries: ['New Zealand', 'Australia'],
+  };
+  const cards = buildUniversityCards(colleges, newProfile, { CAD: 61, INR: 1 }, []);
+  const sections = rankUniversityRecommendations(cards, newProfile);
+  const shortlist = [...sections.bestMatches, ...sections.preferred];
+
+  assert.deepEqual(sections.preferredCountries, ['uae']);
+  assert.ok(shortlist.length > 0);
+  assert.ok(shortlist.every((card) => card.college.country === 'United Arab Emirates'));
+  assert.ok(sections.global.every((card) => card.college.country !== 'United Arab Emirates'));
+});
+
+test('UAE aliases resolve to the same country before filtering', () => {
+  const college = university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' });
+  const other = university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' });
+  for (const alias of ['UAE', 'uae', 'United Arab Emirates', 'united-arab-emirates']) {
+    const profile: StudentProfile = { ...PROFILE, location: alias, preferredCountries: [alias] };
+    const sections = rankUniversityRecommendations(
+      buildUniversityCards([college, other], profile, { CAD: 61, INR: 1 }, []),
+      profile,
+    );
+    assert.deepEqual(sections.preferredCountries, ['uae'], alias);
+    assert.deepEqual(
+      [...sections.bestMatches, ...sections.preferred].map((card) => card.college.id),
+      ['portal-uae-1'],
+      alias,
+    );
+    assert.deepEqual(sections.global.map((card) => card.college.id), ['portal-nz-1'], alias);
+  }
+});
+
+test('India and Both plans are not narrowed to an Abroad preferred-country list', () => {
+  const colleges = [
+    university({ id: 'portal-in-1', name: 'Delhi Management Institute', country: 'India' }),
+    university({ id: 'portal-uae-1', name: 'Abu Dhabi University', country: 'United Arab Emirates' }),
+    university({ id: 'portal-nz-1', name: 'Auckland University of Technology', country: 'New Zealand' }),
+  ];
+  const indiaProfile: StudentProfile = {
+    ...PROFILE,
+    destination: 'India',
+    location: 'West',
+    preferredCountries: [],
+  };
+  const india = rankUniversityRecommendations(
+    buildUniversityCards(colleges, indiaProfile, { CAD: 61, INR: 1 }, []),
+    indiaProfile,
+  );
+  assert.equal(india.preferredShortlist, false);
+  assert.deepEqual(india.preferredCountries, [], 'an India region is not a preferred country');
+  assert.ok(
+    [...india.bestMatches, ...india.preferred, ...india.global]
+      .some((card) => card.college.country === 'India'),
+  );
+
+  const bothProfile: StudentProfile = {
+    ...PROFILE,
+    destination: 'Both',
+    location: 'United Arab Emirates',
+    preferredCountries: ['United Arab Emirates'],
+  };
+  const both = rankUniversityRecommendations(
+    buildUniversityCards(colleges, bothProfile, { CAD: 61, INR: 1 }, []),
+    bothProfile,
+  );
+  assert.equal(both.preferredShortlist, false, 'Both still includes India');
+  assert.ok(
+    [...both.bestMatches, ...both.global].some((card) => card.college.country === 'India'),
+    'India must not disappear from a Both plan',
+  );
 });
 
 test('one preferred country and no preferred-country restriction stay distinct', () => {

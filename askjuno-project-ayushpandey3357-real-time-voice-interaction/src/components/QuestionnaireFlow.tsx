@@ -35,6 +35,7 @@ import {
   QUESTIONNAIRE_PAGES,
   QUESTIONNAIRE_PRIORITIES,
   allowedPriorities,
+  applyPreferredCountries,
   applyPriorities,
   budgetCurrencySymbol,
   changeQuestionnaireLevel,
@@ -1253,7 +1254,7 @@ export function QuestionnaireFlow({
                   <button
                     type="button"
                     aria-pressed={selectedCountries.length === 0}
-                    onClick={() => setProfile((current) => ({ ...current, location: 'Open to suggestions' }))}
+                    onClick={() => setProfile((current) => applyPreferredCountries(current, []))}
                     className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                       selectedCountries.length === 0
                         ? 'border-indigo-600 bg-indigo-600 text-white'
@@ -1273,10 +1274,7 @@ export function QuestionnaireFlow({
                           const next = active
                             ? selectedCountries.filter((name) => name !== country)
                             : [...selectedCountries, country];
-                          setProfile((current) => ({
-                            ...current,
-                            location: next.length ? next.join(', ') : 'Open to suggestions',
-                          }));
+                          setProfile((current) => applyPreferredCountries(current, next));
                         }}
                         className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                           active

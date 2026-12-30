@@ -114,14 +114,29 @@ function matchTone(collegeRec: ReturnType<typeof scoreCollege>): MatchTone {
 }
 
 function preferredCountryValues(profile: StudentProfile): string[] {
+  // An India destination uses regions (North, West, ...), not preferred
+  // countries, and a "Both" plan intentionally includes India alongside the
+  // international choices. Only an Abroad plan has a preferred-country list
+  // that can restrict the shortlist without hiding India.
+  if (profile.destination === 'India') return [];
   const chosen = Array.isArray(profile.preferredCountries)
     ? profile.preferredCountries.map((country) => String(country || '').trim()).filter(Boolean)
     : [];
-  const fallback = String(profile.location || '')
+  const locationText = String(profile.location || '').trim();
+  const fallback = locationText
     .split(',')
     .map((country) => country.trim())
     .filter((country) => Boolean(country) && !/^open to suggestions$/i.test(country) && !/^other/i.test(country));
-  const values = chosen.length > 0 ? chosen : fallback;
+  // `location` is the answer the student can see and edit. Prefer it whenever
+  // it names countries so a new selection cannot be overridden by an older
+  // `preferredCountries` array saved by a previous plan. "Open to suggestions"
+  // is an explicit no-preference answer and must not fall back to stale chips.
+  // Only legacy profiles that kept the array without a location use the array.
+  const values = /^open to suggestions$/i.test(locationText)
+    ? []
+    : fallback.length > 0
+      ? fallback
+      : chosen;
   return [...new Set(values.map((country) => canonicalScholarshipCountry(country)).filter(Boolean))];
 }
 
@@ -222,7 +237,10 @@ export function buildUniversityCards(
 }
 
 export interface UniversityRecommendationSections {
-  /** Highest-ranked records across every supported country. */
+  /**
+   * Highest-ranked records. For an Abroad plan with selected countries this is
+   * restricted to those countries; otherwise it covers every loaded country.
+   */
   bestMatches: UniversityCardModel[];
   /** Preferred-country records not already in Best Matches. */
   preferred: UniversityCardModel[];
@@ -234,6 +252,8 @@ export interface UniversityRecommendationSections {
   countries: string[];
   /** True when the profile asked for university rankings first. */
   rankingPriority: boolean;
+  /** True when the shortlist is restricted to the selected Abroad countries. */
+  preferredShortlist: boolean;
 }
 
 /**
@@ -280,21 +300,40 @@ export function rankUniversityRecommendations(
   // split, not a recommendation cap: best + preferred + global covers every
   // unique university exactly once, and each section has progressive Load more.
   //
-  // With the ranking priority the whole eligible set is one ranking-ordered
-  // list. Splitting it into preferred/global groups would break that order, so
-  // the page keeps every card in Best Matches and lets Load more walk the list.
-  const bestLimit = rankingPriority
-    ? ranked.length
-    : Math.max(1, Math.ceil(ranked.length / 2));
-  const bestMatches = ranked.slice(0, bestLimit);
+  // When the student selected preferred countries, Best Matches is drawn only
+  // from those countries. A worldwide record must never appear in the shortlist
+  // just because it has a better rank or score; worldwide records stay in the
+  // separately labelled global list below. This remains true when the student
+  // chose the university-ranking priority: the ranking order is preserved
+  // inside each group instead of collapsing the groups into one worldwide list.
+  const preferredCountries = preferredCountryValues(profile);
+  const hasPreferredCountries = preferredCountries.length > 0;
+  // A "Both" plan keeps India in the worldwide list; only an Abroad plan uses
+  // the selected countries as the shortlist boundary.
+  const restrictToPreferred = hasPreferredCountries && profile.destination === 'Abroad';
+  const preferredRanked = restrictToPreferred
+    ? ranked.filter((card) => card.countryPreferred)
+    : [];
+  const bestLimit = restrictToPreferred
+    ? Math.max(1, Math.ceil(preferredRanked.length / 2))
+    : rankingPriority
+      ? ranked.length
+      : Math.max(1, Math.ceil(ranked.length / 2));
+  const bestMatches = restrictToPreferred
+    ? preferredRanked.slice(0, bestLimit)
+    : ranked.slice(0, bestLimit);
   const shown = new Set(bestMatches.map((card) => card.college.id));
-  const preferred = rankingPriority
-    ? []
-    : ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
+  const preferred = restrictToPreferred
+    ? preferredRanked.filter((card) => !shown.has(card.college.id))
+    : rankingPriority
+      ? []
+      : ranked.filter((card) => card.countryPreferred && !shown.has(card.college.id));
   for (const card of preferred) shown.add(card.college.id);
-  const global = rankingPriority
-    ? []
-    : ranked.filter((card) => !card.countryPreferred && !shown.has(card.college.id));
+  const global = restrictToPreferred
+    ? ranked.filter((card) => !card.countryPreferred)
+    : rankingPriority
+      ? []
+      : ranked.filter((card) => !card.countryPreferred && !shown.has(card.college.id));
   const countries = [...new Set(
     ranked.map((card) => String(card.college.country || '').trim()).filter(Boolean),
   )].sort((a, b) => a.localeCompare(b));
@@ -304,9 +343,10 @@ export function rankUniversityRecommendations(
     preferred,
     global,
     ranked,
-    preferredCountries: preferredCountryValues(profile),
+    preferredCountries,
     countries,
     rankingPriority,
+    preferredShortlist: restrictToPreferred,
   };
 }
 
@@ -511,15 +551,13 @@ function destinationFit(scholarship: Scholarship, profile: StudentProfile): 'mat
 function preferredCountryFit(scholarship: Scholarship, profile: StudentProfile): CountryFit {
   const slug = canonicalScholarshipCountry(scholarship.countrySlug);
   if (!slug) return 'unknown';
-  const preferred = (Array.isArray(profile.preferredCountries) ? profile.preferredCountries : [])
-    .map((country) => canonicalScholarshipCountry(country))
-    .filter(Boolean);
+  const preferred = preferredCountryValues(profile);
   if (preferred.length === 0) return 'unknown';
   return preferred.includes(slug) ? 'match' : 'other';
 }
 
 function countryNote(fit: CountryFit, label: string, profile: StudentProfile): string {
-  if (fit === 'match') return `In your preferred countries (${profile.preferredCountries?.length || 1} selected).`;
+  if (fit === 'match') return `In your preferred countries (${preferredCountryValues(profile).length || 1} selected).`;
   if (fit === 'other') return `Listed for ${label}, outside your preferred countries — confirm it still fits.`;
   return 'This listing does not name a destination country — confirm where the award can be used.';
 }

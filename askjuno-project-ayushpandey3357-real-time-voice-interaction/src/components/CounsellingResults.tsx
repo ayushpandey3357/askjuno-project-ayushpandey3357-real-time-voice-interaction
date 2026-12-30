@@ -533,6 +533,11 @@ export function CounsellingResults({
 
   const preferredCards = universitySections.preferred;
   const globalCards = universitySections.global;
+  const hasPreferredCountries = universitySections.preferredCountries.length > 0;
+  const shortlistsPreferredOnly = universitySections.preferredShortlist;
+  const preferredCountryLabels = universitySections.preferredCountries
+    .map((country) => country.toUpperCase())
+    .join(', ');
   const renderAlreadyShown = (cards: UniversityCardModel[], label: string) => (
     <div className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2">
       <p className="text-xs text-neutral-500">{label}</p>
@@ -722,104 +727,103 @@ export function CounsellingResults({
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-neutral-800">
-                    {universitySections.rankingPriority
-                      ? 'Best Matches by University Ranking'
-                      : bestMatchesHeading(catalogueIncomplete)}
+                    {shortlistsPreferredOnly
+                      ? (universitySections.rankingPriority
+                        ? 'Best Matches in Your Preferred Countries by University Ranking'
+                        : 'Best Matches in Your Preferred Countries')
+                      : (universitySections.rankingPriority
+                        ? 'Best Matches by University Ranking'
+                        : bestMatchesHeading(catalogueIncomplete))}
                   </h3>
                   <p className="text-[11px] text-neutral-500">
-                    {universitySections.rankingPriority
-                      ? `Ordered by the live published university ranking (best first) across ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'}. Universities without a usable ranking follow the ranked list.`
-                      : catalogueIncomplete
-                        ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
-                        : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
+                    {shortlistsPreferredOnly
+                      ? universitySections.rankingPriority
+                        ? `Ordered by the live published university ranking (best first) within ${preferredCountryLabels}. Universities without a usable ranking follow the ranked list. Worldwide options outside your selected countries are listed separately below.`
+                        : `Top ranked within ${preferredCountryLabels} by course and specialisation fit, published eligibility, budget, scholarship signals and intake availability. Worldwide options outside your selected countries are listed separately below.`
+                      : universitySections.rankingPriority
+                        ? `Ordered by the live published university ranking (best first) across ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'}. Universities without a usable ranking follow the ranked list.`
+                        : catalogueIncomplete
+                          ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
+                          : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                   Showing {shownBest.length} of {universitySections.bestMatches.length}
                 </span>
               </div>
-              {renderUniversityCards(shownBest)}
-              {remainingBest > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-neutral-500">
-                    {universitySections.rankingPriority
-                      ? 'Load more to continue down the ranking order.'
-                      : 'Load more to see the rest of the ranked highlight list.'}
-                  </p>
-                  <Button
-                    variant="secondary"
-                    onClick={() => setVisibleBest((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, universitySections.bestMatches.length))}
-                  >
-                    Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingBest)} more
-                  </Button>
-                </div>
+              {shortlistsPreferredOnly && universitySections.bestMatches.length === 0 ? (
+                <p role="status" className="rounded-xl border border-dashed border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  No university in {preferredCountryLabels} matches this level and course in the loaded records.
+                  Universities from other countries were not substituted here; worldwide options are listed separately below.
+                </p>
+              ) : (
+                <>
+                  {renderUniversityCards(shownBest)}
+                  {remainingBest > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-neutral-500">
+                        {universitySections.rankingPriority
+                          ? 'Load more to continue down the ranking order.'
+                          : 'Load more to see the rest of the ranked highlight list.'}
+                      </p>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setVisibleBest((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, universitySections.bestMatches.length))}
+                      >
+                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingBest)} more
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
-            {!universitySections.rankingPriority && (
+            {hasPreferredCountries && preferredCards.length > 0 && (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-end justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold text-neutral-800">Universities in Your Preferred Countries</h3>
+                    <h3 className="text-sm font-semibold text-neutral-800">More Universities in Your Preferred Countries</h3>
                     <p className="text-[11px] text-neutral-500">
-                      {universitySections.preferredCountries.length > 0
-                        ? `Matches in ${universitySections.preferredCountries.map((country) => country.toUpperCase()).join(', ')}, shown separately from the worldwide list.`
-                        : 'No preferred countries were selected, so there is no separate preferred-country list.'}
+                      Additional matches in {preferredCountryLabels}, excluding records already in Best Matches.
                     </p>
                   </div>
-                  {preferredCards.length > 0 && (
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                      {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
-                    </span>
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
+                  </span>
+                </div>
+                {renderUniversityCards(shownPreferred)}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-neutral-500">
+                    Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
+                  </p>
+                  {remainingPreferred > 0 && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
+                    >
+                      Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
+                    </Button>
                   )}
                 </div>
-                {preferredCards.length === 0 ? (
-                  bestPreferredCards.length > 0 ? (
-                    renderAlreadyShown(
-                      bestPreferredCards,
-                      'Your preferred-country matches are already highlighted in Best Matches above.',
-                    )
-                  ) : (
-                    <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
-                      {universitySections.preferredCountries.length > 0
-                        ? 'No loaded university matches your preferred countries for this level and course; the global options below cover every other country.'
-                        : 'Add preferred countries to see a dedicated list; all loaded universities are ranked above and below.'}
-                    </p>
-                  )
-                ) : (
-                  <>
-                    <p className="text-[11px] text-neutral-400">Additional preferred-country matches, excluding records already in Best Matches.</p>
-                    {renderUniversityCards(shownPreferred)}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-neutral-500">
-                        Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
-                      </p>
-                      {remainingPreferred > 0 && (
-                        <Button
-                          variant="secondary"
-                          onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
-                        >
-                          Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
-                        </Button>
-                      )}
-                    </div>
-                    {bestPreferredCards.length > 0 && (
-                      <p className="text-[11px] text-neutral-400">
-                        {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
-                      </p>
-                    )}
-                  </>
+                {bestPreferredCards.length > 0 && (
+                  <p className="text-[11px] text-neutral-400">
+                    {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
+                  </p>
                 )}
               </div>
             )}
 
-            {!universitySections.rankingPriority && (
+            {(hasPreferredCountries || !universitySections.rankingPriority) && (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-end justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold text-neutral-800">More Global Options</h3>
+                    <h3 className="text-sm font-semibold text-neutral-800">
+                      {shortlistsPreferredOnly ? 'Worldwide Options Outside Your Preferred Countries' : 'More Global Options'}
+                    </h3>
                     <p className="text-[11px] text-neutral-500">
-                      Additional universities outside your preferred countries, excluding records already in Best Matches.
+                      {shortlistsPreferredOnly
+                        ? 'Universities in other countries, kept separate from your preferred-country shortlist.'
+                        : 'Additional universities outside your preferred countries, excluding records already in Best Matches.'}
                     </p>
                   </div>
                   {globalCards.length > 0 && (
@@ -836,7 +840,9 @@ export function CounsellingResults({
                     )
                   ) : (
                     <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
-                      No additional global records are available for this profile.
+                      {shortlistsPreferredOnly
+                        ? 'All loaded records are in your preferred countries, so there are no additional worldwide options.'
+                        : 'No additional global records are available for this profile.'}
                     </p>
                   )
                 ) : (

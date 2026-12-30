@@ -5,6 +5,7 @@ import {
   QUESTIONNAIRE_PAGES,
   QUESTIONNAIRE_PRIORITIES,
   allowedPriorities,
+  applyPreferredCountries,
   applyPriorities,
   buildQuestionnaireSummary,
   changeQuestionnaireLevel,
@@ -56,6 +57,26 @@ test('page 1 validates student and parent details plus destination', () => {
 
   const readyParent = profile({ parentName: 'Ravi', parentRelationship: 'Father', destination: 'India' });
   assert.deepEqual(validateQuestionnairePage('student', readyParent, { role: 'parent' }), []);
+});
+
+test('changing the questionnaire country keeps the visible answer and saved array in sync', () => {
+  const stale = profile({
+    destination: 'Abroad',
+    location: 'New Zealand, Australia',
+    preferredCountries: ['New Zealand', 'Australia'],
+  });
+
+  const uae = applyPreferredCountries(stale, ['United Arab Emirates']);
+  assert.equal(uae.location, 'United Arab Emirates');
+  assert.deepEqual(uae.preferredCountries, ['United Arab Emirates']);
+
+  const multiple = applyPreferredCountries(uae, ['United Arab Emirates', 'Australia']);
+  assert.equal(multiple.location, 'United Arab Emirates, Australia');
+  assert.deepEqual(multiple.preferredCountries, ['United Arab Emirates', 'Australia']);
+
+  const open = applyPreferredCountries(multiple, []);
+  assert.equal(open.location, 'Open to suggestions');
+  assert.deepEqual(open.preferredCountries, [], 'Open to suggestions clears the old chips');
 });
 
 test('page 2 validates course and education level', () => {
