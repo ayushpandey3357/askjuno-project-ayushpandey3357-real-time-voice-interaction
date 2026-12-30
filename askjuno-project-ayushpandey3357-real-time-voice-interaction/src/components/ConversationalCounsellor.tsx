@@ -17,11 +17,11 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  ChevronDown,
   GraduationCap,
   Pencil,
   RotateCcw,
   Sparkles,
-  Wallet,
 } from 'lucide-react';
 import { AnswerPanel } from './CounsellingAnswerPanel';
 import { CounsellingResults } from './CounsellingResults';
@@ -231,6 +231,9 @@ export function ConversationalCounsellor({
   const [fxStatus, setFxStatus] = useState<'loading' | 'ready' | 'unavailable'>(() => (getLiveFxRates() ? 'ready' : 'loading'));
   const [budgetCurrency, setBudgetCurrency] = useState(() => boot.profile.budgetCurrency || 'INR');
   const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
+  const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
+    () => new Set(['About you', 'Study plans']),
+  );
   const chatRef = useRef<HTMLDivElement | null>(null);
   const accountSnapshotRef = useRef<AccountState | null>(null);
   const latestStateRef = useRef<CounsellingPersistedState | null>(null);
@@ -757,6 +760,15 @@ export function ConversationalCounsellor({
   }, [messages]);
   const stepById = useMemo(() => new Map(plan.map((step) => [step.id, step])), [plan]);
 
+  const toggleSummarySection = useCallback((title: string) => {
+    setExpandedSummarySections((previous) => {
+      const next = new Set(previous);
+      if (next.has(title)) next.delete(title);
+      else next.add(title);
+      return next;
+    });
+  }, []);
+
   return (
     <div className="mx-auto max-w-7xl">
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
@@ -1016,50 +1028,86 @@ export function ConversationalCounsellor({
           className="min-w-0 self-start lg:sticky lg:top-4"
         >
           <Card className="p-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
-                <p className="mt-0.5 text-xs text-neutral-500">Updates as you answer. Edit any earlier answer.</p>
-              </div>
+            <div>
+              <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
+              <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
             </div>
-            <div className="mt-3 space-y-4">
-              {summary.map((section) => (
-                <section key={section.title}>
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">{section.title}</h3>
-                  <dl className="mt-1.5 space-y-1.5">
-                    {section.rows.length === 0 && (
-                      <p className="text-xs text-neutral-400">Not collected yet.</p>
-                    )}
-                    {section.rows.map((row) => (
-                      <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg px-1 py-0.5 hover:bg-neutral-50">
-                        <div className="min-w-0">
-                          <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                          <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                        </div>
-                        {row.stepId && (
-                          <button
-                            type="button"
-                            onClick={() => beginEdit(row.stepId!)}
-                            className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-white hover:text-indigo-600"
-                            aria-label={`Edit ${row.label}`}
-                          >
-                            <Pencil className="size-3" />
-                          </button>
+            <div className="mt-3 divide-y divide-neutral-100 border-y border-neutral-100">
+              {summary.map((section) => {
+                const expanded = expandedSummarySections.has(section.title);
+                const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                return (
+                  <section key={section.title}>
+                    <h3>
+                      <button
+                        type="button"
+                        onClick={() => toggleSummarySection(section.title)}
+                        aria-expanded={expanded}
+                        aria-controls={contentId}
+                        className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                      >
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                          {section.title}
+                        </span>
+                        <ChevronDown
+                          className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </h3>
+                    <div id={contentId} hidden={!expanded} className="pb-2">
+                      <dl className="space-y-1.5 px-1">
+                        {section.rows.length === 0 && (
+                          <p className="text-xs text-neutral-400">Not collected yet.</p>
                         )}
-                      </div>
-                    ))}
-                  </dl>
-                </section>
-              ))}
-            </div>
-            <div className="mt-4 rounded-xl bg-indigo-50/70 p-3 text-[11px] leading-relaxed text-indigo-900">
-              <p className="flex items-center gap-1.5 font-semibold">
-                <Wallet className="size-3.5" /> How matching works
-              </p>
-              <p className="mt-1">
-                Universities come from MeetUniversity and scholarships from the Scholarship Engine. Ask Juno compares
-                their published fields with your profile and shows missing information as unavailable.
-              </p>
+                        {section.rows.map((row) => (
+                          <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
+                            <div className="min-w-0">
+                              <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                              <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                            </div>
+                            {row.stepId && (
+                              <button
+                                type="button"
+                                onClick={() => beginEdit(row.stepId!)}
+                                className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                                aria-label={`Edit ${row.label}`}
+                              >
+                                <Pencil className="size-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  </section>
+                );
+              })}
+              <section>
+                <h3>
+                  <button
+                    type="button"
+                    onClick={() => toggleSummarySection('How matching works')}
+                    aria-expanded={expandedSummarySections.has('How matching works')}
+                    aria-controls="plan-summary-how-matching-works"
+                    className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                      How matching works
+                    </span>
+                    <ChevronDown
+                      className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </h3>
+                <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
+                  <div className="space-y-1.5 px-1 text-[11px] leading-relaxed text-neutral-600">
+                    <p>Universities come from MeetUniversity and scholarships from the Scholarship Engine.</p>
+                    <p>Ask Juno compares their published fields with your profile and shows missing information as unavailable.</p>
+                  </div>
+                </div>
+              </section>
             </div>
             {planComplete && (
               <a
