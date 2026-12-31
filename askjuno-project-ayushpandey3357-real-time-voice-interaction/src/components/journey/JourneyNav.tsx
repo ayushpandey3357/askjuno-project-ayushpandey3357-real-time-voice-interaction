@@ -42,9 +42,17 @@ export function JourneyNav({
   completedStages: number;
 }) {
   // On a phone the strip scrolls horizontally; keep the active stage in view.
+  // Only the strip's own scrollLeft is adjusted — `scrollIntoView` would also
+  // scroll the page vertically when the nav sits above the fold.
   const currentRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    currentRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const node = currentRef.current;
+    const strip = node?.closest('ol');
+    if (!node || !strip || strip.scrollWidth <= strip.clientWidth) return;
+    const stripBox = strip.getBoundingClientRect();
+    const nodeBox = node.getBoundingClientRect();
+    const delta = nodeBox.left - stripBox.left - (stripBox.width - nodeBox.width) / 2;
+    strip.scrollTo({ left: Math.max(0, strip.scrollLeft + delta), behavior: 'smooth' });
   }, [tab]);
 
   return (

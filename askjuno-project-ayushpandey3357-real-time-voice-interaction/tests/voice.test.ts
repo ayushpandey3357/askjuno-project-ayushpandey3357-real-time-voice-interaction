@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchSpokenChoice, matchSpokenChoices } from '../src/lib/voice.ts';
+import { matchExactChoice, matchSpokenChoice, matchSpokenChoices } from '../src/lib/voice.ts';
 
 const destinations = [
   { label: 'India', value: 'India' },
@@ -31,4 +31,17 @@ test('returns all distinct choices for a multi-select answer', () => {
 
 test('does not guess when a transcript names multiple equally relevant choices', () => {
   assert.equal(matchSpokenChoice('India or abroad', destinations), null);
+});
+
+test('an option said or typed verbatim wins over the phrase matcher', () => {
+  const countries = [
+    { label: 'India', value: 'India' },
+    { label: 'Abroad', value: 'Abroad' },
+    { label: 'Both India and abroad', value: 'Both India and abroad' },
+  ];
+  // The phrase matcher reads this as ambiguous (it also contains "India" and
+  // "abroad"); the exact match is the answer the student means.
+  assert.equal(matchSpokenChoice('both india and abroad', countries), null);
+  assert.deepEqual(matchExactChoice('both india and abroad', countries), countries[2]);
+  assert.equal(matchExactChoice('both india and abroad in 2027', countries), null);
 });

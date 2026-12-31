@@ -132,7 +132,13 @@ test('the chat renders the active question, its selectable options and progress'
     const summaryPosition = html.indexOf('Your plan so far');
     const counsellingPosition = html.indexOf('Your admission plan, one question at a time');
     assert.ok(summaryPosition >= 0 && summaryPosition < counsellingPosition, 'summary panel precedes counselling panel in the document');
-    assert.match(html, /lg:grid-cols-\[20rem_minmax\(0,1fr\)\]/);
+    assert.match(html, /lg:grid-cols-\[17rem_minmax\(0,1fr\)\] xl:grid-cols-\[18\.5rem_minmax\(0,1fr\)\]/);
+    // The summary rail is an accordion that starts collapsed: the header button
+    // owns the toggle and the body is revealed by the grid-rows animation.
+    assert.match(html, /<button type="button" aria-expanded="false" aria-controls="plan-summary-body"/);
+    assert.match(html, /id="plan-summary-body"/);
+    assert.match(html, /grid-rows-\[0fr\]/);
+    assert.match(html, /\d+ of \d+ answered/);
     assert.match(html, /Where would you like to study\?/);
     assert.match(html, /Both India and abroad/);
     assert.match(html, /Your plan so far/);
@@ -142,6 +148,85 @@ test('the chat renders the active question, its selectable options and progress'
     assert.match(html, /Universities come from MeetUniversity and scholarships from the Scholarship Engine\./);
     assert.match(html, /Ask Juno compares their published fields with your profile and shows missing information as unavailable\./);
     assert.doesNotMatch(html, /University data comes from MeetUniversity/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
+test('the composer carries typed and spoken answers on one conversation', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile: emptyCounsellingProfile(),
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      { id: 2, role: 'juno', text: 'Where would you like to study?', step: 'flow:destination' },
+    ],
+    completed: false,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    // One composer, inside the conversation card and after the transcript.
+    assert.match(html, /<form aria-label="Message Juno"/);
+    assert.match(html, /id="juno-composer-input"/);
+    assert.match(html, /placeholder="Talk with Juno\.\.\."/);
+    assert.ok(
+      html.indexOf('Message Juno') > html.indexOf('Where would you like to study?'),
+      'the composer sits below the transcript',
+    );
+    // The microphone is the shared voice session, idle on first paint.
+    assert.match(html, /aria-label="Start voice input" aria-pressed="false"/);
+    // Conversation mode menu (Discovery / Full Plan), closed until opened.
+    assert.match(html, /aria-label="Conversation mode: Discovery\. Change mode" aria-haspopup="menu" aria-expanded="false"/);
+    assert.match(html, /Discovery mode/);
+    assert.match(html, /aria-label="More conversation actions" aria-haspopup="menu" aria-expanded="false"/);
+    assert.doesNotMatch(html, /role="menuitemradio"/, 'menus start closed');
+    // The send control only appears once there is text to send.
+    assert.doesNotMatch(html, /aria-label="Send message"/);
+    // The old stand-alone voice card is gone — its behaviour moved into the composer.
+    assert.doesNotMatch(html, /Voice and text share your journey/);
+    // The conversation viewport is a fixed, self-scrolling region: a growing
+    // panel used to lengthen the page and move the composer on every answer.
+    assert.match(html, /h-\[21rem\] flex-col gap-5 overflow-y-auto overscroll-y-contain p-5 sm:h-\[24rem\] lg:h-\[26rem\]/);
+    assert.doesNotMatch(html, /max-h-\[560px\]/, 'the transcript must not grow with the conversation');
   } finally {
     if (original === undefined) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

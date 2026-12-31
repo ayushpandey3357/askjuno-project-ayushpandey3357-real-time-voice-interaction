@@ -18,6 +18,7 @@ import {
   Bot,
   CheckCircle2,
   ChevronDown,
+  ClipboardList,
   GraduationCap,
   Pencil,
   RotateCcw,
@@ -25,7 +26,6 @@ import {
 } from 'lucide-react';
 import { AnswerPanel } from './CounsellingAnswerPanel';
 import { CounsellingResults } from './CounsellingResults';
-import { VoiceAssistant } from './VoiceAssistant';
 import { Button, Card } from './ui';
 import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
@@ -36,7 +36,7 @@ import {
   UNKNOWN_REQUIREMENTS,
   type ProgrammeRequirements,
 } from '../lib/onboardingEngine';
-import { matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
+import { matchExactChoice, matchSpokenChoice, matchSpokenChoices } from '../lib/voice';
 import { buildChatPreferencesUpdate, buildChatProfileUpdate } from '../lib/profilePersistence';
 import { getCompletedJourneySteps, getNextJourneyStep } from '../lib/journey';
 import { normalizeCountryLookupItems } from '../lib/questionnaire';
@@ -103,10 +103,14 @@ import { StageTwoEvaluate } from './journey/StageTwoEvaluate';
 import { StageThreePlan } from './journey/StageThreePlan';
 import type { DocumentLibraryState } from './journey/DocumentChecklist';
 import { PendingActionDialog, type PendingActionContent } from './journey/primitives';
+import { ChatComposer } from './journey/ChatComposer';
+import { useVoiceSession } from '../lib/useVoiceSession';
 import type { AudienceRole } from '../lib/roles';
 import { HOW_MATCHING_WORKS } from '../lib/provenance';
 
 const SUMMARY_STEP = 'flow:summary';
+/** Id of the collapsible body of the "Your plan so far" rail. */
+const SUMMARY_BODY_ID = 'plan-summary-body';
 const WELCOME_STEP = 'flow:welcome';
 
 interface StoredGuestCollections {
@@ -294,11 +298,28 @@ export function ConversationalCounsellor({
   const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
     () => new Set(['About you', 'Study plans']),
   );
+  // The whole "Your plan so far" rail starts collapsed so the counselling panel
+  // keeps the focus; the sections inside keep their own accordion state.
+  const [summaryOpen, setSummaryOpen] = useState(false);
   const chatRef = useRef<HTMLDivElement | null>(null);
+  // Scrolling is contained in the transcript. The page itself must never move
+  // when an answer is submitted and the next question appears, so the transcript
+  // only follows the newest turn while the reader is already at its bottom, and
+  // the window scroll position is restored if the browser moves it.
+  const followTranscriptRef = useRef(true);
+  const pageScrollBeforeAnswerRef = useRef<number | null>(null);
+  const ignoreTranscriptScrollUntilRef = useRef(0);
   const accountSnapshotRef = useRef<AccountState | null>(null);
   const latestStateRef = useRef<CounsellingPersistedState | null>(null);
   const accountStateRef = useRef(accountState);
   accountStateRef.current = accountState;
+
+  /** True while the reader is at (or within a few pixels of) the newest turn. */
+  const transcriptIsAtBottom = useCallback(() => {
+    const node = chatRef.current;
+    if (!node) return true;
+    return node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+  }, []);
 
   const ctx = useMemo<CounsellingContext>(() => ({
     role,
@@ -478,10 +499,64 @@ export function ConversationalCounsellor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStep, profile, ctx, plan]);
 
-  // Scroll to the newest turn.
+  /**
+   * Follow the newest turn *inside the transcript only*, and only when the
+   * reader was at the bottom of the conversation. Someone reviewing an earlier
+   * answer keeps their place, and the document never scrolls.
+   */
   useEffect(() => {
     const node = chatRef.current;
-    if (node) node.scrollTo?.({ top: node.scrollHeight, behavior: 'smooth' });
+    if (!node || !followTranscriptRef.current) return;
+    const active = document.activeElement;
+    // A control from the previous question that is still focused would make the
+    // browser scroll it into view on its own, so hand focus to the new turn —
+    // without scrolling — before positioning the transcript.
+    const focusWasInside = !active || active === document.body || node.contains(active);
+    const currentTurn = node.querySelector<HTMLElement>('[data-current-question="true"]');
+    if (focusWasInside && currentTurn && active !== currentTurn && !currentTurn.contains(active)) {
+      currentTurn.focus({ preventScroll: true });
+    }
+    const follow = () => {
+      if (!followTranscriptRef.current) return;
+      ignoreTranscriptScrollUntilRef.current = performance.now() + 600;
+      node.scrollTo?.({ top: node.scrollHeight, behavior: 'smooth' });
+    };
+    // The answer and the next question can land in separate commits, so follow
+    // again once the new turn has been laid out. Only the transcript moves.
+    follow();
+    const frame = window.requestAnimationFrame(follow);
+    const timer = window.setTimeout(follow, 90);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [messages.length]);
+
+  const handleTranscriptScroll = useCallback(() => {
+    // Ignore the frames produced by the automatic follow above: they are not the
+    // reader scrolling away.
+    if (performance.now() < ignoreTranscriptScrollUntilRef.current) return;
+    followTranscriptRef.current = transcriptIsAtBottom();
+  }, [transcriptIsAtBottom]);
+
+  // Undo any involuntary page movement caused by the answer that was just
+  // submitted (focus leaving an unmounted control, scroll anchoring, or a
+  // browser scrolling the body while the transcript re-renders).
+  useEffect(() => {
+    const target = pageScrollBeforeAnswerRef.current;
+    if (target === null) return;
+    pageScrollBeforeAnswerRef.current = null;
+    const restore = () => {
+      if (Math.abs(window.scrollY - target) > 1) {
+        window.scrollTo({ top: target, left: window.scrollX });
+      }
+    };
+    const frame = window.requestAnimationFrame(restore);
+    const timer = window.setTimeout(restore, 60);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [messages.length]);
 
   // ---- Persistence snapshot ----
@@ -600,6 +675,10 @@ export function ConversationalCounsellor({
     const display = step.answerText(result.profile) || input.value || (input.skipped ? 'Skip for now' : '');
     const nextStepAfterAnswer = nextStepInPlan(planBuilder(result.profile, ctx), result.profile);
     const continueBranch = wasEditing || branchingAfterEdit;
+    // Remember where the page was before the transcript changes, so an
+    // involuntary jump can be undone once the next question has rendered.
+    pageScrollBeforeAnswerRef.current = window.scrollY;
+    followTranscriptRef.current = transcriptIsAtBottom();
     setAnswerError('');
     setEditingStepId(null);
     setProfile(result.profile);
@@ -631,7 +710,7 @@ export function ConversationalCounsellor({
       return next;
     });
     return true;
-  }, [activeStep, profile, ctx, editingStepId, branchingAfterEdit, planBuilder]);
+  }, [activeStep, profile, ctx, editingStepId, branchingAfterEdit, planBuilder, transcriptIsAtBottom]);
 
   const changeJourneyVariant = useCallback((next: CounsellingJourneyVariant) => {
     setJourneyVariant((current) => {
@@ -646,36 +725,69 @@ export function ConversationalCounsellor({
     setAnswerError('');
   }, []);
 
-  const onVoiceTranscript = useCallback((transcript: string): boolean => {
-    if (!activeStep) return false;
+  // One resolver for every way an answer can arrive. Voice transcripts and the
+  // composer's typed messages both run through here and then through `answer`,
+  // which writes to the same profile, transcript and journey progress.
+  const resolveAnswerText = useCallback((transcript: string): { ok: boolean; error: string } => {
+    if (!activeStep) return { ok: false, error: '' };
     const options = activeStep.options ?? [];
     if (activeStep.kind === 'single' && options.length > 0) {
-      const match = matchSpokenChoice(transcript, options);
-      if (match) return answer({ value: match.value });
-      if (activeStep.allowCustom) return answer({ value: transcript });
-      setAnswerError('I could not match that to one of the choices. Pick an option or type your answer.');
-      return false;
+      const match = matchExactChoice(transcript, options) ?? matchSpokenChoice(transcript, options);
+      if (match) return { ok: answer({ value: match.value }), error: '' };
+      if (activeStep.allowCustom) return { ok: answer({ value: transcript }), error: '' };
+      return {
+        ok: false,
+        error: 'I could not match that to one of the choices. Pick an option or type your answer.',
+      };
     }
     if (activeStep.kind === 'multi') {
-      const matches = matchSpokenChoices(transcript, options);
+      const exact = matchExactChoice(transcript, options);
+      const matches = exact ? [exact] : matchSpokenChoices(transcript, options);
       if (matches.length > 0) {
         const values = matches.map((match) => match.value);
-        return answer({ values, value: values.join(', ') });
+        return { ok: answer({ values, value: values.join(', ') }), error: '' };
       }
-      if (activeStep.allowCustom) return answer({ value: transcript });
-      setAnswerError('I could not match that to the choices shown. Select them below or type your answer.');
-      return false;
+      if (activeStep.allowCustom) return { ok: answer({ value: transcript }), error: '' };
+      return {
+        ok: false,
+        error: 'I could not match that to the choices shown. Select them below or type your answer.',
+      };
     }
     if (activeStep.kind === 'number') {
       const numeric = transcript.match(/-?\d[\d,.]*/);
-      if (!numeric) {
-        setAnswerError('Please say or type an amount.');
-        return false;
-      }
-      return answer({ value: numeric[0], currency: budgetCurrency });
+      if (!numeric) return { ok: false, error: 'Please say or type an amount.' };
+      return { ok: answer({ value: numeric[0], currency: budgetCurrency }), error: '' };
     }
-    return answer({ value: transcript });
+    return { ok: answer({ value: transcript }), error: '' };
   }, [activeStep, answer, budgetCurrency]);
+
+  /** Shared entry point for spoken transcripts and typed composer messages. */
+  const applyConversationText = useCallback((text: string): boolean => {
+    const transcript = text.trim();
+    if (!transcript) return false;
+    const result = resolveAnswerText(transcript);
+    if (!result.ok) {
+      // The active question's answer panel shows this error inline, and the
+      // typed text stays in the composer so it can be corrected.
+      const message = result.error || 'That answer could not be saved. Check the question above and try again.';
+      setAnswerError(message);
+      return false;
+    }
+    setAnswerError('');
+    return true;
+  }, [resolveAnswerText]);
+
+  const voice = useVoiceSession({
+    latestMessage: activeQuestion ? { id: activeQuestion.id, text: activeQuestion.text } : null,
+    onTranscript: applyConversationText,
+  });
+
+  const openPlanSummary = useCallback(() => {
+    setSummaryOpen(true);
+    const heading = document.getElementById('plan-summary-heading');
+    heading?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    heading?.querySelector('button')?.focus({ preventScroll: true });
+  }, []);
 
   const beginEdit = useCallback((stepId: string) => {
     if (editingStepId === stepId) return;
@@ -885,6 +997,8 @@ export function ConversationalCounsellor({
     };
   }, [mode, user]);
 
+  const toggleSummaryPanel = useCallback(() => setSummaryOpen((open) => !open), []);
+
   const toggleSummarySection = useCallback((title: string) => {
     setExpandedSummarySections((previous) => {
       const next = new Set(previous);
@@ -948,106 +1062,140 @@ export function ConversationalCounsellor({
 
       {(!threeStage || journeyTab === 'discover') && (
       <>
-      <div className="grid items-start gap-5 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[22rem_minmax(0,1fr)]">
+      <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[18.5rem_minmax(0,1fr)]">
         {/* Plan summary panel — left column */}
         <aside
           aria-labelledby="plan-summary-heading"
-          className="min-w-0 self-start lg:sticky lg:top-4"
+          className="min-w-0 w-full max-w-md self-start lg:max-w-none lg:sticky lg:top-4"
         >
-          <Card className="p-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
-            <div>
-              <h2 id="plan-summary-heading" className="text-sm font-semibold text-neutral-800">Your plan so far</h2>
-              <p className="mt-0.5 text-xs text-neutral-500">Edit any earlier answer.</p>
-            </div>
-            <div className="mt-3 divide-y divide-neutral-100 border-y border-neutral-100">
-              {summary.map((section) => {
-                const expanded = expandedSummarySections.has(section.title);
-                const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-                return (
-                  <section key={section.title}>
-                    <h3>
-                      <button
-                        type="button"
-                        onClick={() => toggleSummarySection(section.title)}
-                        aria-expanded={expanded}
-                        aria-controls={contentId}
-                        className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                      >
-                        <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                          {section.title}
-                        </span>
-                        <ChevronDown
-                          className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </h3>
-                    <div id={contentId} hidden={!expanded} className="pb-2">
-                      <dl className="space-y-1.5 px-1">
-                        {section.rows.length === 0 && (
-                          <p className="text-xs text-neutral-400">Not collected yet.</p>
-                        )}
-                        {section.rows.map((row) => (
-                          <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
-                            <div className="min-w-0">
-                              <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                              <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                            </div>
-                            {row.stepId && (
-                              <button
-                                type="button"
-                                onClick={() => beginEdit(row.stepId!)}
-                                className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
-                                  row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
-                                }`}
-                                aria-label={`Edit ${row.label}`}
-                              >
-                                <Pencil className="size-3" />
-                                {row.stepId === 'flow:countries' && <span>Edit</span>}
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  </section>
-                );
-              })}
-              <section>
-                <h3>
-                  <button
-                    type="button"
-                    onClick={() => toggleSummarySection('How matching works')}
-                    aria-expanded={expandedSummarySections.has('How matching works')}
-                    aria-controls="plan-summary-how-matching-works"
-                    className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                  >
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                      How matching works
-                    </span>
-                    <ChevronDown
-                      className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </h3>
-                <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
-                  <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
-                    {HOW_MATCHING_WORKS.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
-              </section>
-            </div>
-            {planComplete && (
-              <a
-                href="#counselling-results"
-                className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          {/* `p-0!` because Card ships `p-5` and both utilities appear in the
+              stylesheet; the important flag keeps the accordion edge-to-edge. */}
+          <Card className="overflow-hidden p-0!">
+            <h2 id="plan-summary-heading" className="m-0">
+              <button
+                type="button"
+                onClick={toggleSummaryPanel}
+                aria-expanded={summaryOpen}
+                aria-controls={SUMMARY_BODY_ID}
+                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300"
               >
-                <GraduationCap className="size-3.5" /> View recommendations
-              </a>
-            )}
+                <ClipboardList className="size-4 shrink-0 text-indigo-500" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-neutral-800">Your plan so far</span>
+                  <span className="block text-[11px] text-neutral-500">
+                    {progress.answered} of {progress.total} answered
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`size-4 shrink-0 text-neutral-400 transition-transform duration-200 ${
+                    summaryOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            </h2>
+            <div
+              id={SUMMARY_BODY_ID}
+              inert={!summaryOpen}
+              className={`grid transition-[grid-template-rows] duration-200 ease-out ${
+                summaryOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+              }`}
+            >
+              <div className="min-h-0 overflow-hidden">
+                <div className="border-t border-neutral-100 px-3.5 pb-3 pt-2.5 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-contain">
+                  <p className="px-1 text-[11px] text-neutral-500">Edit any earlier answer.</p>
+                  <div className="mt-2 divide-y divide-neutral-100">
+                    {summary.map((section) => {
+                      const expanded = expandedSummarySections.has(section.title);
+                      const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                      return (
+                        <section key={section.title}>
+                          <h3>
+                            <button
+                              type="button"
+                              onClick={() => toggleSummarySection(section.title)}
+                              aria-expanded={expanded}
+                              aria-controls={contentId}
+                              className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                            >
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                                {section.title}
+                              </span>
+                              <ChevronDown
+                                className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          </h3>
+                          <div id={contentId} hidden={!expanded} className="pb-2">
+                            <dl className="space-y-1.5 px-1">
+                              {section.rows.length === 0 && (
+                                <p className="text-xs text-neutral-400">Not collected yet.</p>
+                              )}
+                              {section.rows.map((row) => (
+                                <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
+                                  <div className="min-w-0">
+                                    <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                                    <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                                  </div>
+                                  {row.stepId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => beginEdit(row.stepId!)}
+                                      className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
+                                        row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
+                                      }`}
+                                      aria-label={`Edit ${row.label}`}
+                                    >
+                                      <Pencil className="size-3" />
+                                      {row.stepId === 'flow:countries' && <span>Edit</span>}
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </dl>
+                          </div>
+                        </section>
+                      );
+                    })}
+                    <section>
+                      <h3>
+                        <button
+                          type="button"
+                          onClick={() => toggleSummarySection('How matching works')}
+                          aria-expanded={expandedSummarySections.has('How matching works')}
+                          aria-controls="plan-summary-how-matching-works"
+                          className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                        >
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                            How matching works
+                          </span>
+                          <ChevronDown
+                            className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </h3>
+                      <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
+                        <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
+                          {HOW_MATCHING_WORKS.map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </section>
+                  </div>
+                  {planComplete && (
+                    <a
+                      href="#counselling-results"
+                      className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      <GraduationCap className="size-3.5" /> View recommendations
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
           </Card>
         </aside>
 
@@ -1212,15 +1360,13 @@ export function ConversationalCounsellor({
             </div>
           </Card>
 
-          <VoiceAssistant
-            latestMessage={activeQuestion ? { id: activeQuestion.id, text: activeQuestion.text } : null}
-            onTranscript={onVoiceTranscript}
-          />
-
-          {/* Chat transcript */}
+          {/* Chat transcript + composer: one conversation for typing and speaking */}
+          <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
           <div
             ref={chatRef}
-            className="smooth-scroll flex max-h-[620px] min-h-[360px] flex-col gap-5 overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5"
+            onScroll={handleTranscriptScroll}
+            data-transcript="conversation"
+            className="smooth-scroll flex h-[21rem] flex-col gap-5 overflow-y-auto overscroll-y-contain p-5 sm:h-[24rem] lg:h-[26rem]"
             aria-live="polite"
           >
             {messages
@@ -1236,7 +1382,9 @@ export function ConversationalCounsellor({
               return (
                 <div
                   key={message.id}
-                  className={`flex gap-3 animate-rise ${message.role === 'user' ? 'flex-row-reverse' : ''}`}
+                  data-current-question={current ? 'true' : undefined}
+                  tabIndex={current ? -1 : undefined}
+                  className={`flex gap-3 animate-rise outline-none ${message.role === 'user' ? 'flex-row-reverse' : ''}`}
                 >
                   <div
                     className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-semibold ${
@@ -1321,6 +1469,24 @@ export function ConversationalCounsellor({
                 </div>
               );
             })}
+          </div>
+
+            <ChatComposer
+              mode={journeyVariant}
+              onModeChange={changeJourneyVariant}
+              showModeMenu={stageOneJourneyEnabled()}
+              voice={voice}
+              onSubmit={applyConversationText}
+              onEditEarlierAnswer={openPlanSummary}
+              onStartOver={startOver}
+              placeholder="Talk with Juno..."
+              disabled={!activeStep}
+              disabledHint={
+                planComplete
+                  ? 'Your plan is complete — review your recommendations below.'
+                  : 'Juno is preparing the next question…'
+              }
+            />
           </div>
 
           {/* Bottom actions */}
