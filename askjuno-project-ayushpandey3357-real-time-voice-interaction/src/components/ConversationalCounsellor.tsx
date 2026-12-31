@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ClipboardList,
   GraduationCap,
+  MessagesSquare,
   Pencil,
   RotateCcw,
   Sparkles,
@@ -111,6 +112,8 @@ import { HOW_MATCHING_WORKS } from '../lib/provenance';
 const SUMMARY_STEP = 'flow:summary';
 /** Id of the collapsible body of the "Your plan so far" rail. */
 const SUMMARY_BODY_ID = 'plan-summary-body';
+/** Id of the collapsible transcript once the plan is ready. */
+const CONVERSATION_BODY_ID = 'counselling-conversation-body';
 const WELCOME_STEP = 'flow:welcome';
 
 interface StoredGuestCollections {
@@ -281,7 +284,6 @@ export function ConversationalCounsellor({
   const [fxRates, setFxRates] = useState<Record<string, number> | null>(() => getLiveFxRates());
   const [fxStatus, setFxStatus] = useState<'loading' | 'ready' | 'unavailable'>(() => (getLiveFxRates() ? 'ready' : 'loading'));
   const [budgetCurrency, setBudgetCurrency] = useState(() => boot.profile.budgetCurrency || 'INR');
-  const [pendingRole, setPendingRole] = useState<AudienceRole | null>(null);
   // Stage 1 (Discover) is the default journey; the flag can remove it entirely,
   // and the switch below lets anyone continue in the full counselling plan.
   const [journeyVariant, setJourneyVariant] = useState<CounsellingJourneyVariant>(() => resolveJourneyVariant());
@@ -346,6 +348,17 @@ export function ConversationalCounsellor({
   // stale summary above it must not survive while the plan is incomplete.
   const planComplete = activeStep === null;
   const progressDisplay = counsellingProgressDisplay(progress, { complete: planComplete, editing: Boolean(editingStepId) });
+
+  // Once the plan is ready the transcript folds into "Your conversation" so the
+  // results sit directly under the header. It starts collapsed every time the
+  // journey reaches the completed state and is never unmounted, so no message,
+  // edit affordance or scroll position is lost while toggling it.
+  const [conversationOpen, setConversationOpen] = useState(false);
+  const planWasCompleteRef = useRef(planComplete);
+  useEffect(() => {
+    if (planComplete && !planWasCompleteRef.current) setConversationOpen(false);
+    planWasCompleteRef.current = planComplete;
+  }, [planComplete]);
 
   const activeQuestion = useMemo(() => {
     if (!activeStep) return null;
@@ -998,6 +1011,7 @@ export function ConversationalCounsellor({
   }, [mode, user]);
 
   const toggleSummaryPanel = useCallback(() => setSummaryOpen((open) => !open), []);
+  const toggleConversation = useCallback(() => setConversationOpen((open) => !open), []);
 
   const toggleSummarySection = useCallback((title: string) => {
     setExpandedSummarySections((previous) => {
@@ -1094,164 +1108,114 @@ export function ConversationalCounsellor({
                 />
               </button>
             </h2>
+            {/* Collapsed state removes the body from layout entirely (`hidden`
+                maps to display:none) so the closed accordion is exactly one header
+                row in every browser — no clipped-but-laid-out content, no gap. */}
             <div
               id={SUMMARY_BODY_ID}
-              inert={!summaryOpen}
-              className={`grid transition-[grid-template-rows] duration-200 ease-out ${
-                summaryOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
-              }`}
+              hidden={!summaryOpen}
+              className="border-t border-neutral-100 px-3.5 pb-3 pt-2.5 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-contain"
             >
-              <div className="min-h-0 overflow-hidden">
-                <div className="border-t border-neutral-100 px-3.5 pb-3 pt-2.5 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-contain">
-                  <p className="px-1 text-[11px] text-neutral-500">Edit any earlier answer.</p>
-                  <div className="mt-2 divide-y divide-neutral-100">
-                    {summary.map((section) => {
-                      const expanded = expandedSummarySections.has(section.title);
-                      const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-                      return (
-                        <section key={section.title}>
-                          <h3>
-                            <button
-                              type="button"
-                              onClick={() => toggleSummarySection(section.title)}
-                              aria-expanded={expanded}
-                              aria-controls={contentId}
-                              className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                            >
-                              <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                                {section.title}
-                              </span>
-                              <ChevronDown
-                                className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </h3>
-                          <div id={contentId} hidden={!expanded} className="pb-2">
-                            <dl className="space-y-1.5 px-1">
-                              {section.rows.length === 0 && (
-                                <p className="text-xs text-neutral-400">Not collected yet.</p>
-                              )}
-                              {section.rows.map((row) => (
-                                <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
-                                  <div className="min-w-0">
-                                    <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                                    <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                                  </div>
-                                  {row.stepId && (
-                                    <button
-                                      type="button"
-                                      onClick={() => beginEdit(row.stepId!)}
-                                      className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
-                                        row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
-                                      }`}
-                                      aria-label={`Edit ${row.label}`}
-                                    >
-                                      <Pencil className="size-3" />
-                                      {row.stepId === 'flow:countries' && <span>Edit</span>}
-                                    </button>
-                                  )}
-                                </div>
-                              ))}
-                            </dl>
-                          </div>
-                        </section>
-                      );
-                    })}
-                    <section>
+              <p className="px-1 text-[11px] text-neutral-500">Edit any earlier answer.</p>
+              <div className="mt-2 divide-y divide-neutral-100">
+                {summary.map((section) => {
+                  const expanded = expandedSummarySections.has(section.title);
+                  const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                  return (
+                    <section key={section.title}>
                       <h3>
                         <button
                           type="button"
-                          onClick={() => toggleSummarySection('How matching works')}
-                          aria-expanded={expandedSummarySections.has('How matching works')}
-                          aria-controls="plan-summary-how-matching-works"
+                          onClick={() => toggleSummarySection(section.title)}
+                          aria-expanded={expanded}
+                          aria-controls={contentId}
                           className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
                         >
                           <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                            How matching works
+                            {section.title}
                           </span>
                           <ChevronDown
-                            className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
+                            className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
                             aria-hidden="true"
                           />
                         </button>
                       </h3>
-                      <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
-                        <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
-                          {HOW_MATCHING_WORKS.map((line) => (
-                            <li key={line}>{line}</li>
+                      <div id={contentId} hidden={!expanded} className="pb-2">
+                        <dl className="space-y-1.5 px-1">
+                          {section.rows.length === 0 && (
+                            <p className="text-xs text-neutral-400">Not collected yet.</p>
+                          )}
+                          {section.rows.map((row) => (
+                            <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
+                              <div className="min-w-0">
+                                <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                                <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
+                              </div>
+                              {row.stepId && (
+                                <button
+                                  type="button"
+                                  onClick={() => beginEdit(row.stepId!)}
+                                  className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
+                                    row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
+                                  }`}
+                                  aria-label={`Edit ${row.label}`}
+                                >
+                                  <Pencil className="size-3" />
+                                  {row.stepId === 'flow:countries' && <span>Edit</span>}
+                                </button>
+                              )}
+                            </div>
                           ))}
-                        </ul>
+                        </dl>
                       </div>
                     </section>
-                  </div>
-                  {planComplete && (
-                    <a
-                      href="#counselling-results"
-                      className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  );
+                })}
+                <section>
+                  <h3>
+                    <button
+                      type="button"
+                      onClick={() => toggleSummarySection('How matching works')}
+                      aria-expanded={expandedSummarySections.has('How matching works')}
+                      aria-controls="plan-summary-how-matching-works"
+                      className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
                     >
-                      <GraduationCap className="size-3.5" /> View recommendations
-                    </a>
-                  )}
-                </div>
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                        How matching works
+                      </span>
+                      <ChevronDown
+                        className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </h3>
+                  <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
+                    <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
+                      {HOW_MATCHING_WORKS.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </section>
               </div>
+              {planComplete && (
+                <a
+                  href="#counselling-results"
+                  className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                >
+                  <GraduationCap className="size-3.5" /> View recommendations
+                </a>
+              )}
             </div>
           </Card>
         </aside>
 
-        <section aria-labelledby="counselling-main-heading" className="min-w-0 space-y-4">
+        <section aria-label="Ask Juno counselling" className="min-w-0 space-y-4">
           {/* Main counselling panel */}
           <header>
             <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
               <Sparkles className="size-3.5" /> Ask Juno counselling
             </p>
-            <h1
-              id="counselling-main-heading"
-              className="mt-1 max-w-3xl font-serif text-3xl leading-tight text-neutral-900 sm:text-4xl"
-            >
-              Your admission plan, one question at a time
-            </h1>
-            <p className="mt-2 max-w-2xl text-sm text-neutral-600">
-              Tell Juno about your studies, preferences and budget in one conversation. The next question adapts to your
-              last answer, and every answer stays editable.
-            </p>
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-neutral-400">Viewing as</span>
-              <div
-                role="group"
-                aria-label="Student or parent perspective"
-                className="inline-grid w-[11.5rem] shrink-0 grid-cols-2 gap-1 rounded-full border border-neutral-200 bg-neutral-100 p-1 shadow-inner"
-              >
-                <button
-                  type="button"
-                  aria-pressed={role === 'student'}
-                  onClick={() => {
-                    if (role !== 'student') setPendingRole('student');
-                  }}
-                  className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
-                    role === 'student'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
-                  }`}
-                >
-                  Student
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={role === 'parent'}
-                  onClick={() => {
-                    if (role !== 'parent') setPendingRole('parent');
-                  }}
-                  className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
-                    role === 'parent'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
-                  }`}
-                >
-                  Parent
-                </button>
-              </div>
-            </div>
             {stageOneJourneyEnabled() && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-medium uppercase tracking-wide text-neutral-400">Journey</span>
@@ -1360,12 +1324,40 @@ export function ConversationalCounsellor({
             </div>
           </Card>
 
-          {/* Chat transcript + composer: one conversation for typing and speaking */}
+          {/* Chat transcript + composer: one conversation for typing and speaking.
+              Once the plan is ready the transcript folds into a compact
+              "Your conversation" accordion so the recommendations sit directly
+              under the header; the messages stay mounted either way. */}
           <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+          {planComplete && (
+            <h2 id="counselling-conversation-heading" className="m-0">
+              <button
+                type="button"
+                onClick={toggleConversation}
+                aria-expanded={conversationOpen}
+                aria-controls={CONVERSATION_BODY_ID}
+                className="flex w-full items-center gap-2.5 px-4 py-3 text-left transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300"
+              >
+                <MessagesSquare className="size-4 shrink-0 text-indigo-500" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-neutral-800">Your conversation</span>
+                  <span className="block text-[11px] text-neutral-500">All questions answered</span>
+                </span>
+                <ChevronDown
+                  className={`size-4 shrink-0 text-neutral-400 transition-transform duration-200 ${
+                    conversationOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            </h2>
+          )}
           <div
             ref={chatRef}
             onScroll={handleTranscriptScroll}
             data-transcript="conversation"
+            id={planComplete ? CONVERSATION_BODY_ID : undefined}
+            hidden={planComplete ? !conversationOpen : undefined}
             className="smooth-scroll flex h-[21rem] flex-col gap-5 overflow-y-auto overscroll-y-contain p-5 sm:h-[24rem] lg:h-[26rem]"
             aria-live="polite"
           >
@@ -1479,6 +1471,8 @@ export function ConversationalCounsellor({
               onSubmit={applyConversationText}
               onEditEarlierAnswer={openPlanSummary}
               onStartOver={startOver}
+              role={role}
+              onRoleChange={onRoleChange}
               placeholder="Talk with Juno..."
               disabled={!activeStep}
               disabledHint={
@@ -1591,44 +1585,6 @@ export function ConversationalCounsellor({
         onClose={() => setPendingAction(null)}
       />
 
-      {/* Role switch confirmation */}
-      {pendingRole && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-neutral-900/40 p-4" role="presentation">
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="counselling-role-title"
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h2 id="counselling-role-title" className="text-lg font-semibold text-neutral-800">
-              Switch to the {pendingRole} perspective?
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-neutral-600">
-              Your student's admissions profile and saved universities stay in place. Juno only asks for the extra
-              details needed from this perspective.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingRole(null)}
-                className="rounded-full border border-neutral-300 px-4 py-2 text-sm font-medium text-neutral-700"
-              >
-                Keep current role
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onRoleChange(pendingRole);
-                  setPendingRole(null);
-                }}
-                className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-              >
-                Continue as {pendingRole === 'parent' ? 'Parent' : 'Student'}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
     </div>
   );
 }

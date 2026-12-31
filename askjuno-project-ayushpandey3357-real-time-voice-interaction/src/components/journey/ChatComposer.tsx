@@ -17,22 +17,26 @@
 // ============================================================================
 
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ComponentType, KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import type { ComponentType, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
   Check,
   ClipboardList,
   Compass,
+  GraduationCap,
   Mic,
   MicOff,
   MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
+  Users,
   X,
 } from 'lucide-react';
 import type { VoiceSession } from '../../lib/useVoiceSession';
+import type { AudienceRole } from '../../lib/roles';
 
 export type ConversationMode = 'discover' | 'full';
 
@@ -59,6 +63,26 @@ const MODES: Array<{
   },
 ];
 
+const ROLES: Array<{
+  value: AudienceRole;
+  label: string;
+  description: string;
+  icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+}> = [
+  {
+    value: 'student',
+    label: 'Student',
+    description: 'Juno asks what the student needs to answer.',
+    icon: GraduationCap,
+  },
+  {
+    value: 'parent',
+    label: 'Parent',
+    description: 'Juno asks the extra details a parent provides.',
+    icon: Users,
+  },
+];
+
 export interface ChatComposerProps {
   /** Active conversation mode. */
   mode: ConversationMode;
@@ -72,6 +96,9 @@ export interface ChatComposerProps {
   /** Existing conversation actions exposed behind the "+" button. */
   onEditEarlierAnswer?: () => void;
   onStartOver?: () => void;
+  /** Current perspective; with `onRoleChange` the switch lives in the "+" menu. */
+  role?: AudienceRole;
+  onRoleChange?: (role: AudienceRole) => void;
   placeholder?: string;
   /** True when there is no question to answer (plan complete, or read-only). */
   disabled?: boolean;
@@ -90,21 +117,76 @@ interface MenuEntry {
   onSelect: () => void;
 }
 
-/** Keyboard-driven, dismissible menu used by both composer menus. */
-function ComposerMenu({
-  entries,
-  label,
-  onClose,
-  className = '',
-}: {
-  entries: MenuEntry[];
+/** One titled group of items inside a composer popover. */
+interface MenuSection {
+  id: string;
   label: string;
+  /** Radio sections mark the active item with a check and `menuitemradio`. */
+  radio?: boolean;
+  entries: MenuEntry[];
+}
+
+/** Keyboard-driven, dismissible menu used by both composer popovers.
+ *
+ * The panel is portalled to `document.body` and positioned against its trigger
+ * so the chat card's `overflow-hidden` can never clip it, and it grows upward
+ * from the composer with its own scroll area on short screens.
+ */
+function ComposerMenu({
+  sections,
+  label,
+  footer,
+  onClose,
+  anchorRef,
+  align = 'left',
+}: {
+  sections: MenuSection[];
+  label: string;
+  footer?: ReactNode;
   onClose: () => void;
-  className?: string;
+  anchorRef: RefObject<HTMLElement | null>;
+  align?: 'left' | 'right';
 }) {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const radio = entries.some((entry) => entry.checked !== undefined);
-  const labelId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<CSSProperties | null>(null);
+
+  // Measure the trigger and sit just above it, never taller than the room above.
+  useEffect(() => {
+    const place = () => {
+      const anchor = anchorRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(304, Math.max(240, window.innerWidth - 16));
+      const requested = align === 'right' ? rect.right - width : rect.left;
+      const left = Math.min(Math.max(8, requested), Math.max(8, window.innerWidth - width - 8));
+      setPosition({
+        left,
+        width,
+        bottom: window.innerHeight - rect.top + 8,
+        maxHeight: Math.max(180, rect.top - 16),
+      });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [anchorRef, align]);
+
+  // Opening a menu moves focus to the checked item (or the first one) so arrow
+  // keys, Tab and Escape work exactly as they do in the mode menu.
+  useEffect(() => {
+    const focusTimer = window.setTimeout(() => {
+      const panel = panelRef.current;
+      const checked = panel?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]');
+      const first = panel?.querySelector<HTMLButtonElement>('[role="menuitemradio"], [role="menuitem"]');
+      (checked ?? first)?.focus();
+    }, 0);
+    return () => window.clearTimeout(focusTimer);
+  }, []);
 
   const focusAt = (index: number) => {
     const items = itemRefs.current.filter((item): item is HTMLButtonElement => Boolean(item));
@@ -136,62 +218,93 @@ function ComposerMenu({
     }
   };
 
-  return (
+  const panel = (
     <div
-      className={`absolute bottom-full left-0 z-30 mb-2 w-[19rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-xl ${className}`}
+      ref={panelRef}
+      data-composer-menu=""
+      style={{ position: 'fixed', visibility: position ? 'visible' : 'hidden', ...position }}
+      className="z-40 flex flex-col rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-xl"
     >
-      <p id={labelId} className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
-        {label}
-      </p>
-      <div role="menu" aria-labelledby={labelId} onKeyDown={onMenuKeyDown}>
-        {entries.map((entry, index) => {
-          const Icon = entry.icon;
+      <div
+        role="menu"
+        aria-label={label}
+        onKeyDown={onMenuKeyDown}
+        className="min-h-0 overflow-y-auto overscroll-contain"
+      >
+        {sections.map((section, sectionIndex) => {
+          const radio = section.radio ?? section.entries.some((entry) => entry.checked !== undefined);
+          const offset = sections
+            .slice(0, sectionIndex)
+            .reduce((total, previous) => total + previous.entries.length, 0);
           return (
-            <button
-              key={entry.id}
-              ref={(node) => {
-                itemRefs.current[index] = node;
-              }}
-              type="button"
-              role={radio ? 'menuitemradio' : 'menuitem'}
-              aria-checked={radio ? Boolean(entry.checked) : undefined}
-              onClick={() => {
-                entry.onSelect();
-                onClose();
-              }}
-              className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-indigo-50/70 focus-visible:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 ${
-                entry.checked ? 'bg-indigo-50/60' : ''
-              }`}
-            >
-              <Icon className={`mt-0.5 size-4 shrink-0 ${entry.checked ? 'text-indigo-600' : 'text-neutral-400'}`} aria-hidden="true" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-neutral-800">{entry.label}</span>
-                  {entry.badge && (
-                    <span className="rounded-full bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-500">
-                      {entry.badge}
+            <div key={section.id} role="group" aria-label={section.label}>
+              {sectionIndex > 0 && <div className="mx-1 my-1 border-t border-neutral-100" aria-hidden="true" />}
+              <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+                {section.label}
+              </p>
+              {section.entries.map((entry, index) => {
+                const Icon = entry.icon;
+                return (
+                  <button
+                    key={entry.id}
+                    ref={(node) => {
+                      itemRefs.current[offset + index] = node;
+                    }}
+                    type="button"
+                    role={radio ? 'menuitemradio' : 'menuitem'}
+                    aria-checked={radio ? Boolean(entry.checked) : undefined}
+                    onClick={() => {
+                      entry.onSelect();
+                      onClose();
+                    }}
+                    className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-indigo-50/70 focus-visible:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 ${
+                      entry.checked ? 'bg-indigo-50/60' : ''
+                    }`}
+                  >
+                    <Icon
+                      className={`mt-0.5 size-4 shrink-0 ${entry.checked ? 'text-indigo-600' : 'text-neutral-400'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-neutral-800">{entry.label}</span>
+                        {entry.badge && (
+                          <span className="rounded-full bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-500">
+                            {entry.badge}
+                          </span>
+                        )}
+                      </span>
+                      {entry.description && (
+                        <span className="mt-0.5 block text-[11px] leading-relaxed text-neutral-500">
+                          {entry.description}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-                {entry.description && (
-                  <span className="mt-0.5 block text-[11px] leading-relaxed text-neutral-500">{entry.description}</span>
-                )}
-              </span>
-              {entry.checked !== undefined && (
-                <Check className={`mt-0.5 size-3.5 shrink-0 ${entry.checked ? 'text-indigo-600' : 'text-transparent'}`} aria-hidden="true" />
-              )}
-            </button>
+                    {entry.checked !== undefined && (
+                      <Check
+                        className={`mt-0.5 size-3.5 shrink-0 ${entry.checked ? 'text-indigo-600' : 'text-transparent'}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </div>
-      {radio && (
-        <p className="mt-1 border-t border-neutral-100 px-2.5 pb-1 pt-2 text-[10px] leading-relaxed text-neutral-400">
-          Conversation mode — separate from the Discover, Evaluate and Plan stages. Switching keeps every answer so far.
+      {footer && (
+        <p className="mt-1 shrink-0 border-t border-neutral-100 px-2.5 pb-1 pt-2 text-[10px] leading-relaxed text-neutral-400">
+          {footer}
         </p>
       )}
     </div>
   );
+
+  if (typeof document === 'undefined') return null;
+  return createPortal(panel, document.body);
 }
+
 
 export function ChatComposer({
   mode,
@@ -201,6 +314,8 @@ export function ChatComposer({
   onSubmit,
   onEditEarlierAnswer,
   onStartOver,
+  role,
+  onRoleChange,
   placeholder = 'Talk with Juno...',
   disabled = false,
   disabledHint,
@@ -233,8 +348,10 @@ export function ChatComposer({
     if (!modeMenuOpen && !actionMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      const insideMode = modeRootRef.current?.contains(target);
-      const insideAction = actionRootRef.current?.contains(target);
+      // The menus are portalled to the body, so they are matched by attribute.
+      const insideMenu = event.target instanceof Element && Boolean(event.target.closest('[data-composer-menu]'));
+      const insideMode = modeRootRef.current?.contains(target) || insideMenu;
+      const insideAction = actionRootRef.current?.contains(target) || insideMenu;
       if (!insideMode) setModeMenuOpen(false);
       if (!insideAction) setActionMenuOpen(false);
     };
@@ -242,15 +359,6 @@ export function ChatComposer({
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [modeMenuOpen, actionMenuOpen]);
 
-  useEffect(() => {
-    if (!modeMenuOpen) return;
-    const focusTimer = window.setTimeout(() => {
-      const checkedIndex = MODES.findIndex((item) => item.value === mode);
-      const items = modeRootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
-      items?.[checkedIndex >= 0 ? checkedIndex : 0]?.focus();
-    }, 0);
-    return () => window.clearTimeout(focusTimer);
-  }, [modeMenuOpen, mode]);
 
   const restoreModeFocus = () => {
     modeTriggerRef.current?.focus();
@@ -304,6 +412,30 @@ export function ChatComposer({
     onSelect: () => onModeChange(item.value),
   }));
 
+  const showRoleSection = Boolean(role && onRoleChange);
+  const roleEntries: MenuEntry[] = ROLES.map((item) => ({
+    id: `role-${item.value}`,
+    label: item.label,
+    description: item.description,
+    icon: item.icon,
+    checked: item.value === role,
+    // Re-picking the active perspective is a no-op, exactly like the old toggle.
+    onSelect: () => {
+      if (item.value !== role) onRoleChange?.(item.value);
+    },
+  }));
+
+  // The "+" popover keeps its existing conversation actions and gains the
+  // Student/Parent switch that used to live in its own row above the chat.
+  const actionSections: MenuSection[] = [
+    ...(showRoleSection
+      ? [{ id: 'role', label: 'Viewing as', radio: true, entries: roleEntries }]
+      : []),
+    ...(quickActions.length > 0
+      ? [{ id: 'actions', label: quickActions.length > 1 ? 'Conversation actions' : 'Conversation action', entries: quickActions }]
+      : []),
+  ];
+
   return (
     <form
       aria-label="Message Juno"
@@ -355,7 +487,7 @@ export function ChatComposer({
 
       {/* The composer pill */}
       <div className="flex items-end gap-0.5 rounded-[1.75rem] border border-neutral-200 bg-white p-1 shadow-sm transition focus-within:border-indigo-300 focus-within:shadow-md sm:gap-1 sm:p-1.5">
-        {quickActions.length > 0 && (
+        {actionSections.length > 0 && (
           <div className="relative" ref={actionRootRef}>
             <button
               ref={actionTriggerRef}
@@ -375,8 +507,14 @@ export function ChatComposer({
             </button>
             {actionMenuOpen && (
               <ComposerMenu
-                label="Conversation actions"
-                entries={quickActions}
+                label="Conversation actions and role"
+                anchorRef={actionTriggerRef}
+                sections={actionSections}
+                footer={
+                  showRoleSection
+                    ? 'Switching perspective keeps every answer you have given so far.'
+                    : undefined
+                }
                 onClose={() => {
                   setActionMenuOpen(false);
                   actionTriggerRef.current?.focus();
@@ -428,12 +566,14 @@ export function ChatComposer({
             {modeMenuOpen && (
               <ComposerMenu
                 label="Conversation mode"
-                entries={modeEntries}
+                anchorRef={modeTriggerRef}
+                align="right"
+                sections={[{ id: 'mode', label: 'Conversation mode', radio: true, entries: modeEntries }]}
+                footer="Conversation mode — separate from the Discover, Evaluate and Plan stages. Switching keeps every answer so far."
                 onClose={() => {
                   setModeMenuOpen(false);
                   restoreModeFocus();
                 }}
-                className="left-auto right-0"
               />
             )}
           </div>

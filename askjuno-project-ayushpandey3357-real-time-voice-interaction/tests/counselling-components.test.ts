@@ -54,35 +54,40 @@ function answer(profile: StudentProfile, stepId: string, input: { value: string;
   return result.ok ? result.profile : profile;
 }
 
+function fillStep(profile: StudentProfile, step: CounsellingStep): StudentProfile {
+  if (step.optional) return answer(profile, step.id, { value: '', skipped: true });
+  if (step.kind === 'number') return answer(profile, step.id, { value: '500000', currency: 'INR' });
+  if (step.kind === 'multi') {
+    const values = (step.options ?? []).map((option) => option.value).slice(0, 1);
+    return answer(profile, step.id, { values, value: values.join(', ') });
+  }
+  if (step.kind === 'single') {
+    const value = step.id === 'flow:destination' ? 'Abroad' : step.options?.[0]?.value ?? '';
+    return answer(profile, step.id, { value });
+  }
+  return answer(profile, step.id, { value: step.format === 'year' ? '2025' : step.format === 'score' ? '82%' : 'Sample answer' });
+}
+
 function profileAt(stepId: string): { profile: StudentProfile; step: CounsellingStep } {
   let profile = emptyCounsellingProfile();
   for (let guard = 0; guard < 100; guard += 1) {
     const step = getNextCounsellingStep(profile, CONTEXT);
     assert.ok(step, `expected to reach ${stepId}`);
     if (step!.id === stepId) return { profile, step: step! };
-    if (step!.optional) {
-      profile = answer(profile, step!.id, { value: '', skipped: true });
-      continue;
-    }
-    if (step!.kind === 'number') {
-      profile = answer(profile, step!.id, { value: '500000', currency: 'INR' });
-      continue;
-    }
-    if (step!.kind === 'multi') {
-      const values = (step!.options ?? []).map((option) => option.value).slice(0, 1);
-      profile = answer(profile, step!.id, { values, value: values.join(', ') });
-      continue;
-    }
-    if (step!.kind === 'single') {
-      const value = step!.id === 'flow:destination'
-        ? 'Abroad'
-        : step!.options?.[0]?.value ?? '';
-      profile = answer(profile, step!.id, { value });
-      continue;
-    }
-    profile = answer(profile, step!.id, { value: step!.format === 'year' ? '2025' : step!.format === 'score' ? '82%' : 'Sample answer' });
+    profile = fillStep(profile, step!);
   }
   throw new Error(`did not reach ${stepId}`);
+}
+
+/** Answers every remaining question so the journey reaches the Plan ready state. */
+function completedProfile(): StudentProfile {
+  let profile = emptyCounsellingProfile();
+  for (let guard = 0; guard < 200; guard += 1) {
+    const step = getNextCounsellingStep(profile, CONTEXT);
+    if (!step) return profile;
+    profile = fillStep(profile, step);
+  }
+  throw new Error('did not complete the counselling plan');
 }
 
 test('the chat renders the active question, its selectable options and progress', async () => {
@@ -128,26 +133,116 @@ test('the chat renders the active question, its selectable options and progress'
         }),
       ),
     );
-    assert.match(html, /Your admission plan, one question at a time/);
+    // The intro heading and its description were removed from the counselling
+    // panel; the panel is labelled by its eyebrow instead of a visible heading.
+    assert.doesNotMatch(html, /Your admission plan, one question at a time/);
+    assert.doesNotMatch(html, /Tell Juno about your studies, preferences and budget/);
+    assert.match(html, /<section aria-label="Ask Juno counselling" class="min-w-0 space-y-4">/);
     const summaryPosition = html.indexOf('Your plan so far');
-    const counsellingPosition = html.indexOf('Your admission plan, one question at a time');
+    const counsellingPosition = html.indexOf('Ask Juno counselling');
     assert.ok(summaryPosition >= 0 && summaryPosition < counsellingPosition, 'summary panel precedes counselling panel in the document');
     assert.match(html, /lg:grid-cols-\[17rem_minmax\(0,1fr\)\] xl:grid-cols-\[18\.5rem_minmax\(0,1fr\)\]/);
-    // The summary rail is an accordion that starts collapsed: the header button
-    // owns the toggle and the body is revealed by the grid-rows animation.
+    // The summary rail is an accordion that starts fully collapsed: the header
+    // button owns the toggle, and the body is `hidden` (display:none) so its
+    // sections, edit controls and spacing are removed from the layout entirely.
     assert.match(html, /<button type="button" aria-expanded="false" aria-controls="plan-summary-body"/);
-    assert.match(html, /id="plan-summary-body"/);
-    assert.match(html, /grid-rows-\[0fr\]/);
+    assert.match(html, /<div id="plan-summary-body" hidden=""/);
+    assert.doesNotMatch(html, /grid-rows-\[0fr\]/);
+    // The existing content is still rendered for the expanded state.
+    assert.match(html, /Edit any earlier answer\./);
+    assert.match(html, /How matching works/);
     assert.match(html, /\d+ of \d+ answered/);
     assert.match(html, /Where would you like to study\?/);
     assert.match(html, /Both India and abroad/);
     assert.match(html, /Your plan so far/);
     assert.match(html, /% complete/);
     assert.match(html, /Answers save automatically/);
-    assert.match(html, /inline-grid w-\[11\.5rem\] shrink-0 grid-cols-2/);
+    // The separate "Viewing as" Student/Parent toggle is gone: both the label
+    // and its group no longer render, and role switching lives in the "+" menu.
+    assert.doesNotMatch(html, /Viewing as<\/span>/);
+    assert.doesNotMatch(html, /aria-label="Student or parent perspective"/);
+    assert.doesNotMatch(html, /inline-grid w-\[11\.5rem\] shrink-0 grid-cols-2/);
+    assert.match(html, /aria-label="More conversation actions"/);
+    // The transcript is not folded while the plan is still open.
+    assert.doesNotMatch(html, /Your conversation/);
+    assert.doesNotMatch(html, /counselling-conversation-body/);
     assert.match(html, /Universities come from MeetUniversity and scholarships from the Scholarship Engine\./);
     assert.match(html, /Ask Juno compares their published fields with your profile and shows missing information as unavailable\./);
     assert.doesNotMatch(html, /University data comes from MeetUniversity/);
+  } finally {
+    if (original === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
+    if (originalWindow === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      delete (globalThis as any).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
+  }
+});
+
+test('a ready plan folds the transcript into a collapsed "Your conversation" accordion', async () => {
+  const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
+
+  const storage = memoryStorage();
+  saveCounsellingState({
+    version: 2,
+    mode: 'guest',
+    role: 'student',
+    profile: completedProfile(),
+    conversation: [
+      { id: 1, role: 'juno', text: 'Hi, I am Juno.' },
+      { id: 2, role: 'juno', text: 'Where would you like to study?', step: 'flow:destination' },
+      { id: 3, role: 'user', text: 'Abroad', step: 'flow:destination' },
+      { id: 4, role: 'juno', text: 'Your plan is ready.', step: 'flow:summary' },
+    ],
+    completed: true,
+    savedCollegeIds: [],
+    comparedCollegeIds: [],
+    recommendationIds: [],
+    updatedAt: Date.now(),
+  }, storage);
+  const original = globalThis.localStorage;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: { SpeechRecognition: undefined, webkitSpeechRecognition: undefined },
+    configurable: true,
+  });
+  try {
+    const html = renderToStaticMarkup(
+      createElement(
+        AuthProvider,
+        null,
+        createElement(ConversationalCounsellor, {
+          mode: 'guest',
+          role: 'student',
+          onRoleChange: () => {},
+          onSignupReady: () => {},
+        }),
+      ),
+    );
+    // The finished conversation is folded into a compact, collapsed accordion
+    // with the suggested header copy and a wired disclosure button.
+    assert.match(html, /Your conversation/);
+    assert.match(html, /All questions answered/);
+    assert.match(html, /aria-expanded="false" aria-controls="counselling-conversation-body"/);
+    assert.match(html, /id="counselling-conversation-body" hidden=""/);
+    // Every earlier turn is preserved inside the accordion body.
+    assert.match(html, /Hi, I am Juno\./);
+    assert.match(html, /Where would you like to study\?/);
+    assert.match(html, /Abroad/);
+    // Editing an earlier answer stays available from the preserved transcript.
+    assert.match(html, /Edit answer: /);
+    // The plan summary rail stays collapsed and the results region is rendered
+    // behind the folded conversation.
+    assert.match(html, /aria-expanded="false" aria-controls="plan-summary-body"/);
+    assert.match(html, /id="counselling-results"/);
   } finally {
     if (original === undefined) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
