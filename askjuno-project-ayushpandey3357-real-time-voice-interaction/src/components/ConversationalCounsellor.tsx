@@ -81,12 +81,12 @@ import {
   threeStageJourneyEnabled,
   writeJourneyVariant,
 } from '../lib/journeyVariant';
-import {
-  StageOneNextSteps,
-  StageOneOffer,
-  StageOneReportIntro,
-  StageOneWebinar,
-} from './StageOneReport';
+import { StageOneNextSteps, StageOneOffer, StageOneWebinar } from './StageOneReport';
+import { StageProgressPanel } from './journey/StageProgressPanel';
+import { journeyTimeline } from '../lib/journeyTimeline';
+import { HOW_MATCHING_WORKS_TITLE, planSectionProgress } from '../lib/planSections';
+import { PlanSummarySection } from './journey/PlanSummarySection';
+import { readVerifiedStageOneUnlock } from '../lib/stageOneUnlock';
 import {
   journeyStatuses,
   readStageThreeDraft,
@@ -298,7 +298,7 @@ export function ConversationalCounsellor({
     documents: AcademicDocument[] | null;
   }>({ state: 'unavailable', documents: null });
   const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
-    () => new Set(['About you', 'Study plans']),
+    () => new Set<string>(),
   );
   // The whole "Your plan so far" rail starts collapsed so the counselling panel
   // keeps the focus; the sections inside keep their own accordion state.
@@ -347,6 +347,15 @@ export function ConversationalCounsellor({
   // be shown. A saved `completed` flag can belong to an older question set; the
   // stale summary above it must not survive while the plan is incomplete.
   const planComplete = activeStep === null;
+  // Paid Stage 1 content (the extra matches and the webinar) needs a payment the
+  // backend has confirmed. No payment integration exists, so this stays false and
+  // neither the unlock nor the webinar can appear from a click or a dismissed dialog.
+  const stageOneUnlocked = readVerifiedStageOneUnlock();
+  const sectionProgress = useMemo(() => planSectionProgress(plan, profile), [plan, profile]);
+  const timeline = useMemo(
+    () => journeyTimeline(plan, profile, { variant: journeyVariant, activeStepId: activeStep?.id ?? null }),
+    [plan, profile, journeyVariant, activeStep],
+  );
   const progressDisplay = counsellingProgressDisplay(progress, { complete: planComplete, editing: Boolean(editingStepId) });
 
   // Once the plan is ready the transcript folds into "Your conversation" so the
@@ -795,20 +804,13 @@ export function ConversationalCounsellor({
     onTranscript: applyConversationText,
   });
 
-  const openPlanSummary = useCallback(() => {
-    setSummaryOpen(true);
-    const heading = document.getElementById('plan-summary-heading');
-    heading?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    heading?.querySelector('button')?.focus({ preventScroll: true });
-  }, []);
-
   const beginEdit = useCallback((stepId: string) => {
     if (editingStepId === stepId) return;
     const step = plan.find((item) => item.id === stepId) ?? null;
     if (!step) {
       setAnswerError(
         journeyVariant === 'discover'
-          ? 'That detail belongs to the full counselling plan. Switch to Full plan above to edit it — your answers are kept either way.'
+          ? 'That detail belongs to the full counselling plan. Switch to Full Plan from the conversation mode menu in the composer — your answers are kept either way.'
           : 'That answer is no longer part of your current plan. Finish the current question first.',
       );
       return;
@@ -842,6 +844,15 @@ export function ConversationalCounsellor({
       },
     ]);
   }, [plan, profile, journeyVariant, editingStepId]);
+
+  // The fourth match card opens the ₹9 step: bring it into view and focus its CTA.
+  const focusUnlockStep = useCallback(() => {
+    const step = document.getElementById('stage-one-offer');
+    if (!step) return;
+    step.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const cta = step.querySelector<HTMLButtonElement>('button');
+    window.setTimeout(() => cta?.focus({ preventScroll: true }), 80);
+  }, []);
 
   const startOver = useCallback(() => {
     if (!window.confirm('Clear your answers and start the conversation again? Your saved colleges stay saved.')) return;
@@ -1097,7 +1108,7 @@ export function ConversationalCounsellor({
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-neutral-800">Your plan so far</span>
                   <span className="block text-[11px] text-neutral-500">
-                    {progress.answered} of {progress.total} answered
+                    {sectionProgress.answered} of {sectionProgress.total} answered
                   </span>
                 </span>
                 <ChevronDown
@@ -1121,82 +1132,63 @@ export function ConversationalCounsellor({
                 {summary.map((section) => {
                   const expanded = expandedSummarySections.has(section.title);
                   const contentId = `plan-summary-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                  const state = sectionProgress.sections[section.title as keyof typeof sectionProgress.sections];
                   return (
-                    <section key={section.title}>
-                      <h3>
-                        <button
-                          type="button"
-                          onClick={() => toggleSummarySection(section.title)}
-                          aria-expanded={expanded}
-                          aria-controls={contentId}
-                          className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                        >
-                          <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                            {section.title}
-                          </span>
-                          <ChevronDown
-                            className={`size-3.5 shrink-0 text-neutral-400 ${expanded ? 'rotate-180' : ''}`}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </h3>
-                      <div id={contentId} hidden={!expanded} className="pb-2">
-                        <dl className="space-y-1.5 px-1">
-                          {section.rows.length === 0 && (
-                            <p className="text-xs text-neutral-400">Not collected yet.</p>
-                          )}
-                          {section.rows.map((row) => (
-                            <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
-                              <div className="min-w-0">
-                                <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                                <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                              </div>
-                              {row.stepId && (
-                                <button
-                                  type="button"
-                                  onClick={() => beginEdit(row.stepId!)}
-                                  className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
-                                    row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
-                                  }`}
-                                  aria-label={`Edit ${row.label}`}
-                                >
-                                  <Pencil className="size-3" />
-                                  {row.stepId === 'flow:countries' && <span>Edit</span>}
-                                </button>
-                              )}
+                    <PlanSummarySection
+                      key={section.title}
+                      title={section.title}
+                      contentId={contentId}
+                      expanded={expanded}
+                      answered={Boolean(state?.answered)}
+                      onToggle={() => toggleSummarySection(section.title)}
+                    >
+                      <dl className="space-y-1.5 px-1">
+                        {section.rows.length === 0 && (
+                          <p className="text-xs text-neutral-400">
+                            {state && state.questionCount === 0
+                              ? 'Nothing to collect in this pass.'
+                              : 'Not collected yet.'}
+                          </p>
+                        )}
+                        {section.rows.map((row) => (
+                          <div key={row.label} className="flex items-start justify-between gap-2 rounded-lg py-0.5 hover:bg-neutral-50">
+                            <div className="min-w-0">
+                              <dt className="text-[11px] text-neutral-400">{row.label}</dt>
+                              <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
                             </div>
-                          ))}
-                        </dl>
-                      </div>
-                    </section>
+                            {row.stepId && (
+                              <button
+                                type="button"
+                                onClick={() => beginEdit(row.stepId!)}
+                                className={`mt-1 flex shrink-0 items-center gap-1 rounded-full p-1 text-neutral-400 hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
+                                  row.stepId === 'flow:countries' ? 'border border-neutral-200 bg-white px-2 text-[10px] font-semibold text-neutral-500' : ''
+                                }`}
+                                aria-label={`Edit ${row.label}`}
+                              >
+                                <Pencil className="size-3" />
+                                {row.stepId === 'flow:countries' && <span>Edit</span>}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </dl>
+                    </PlanSummarySection>
                   );
                 })}
-                <section>
-                  <h3>
-                    <button
-                      type="button"
-                      onClick={() => toggleSummarySection('How matching works')}
-                      aria-expanded={expandedSummarySections.has('How matching works')}
-                      aria-controls="plan-summary-how-matching-works"
-                      className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
-                    >
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                        How matching works
-                      </span>
-                      <ChevronDown
-                        className={`size-3.5 shrink-0 text-neutral-400 ${expandedSummarySections.has('How matching works') ? 'rotate-180' : ''}`}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </h3>
-                  <div id="plan-summary-how-matching-works" hidden={!expandedSummarySections.has('How matching works')} className="pb-2">
-                    <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
-                      {HOW_MATCHING_WORKS.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </section>
+                {/* The explanatory section is part of the seven, with no answers. */}
+                <PlanSummarySection
+                  title={HOW_MATCHING_WORKS_TITLE}
+                  contentId="plan-summary-how-matching-works"
+                  expanded={expandedSummarySections.has(HOW_MATCHING_WORKS_TITLE)}
+                  answered={sectionProgress.sections[HOW_MATCHING_WORKS_TITLE].answered}
+                  onToggle={() => toggleSummarySection(HOW_MATCHING_WORKS_TITLE)}
+                >
+                  <ul className="list-disc space-y-1 px-1 pl-5 text-[11px] leading-relaxed text-neutral-600">
+                    {HOW_MATCHING_WORKS.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </PlanSummarySection>
               </div>
               {planComplete && (
                 <a
@@ -1216,46 +1208,6 @@ export function ConversationalCounsellor({
             <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
               <Sparkles className="size-3.5" /> Ask Juno counselling
             </p>
-            {stageOneJourneyEnabled() && (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-neutral-400">Journey</span>
-                <div
-                  role="group"
-                  aria-label="Counselling journey"
-                  className="inline-grid w-[19.5rem] shrink-0 grid-cols-2 gap-1 rounded-full border border-neutral-200 bg-neutral-100 p-1 shadow-inner"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={journeyVariant === 'discover'}
-                    onClick={() => changeJourneyVariant('discover')}
-                    className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
-                      journeyVariant === 'discover'
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
-                    }`}
-                  >
-                    Stage 1 · Discovery
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={journeyVariant === 'full'}
-                    onClick={() => changeJourneyVariant('full')}
-                    className={`w-full rounded-full px-3 py-1.5 text-center text-xs font-semibold transition ${
-                      journeyVariant === 'full'
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-white text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700'
-                    }`}
-                  >
-                    Full plan
-                  </button>
-                </div>
-                <span className="text-[11px] text-neutral-500">
-                  {journeyVariant === 'discover'
-                    ? 'A short discovery pass that ends in an indicative match report.'
-                    : 'Every question, including tests, work experience and accommodation.'}
-                </span>
-              </div>
-            )}
           </header>
 
           {(storageError || accountSaveError) && (
@@ -1278,52 +1230,10 @@ export function ConversationalCounsellor({
             </div>
           )}
 
-          {/* Progress */}
-          <Card className="p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-sm font-semibold text-neutral-800">
-                  {progressDisplay.heading}
-                </p>
-                <p className="text-xs text-neutral-500">
-                  {journeyVariant === 'discover'
-                    ? planComplete
-                      ? 'Stage 1 discovery is complete — your indicative match report is below.'
-                      : 'Stage 1 of 3 · Discovery. Juno only asks what the first match report needs.'
-                    : planComplete
-                      ? 'Review your summary and recommendations below.'
-                      : 'Juno only asks what is needed for your plan.'}
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-indigo-600">{progressDisplay.summary}</span>
-            </div>
-            <div
-              className="mt-3 h-2 overflow-hidden rounded-full bg-neutral-100"
-              role="progressbar"
-              aria-valuenow={progress.percent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuetext={progressDisplay.ariaValueText}
-              aria-label="Conversation progress"
-            >
-              <div
-                className="h-full rounded-full bg-indigo-600 transition-all duration-500"
-                style={{ width: `${progress.percent}%` }}
-              />
-            </div>
-            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-neutral-400">
-              {(journeyVariant === 'discover'
-                ? ['Your details', 'Study plans', 'Academics & marks', 'Budget & funding', 'Match report']
-                : ['Study information', 'Study preferences', 'Further details', 'Recommendations']
-              ).map((label, index, all) => (
-                <span key={label} className="flex items-center gap-3">
-                  <span>{label}</span>
-                  {index < all.length - 1 && <span aria-hidden="true">·</span>}
-                </span>
-              ))}
-            </div>
-          </Card>
-
+          {/* Chat on the left, the progress panel on the far right. Below lg the
+              panel sits under the conversation so the chat keeps the full width. */}
+          <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_14rem] xl:grid-cols-[minmax(0,1fr)_15.5rem]">
+          <div className="min-w-0">
           {/* Chat transcript + composer: one conversation for typing and speaking.
               Once the plan is ready the transcript folds into a compact
               "Your conversation" accordion so the recommendations sit directly
@@ -1469,8 +1379,6 @@ export function ConversationalCounsellor({
               showModeMenu={stageOneJourneyEnabled()}
               voice={voice}
               onSubmit={applyConversationText}
-              onEditEarlierAnswer={openPlanSummary}
-              onStartOver={startOver}
               role={role}
               onRoleChange={onRoleChange}
               placeholder="Talk with Juno..."
@@ -1506,50 +1414,70 @@ export function ConversationalCounsellor({
             )}
           </div>
 
+          </div>
+          <aside aria-labelledby="stage-progress-heading" className="min-w-0 lg:sticky lg:top-4">
+            <StageProgressPanel
+              heading={progressDisplay.heading}
+              stageLabel={journeyVariant === 'discover' ? 'Stage 1 of 3 · Discovery' : 'Full plan'}
+              summary={progressDisplay.summary}
+              percent={progress.percent}
+              ariaValueText={progressDisplay.ariaValueText}
+              sections={timeline}
+            />
+          </aside>
+          </div>
         </section>
       </div>
 
       {planComplete && (
         <div id="counselling-results" className="mt-5 scroll-mt-20 space-y-4">
-          {journeyVariant === 'discover' && <StageOneReportIntro />}
-          {journeyVariant === 'discover' && threeStage && (
-            <>
-              <StageOneOffer
-                onUnlock={() =>
-                  setPendingAction({
-                    title: 'Payment is not connected',
-                    description:
-                      'This build has no payment gateway and no order flow, so the ₹9 unlock cannot be completed here. Nothing has been charged and no report has been unlocked or stored.',
-                    points: [
-                      'The ₹9 price is a proposal for review, not a live offer.',
-                      'The report preview below is already complete in this build.',
-                      'No entitlement, receipt or paid access is created.',
-                    ],
-                    footnote: 'When the payment service is approved, this button becomes the unlock step.',
-                  })
-                }
-              />
-              <StageOneWebinar
-                onRegister={() =>
-                  setPendingAction({
-                    title: 'Webinar registration is not connected',
-                    description:
-                      'The complimentary Country Guidance Webinar is part of Stage 1, but registration needs a scheduling service that is not connected in this build.',
-                    points: [
-                      'No seat is reserved and no email is sent.',
-                      'Nothing is charged — the webinar is complimentary.',
-                    ],
-                    footnote: 'Once registration is connected, the invitation and joining link will arrive by email.',
-                  })
-                }
-              />
-            </>
-          )}
           <CounsellingResults
             profile={profile}
             role={role}
             mode={mode}
-            summary={summary}
+            // Only a verified payment confirmation can unlock the paid content.
+            matchesUnlocked={stageOneUnlocked}
+            onRequestUnlock={focusUnlockStep}
+            afterUniversities={
+              journeyVariant === 'discover' ? (
+                <div className="space-y-4">
+                  {/* The offer step only exists while the unlock is still unpaid. */}
+                  {!stageOneUnlocked && (
+                  <StageOneOffer
+                    onUnlock={() =>
+                      setPendingAction({
+                        title: 'Payment is not connected',
+                        description:
+                          'This build has no payment gateway and no order flow, so the ₹9 unlock cannot be completed here. Nothing has been charged, and no extra university records or webinar seat have been unlocked.',
+                        points: [
+                          'The ₹9 price is a proposal for review, not a live offer.',
+                          'Your three free matches and the scholarship recommendations stay available without any payment.',
+                          'No entitlement, receipt or paid access is created.',
+                        ],
+                        footnote: 'When a payment service is approved, this button becomes the unlock step.',
+                      })
+                    }
+                  />
+                  )}
+                  {stageOneUnlocked && (
+                  <StageOneWebinar
+                    onRegister={() =>
+                      setPendingAction({
+                        title: 'Webinar registration is not connected',
+                        description:
+                          'The complimentary Country Guidance Webinar is part of the ₹9 unlock, but registration needs a scheduling service that is not connected in this build.',
+                        points: [
+                          'No seat is reserved and no email is sent.',
+                          'Nothing is charged — the webinar is complimentary with the unlock.',
+                        ],
+                        footnote: 'Once registration is connected, the invitation and joining link will arrive by email.',
+                      })
+                    }
+                  />
+                  )}
+                </div>
+              ) : undefined
+            }
             saved={saved}
             onToggleSave={(college) => void toggleSave(college)}
             compareIds={compareIds}

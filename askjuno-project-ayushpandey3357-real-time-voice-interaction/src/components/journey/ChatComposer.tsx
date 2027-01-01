@@ -29,9 +29,7 @@ import {
   Mic,
   MicOff,
   MoreHorizontal,
-  Pencil,
   Plus,
-  RotateCcw,
   Users,
   X,
 } from 'lucide-react';
@@ -93,9 +91,6 @@ export interface ChatComposerProps {
   voice: VoiceSession;
   /** Send typed text through the conversation. Returns false when unused. */
   onSubmit: (text: string) => boolean;
-  /** Existing conversation actions exposed behind the "+" button. */
-  onEditEarlierAnswer?: () => void;
-  onStartOver?: () => void;
   /** Current perspective; with `onRoleChange` the switch lives in the "+" menu. */
   role?: AudienceRole;
   onRoleChange?: (role: AudienceRole) => void;
@@ -312,8 +307,6 @@ export function ChatComposer({
   showModeMenu,
   voice,
   onSubmit,
-  onEditEarlierAnswer,
-  onStartOver,
   role,
   onRoleChange,
   placeholder = 'Talk with Juno...',
@@ -381,27 +374,6 @@ export function ChatComposer({
     voice.start();
   };
 
-  const quickActions: MenuEntry[] = [
-    ...(onEditEarlierAnswer
-      ? [{
-          id: 'edit-answer',
-          label: 'Edit an earlier answer',
-          description: 'Open your plan so far and change any answer.',
-          icon: Pencil,
-          onSelect: onEditEarlierAnswer,
-        }]
-      : []),
-    ...(onStartOver
-      ? [{
-          id: 'start-over',
-          label: 'Start over',
-          description: 'Clear the answers in this conversation.',
-          icon: RotateCcw,
-          onSelect: onStartOver,
-        }]
-      : []),
-  ];
-
   const modeEntries: MenuEntry[] = MODES.map((item) => ({
     id: item.value,
     label: item.label,
@@ -425,16 +397,11 @@ export function ChatComposer({
     },
   }));
 
-  // The "+" popover keeps its existing conversation actions and gains the
-  // Student/Parent switch that used to live in its own row above the chat.
-  const actionSections: MenuSection[] = [
-    ...(showRoleSection
-      ? [{ id: 'role', label: 'Viewing as', radio: true, entries: roleEntries }]
-      : []),
-    ...(quickActions.length > 0
-      ? [{ id: 'actions', label: quickActions.length > 1 ? 'Conversation actions' : 'Conversation action', entries: quickActions }]
-      : []),
-  ];
+  // The "+" popover now carries only the Student/Parent switch, so there is no
+  // conversation-actions section and no separator left behind.
+  const actionSections: MenuSection[] = showRoleSection
+    ? [{ id: 'role', label: 'Viewing as', radio: true, entries: roleEntries }]
+    : [];
 
   return (
     <form
@@ -507,7 +474,7 @@ export function ChatComposer({
             </button>
             {actionMenuOpen && (
               <ComposerMenu
-                label="Conversation actions and role"
+                label="Perspective options"
                 anchorRef={actionTriggerRef}
                 sections={actionSections}
                 footer={

@@ -6,7 +6,6 @@ import { createServer } from 'vite';
 import {
   applyCounsellingAnswer,
   buildCounsellingPlan,
-  counsellingSummary,
   emptyCounsellingProfile,
   getNextCounsellingStep,
   prepareCounsellingProfile,
@@ -430,7 +429,7 @@ test('a complete plan mounts both recommendation sections even when the stored c
       ),
     );
     assert.match(html, /id="counselling-results"/);
-    assert.match(html, /University recommendations/);
+    assert.match(html, /Your university matches/);
     assert.match(html, /Scholarship recommendations/);
     assert.match(html, /Loading live university recommendations from MeetUniversity/);
     assert.match(html, /Loading live scholarship recommendations from the Scholarship Engine/);
@@ -502,7 +501,7 @@ test('an unfinished plan does not mount recommendations or show Plan ready', asy
     );
     assert.doesNotMatch(html, /id="counselling-results"/);
     assert.doesNotMatch(html, /Plan ready/);
-    assert.doesNotMatch(html, /University recommendations/);
+    assert.doesNotMatch(html, /Your university matches/);
     assert.doesNotMatch(html, /That's everything I need/);
   } finally {
     if (original === undefined) {
@@ -565,7 +564,7 @@ test('the answer panel offers the right control for each question type', async (
   assert.match(nameHtml, /Submit answer/);
 });
 
-test('the results page renders the summary and both loading sections before data arrives', async () => {
+test('the results page renders the university matches and both loading sections before data arrives', async () => {
   const { CounsellingResults } = await vite.ssrLoadModule('/src/components/CounsellingResults.tsx');
   const profile = prepareCounsellingProfile({
     destination: 'Abroad',
@@ -581,12 +580,10 @@ test('the results page renders the summary and both loading sections before data
     preferredIntake: 'Next academic year',
     onboardingAnswers: {},
   });
-  const summary = counsellingSummary(profile, CONTEXT);
   const html = renderToStaticMarkup(createElement(CounsellingResults, {
     profile,
     role: 'student',
     mode: 'guest',
-    summary,
     saved: new Set<string>(),
     onToggleSave: () => {},
     compareIds: [],
@@ -597,15 +594,53 @@ test('the results page renders the summary and both loading sections before data
     onEditAnswer: () => {},
   }));
 
-  assert.match(html, /The plan Juno matched against/);
-  assert.match(html, /University recommendations/);
+  // The requirements summary moved out of the results surface: the dashboard is
+  // conversation accordion → university matches → scholarship recommendations.
+  assert.doesNotMatch(html, /The plan Juno matched against/);
+  assert.match(html, /Your university matches/);
   assert.match(html, /Scholarship recommendations/);
   assert.match(html, /Loading live university recommendations from MeetUniversity/);
   assert.match(html, /Loading live scholarship recommendations from the Scholarship Engine/);
   assert.match(html, /Loading MeetUniversity records/);
   assert.match(html, /Awards are ranked against your destination/i);
   assert.match(html, /Create my free account/);
-  assert.match(html, /annual tuition budget|Annual tuition budget/i);
+  // The university matches come before the scholarship recommendations.
+  assert.ok(html.indexOf('Your university matches') < html.indexOf('Scholarship recommendations'));
+});
+
+test('the Stage 1 unlock has no verified payment confirmation, so paid content stays locked', async () => {
+  const { readVerifiedStageOneUnlock } = await import('../src/lib/stageOneUnlock.ts');
+  // No payment provider is connected, so there is nothing to confirm. The gate is
+  // read from one place and must never be satisfied by UI state.
+  assert.equal(readVerifiedStageOneUnlock(), false);
+});
+
+test('the fourth match card is a promotional unlock, not a university, and the unlock step is honest', async () => {
+  const stageOne = await vite.ssrLoadModule('/src/components/StageOneReport.tsx');
+  const card = renderToStaticMarkup(createElement(stageOne.StageOneMoreMatchesCard, { onUnlock: () => {} }));
+  // The requested promotional wording and CTA.
+  assert.match(card, /250\+ More University Matches/);
+  assert.match(card, /Unlock access to more university recommendations and explore additional opportunities\./);
+  assert.match(card, /Unlock for ₹9/);
+  assert.match(card, /Locked/);
+  // It is not a fabricated university record: no location, fee, ranking or fit score.
+  assert.doesNotMatch(card, /preference fit|Rank |TUITION|\/year|Eligibility/);
+  assert.match(card, /Promotional preview\./);
+
+  const offer = renderToStaticMarkup(createElement(stageOne.StageOneOffer, { onUnlock: () => {} }));
+  assert.match(offer, /id="stage-one-offer"/);
+  assert.match(offer, /Unlock 250\+ more university matches/);
+  assert.match(offer, /Unlock for ₹9/);
+  assert.match(offer, /Payment not connected/);
+  assert.match(offer, /nothing is charged/i);
+  assert.doesNotMatch(offer, /payment (successful|complete)|unlocked successfully/i);
+
+  const webinar = renderToStaticMarkup(createElement(stageOne.StageOneWebinar, { onRegister: () => {} }));
+  assert.match(webinar, /id="stage-one-webinar"/);
+  assert.match(webinar, /Country Guidance Webinar/);
+  assert.match(webinar, /Reserve a webinar seat/);
+  assert.match(webinar, /included with the ₹9 Stage 1 unlock/i);
+  assert.doesNotMatch(webinar, /registration (confirmed|complete)|seat (reserved|confirmed)/i);
 });
 
 test('a live scholarship row renders every required card field', async () => {
@@ -834,7 +869,7 @@ test('the chat transcript offers an edit control for every current answer', asyn
   }
 });
 
-test('a signed-in account opens the Stage 1 discovery journey with the journey switch', async () => {
+test('a signed-in account opens the Stage 1 discovery journey with the mode switch in the composer', async () => {
   const { ConversationalCounsellor } = await vite.ssrLoadModule('/src/components/ConversationalCounsellor.tsx');
   const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx');
   const { buildDiscoveryPlan, nextStepInPlan } = await vite.ssrLoadModule('/src/lib/stageOneFlow.ts');
@@ -875,9 +910,13 @@ test('a signed-in account opens the Stage 1 discovery journey with the journey s
         }),
       ),
     );
-    assert.match(html, /aria-label="Counselling journey"/, 'the switch must be offered to signed-in accounts');
-    assert.match(html, /Stage 1 · Discovery/);
-    assert.match(html, /Full plan/);
+    // The Journey header block is gone: no heading, no switch, no description.
+    assert.doesNotMatch(html, /aria-label="Counselling journey"/);
+    assert.doesNotMatch(html, /Stage 1 · Discovery</);
+    assert.doesNotMatch(html, /A short discovery pass that ends in an indicative match report/);
+    assert.doesNotMatch(html, />Journey</);
+    // The journey is still switchable, from the composer's conversation-mode menu.
+    assert.match(html, /aria-label="Conversation mode: Discovery\. Change mode"/);
     assert.match(html, /Stage 1 of 3 · Discovery/);
     // The first Stage 1 question is the same first question of the plan builder.
     const first = nextStepInPlan(
@@ -965,26 +1004,44 @@ test('a completed Stage 1 plan renders the journey nav, the ₹9 offer and the S
         }),
       ),
     );
-    assert.match(html, /Stage 1 · Discovery complete/);
-    assert.match(html, /indicative university match report/i);
-    assert.match(html, /not an admission decision/i);
-    // The journey strip shows where the student is, and Stage 1 is the current step.
-    assert.match(html, /Three-stage journey/);
-    assert.match(html, /aria-current="step"/);
-    assert.match(html, /1 of 3 stages complete/);
-    // The ₹9 offer is presented as proposed, never as charged.
-    assert.match(html, /Unlock report/);
+    // One dashboard, in one page: the completed conversation accordion, the free
+    // matches with the ₹9 teaser, the unlock step, the webinar, the always-free
+    // scholarships and finally the Stage 2 hand-off.
+    assert.match(html, /Your conversation/);
+    assert.match(html, /All questions answered/);
+    assert.match(html, /Your university matches/);
+    // The fourth (promotional) card needs match data, so it is covered by its own
+    // component test; here the paid unlock step must already be in the flow.
+    assert.match(html, /Unlock for ₹9/);
     assert.match(html, /Payment not connected/);
-    assert.match(html, /proposed price/i);
-    // The complimentary webinar is present and honest about registration.
-    assert.match(html, /Country Guidance Webinar/);
-    // Stage 2 is now a real next step, not a "coming soon" card.
-    assert.match(html, /Next · Stage 2 · Evaluate/);
+    assert.match(html, /Scholarship recommendations/);
+    // The webinar is paid content: with no verified payment it must not appear.
+    assert.doesNotMatch(html, /Country Guidance Webinar/);
+    assert.doesNotMatch(html, /Included with the unlock · complimentary/);
+    assert.doesNotMatch(html, /Live walkthrough of study destinations, costs and timelines with the Juno team/);
+    assert.doesNotMatch(html, /Reserve a webinar seat/);
+    assert.doesNotMatch(html, /Live session · schedule shared by email/);
+    assert.doesNotMatch(html, /id="stage-one-webinar"/);
+    assert.match(html, /Stage 2 — Evaluate/);
     assert.match(html, /₹1,999/);
     assert.match(html, /Open Stage 2 · Evaluate/);
     assert.match(html, /Payments and bookings are not connected/i);
+    const conversationIndex = html.indexOf('Your conversation');
+    const universitiesIndex = html.indexOf('Your university matches');
+    const offerIndex = html.indexOf('id="stage-one-offer"');
+    const scholarshipsIndex = html.indexOf('Scholarship recommendations');
+    const stageTwoIndex = html.indexOf('Stage 2 — Evaluate');
+    assert.ok(conversationIndex >= 0, 'the completed conversation accordion renders');
+    assert.ok(conversationIndex < universitiesIndex, 'the conversation accordion sits above the university matches');
+    assert.ok(universitiesIndex < offerIndex, 'the unlock step follows the university matches');
+    assert.ok(offerIndex < scholarshipsIndex, 'scholarships come after the unlock step');
+    assert.ok(scholarshipsIndex < stageTwoIndex, 'the Stage 2 hand-off comes last');
+    // The separate Stage 1 report framing and the requirements summary stay gone.
+    assert.doesNotMatch(html, /indicative university match report/i);
+    assert.doesNotMatch(html, /The plan Juno matched against/);
     // Nothing is presented as paid, unlocked or purchased.
     assert.doesNotMatch(html, /payment (successful|complete)|already paid|unlocked by your payment|payment received/i);
+    assert.doesNotMatch(html, /registration (confirmed|complete)|seat (reserved|confirmed)/i);
   } finally {
     if (original === undefined) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

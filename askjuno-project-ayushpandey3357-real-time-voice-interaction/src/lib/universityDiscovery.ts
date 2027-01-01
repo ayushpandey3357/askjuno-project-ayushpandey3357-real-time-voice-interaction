@@ -103,6 +103,7 @@ async function requestPage(profile: StudentProfile, page: number): Promise<Porta
 async function discover(
   profile: StudentProfile,
   onProgress?: (result: UniversityDiscoveryResult) => void,
+  maxPages: number = UNIVERSITY_DISCOVERY_MAX_PAGES,
 ): Promise<UniversityDiscoveryResult> {
   const first = await requestPage(profile, 1);
   if (!isUsable(first)) throw new Error(responseError(first));
@@ -114,7 +115,10 @@ async function discover(
   let pagesLoaded = 1;
   let pagesAttempted = 1;
 
-  const lastPage = Math.min(totalPages, UNIVERSITY_DISCOVERY_MAX_PAGES);
+  // The free dashboard shows three matches, so it asks for the first page only.
+  // A verified unlock can raise the cap back to the full catalogue crawl.
+  const pageCap = Math.max(1, Math.min(maxPages, UNIVERSITY_DISCOVERY_MAX_PAGES));
+  const lastPage = Math.min(totalPages, pageCap);
   const queue: number[] = [];
   for (let page = 2; page <= lastPage; page += 1) queue.push(page);
 
@@ -127,7 +131,7 @@ async function discover(
         allPageErrors.push(failure);
       }
     }
-    const truncated = totalPages > UNIVERSITY_DISCOVERY_MAX_PAGES;
+    const truncated = totalPages > pageCap;
     const partial = allPageErrors.length > 0 || truncated;
     const dataset = first.dataset || {
       source: 'MeetUniversity',
@@ -209,7 +213,7 @@ async function discover(
 
   // An empty catalogue is usually a cold or failing upstream, not a stable
   // five-minute truth. Let the next call try again.
-  cache.set(profileKey(profile), {
+  cache.set(`${profileKey(profile)}|pages:${pageCap}`, {
     at: result.items.length > 0 ? Date.now() : 0,
     result,
   });
@@ -218,16 +222,24 @@ async function discover(
 
 export async function loadUniversityDiscovery(
   profile: StudentProfile,
-  options: { force?: boolean; onProgress?: (result: UniversityDiscoveryResult) => void } = {},
+  options: {
+    force?: boolean;
+    onProgress?: (result: UniversityDiscoveryResult) => void;
+    /** Hard cap on the number of provider pages fetched (default: the full crawl). */
+    maxPages?: number;
+  } = {},
 ): Promise<UniversityDiscoveryResult> {
-  const key = profileKey(profile);
+  const pageCap = Math.max(1, Math.min(options.maxPages ?? UNIVERSITY_DISCOVERY_MAX_PAGES, UNIVERSITY_DISCOVERY_MAX_PAGES));
+  // A capped (locked) load and a full crawl are different results, so they must
+  // never share a cache entry or an in-flight request.
+  const key = `${profileKey(profile)}|pages:${pageCap}`;
   const hit = cache.get(key);
   if (!options.force && hit && Date.now() - hit.at < CACHE_TTL_MS) {
     return hit.result;
   }
   if (inFlight && inFlight.key === key) return inFlight.promise;
 
-  const promise = discover(profile, options.onProgress).finally(() => {
+  const promise = discover(profile, options.onProgress, pageCap).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
   inFlight = { key, promise };

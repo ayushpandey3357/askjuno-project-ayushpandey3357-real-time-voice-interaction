@@ -2,7 +2,7 @@
 // ASK JUNO — final counselling recommendations
 // ============================================================================
 // Two card-based sections built only from live data:
-//   • University recommendations — MeetUniversity rows via the existing
+//   • Your university matches — MeetUniversity rows via the existing
 //     server-side proxy (/api/portal/university-results)
 //   • Scholarship recommendations — the live Scholarship Engine catalogue via
 //     the existing /api/scholarships route
@@ -11,6 +11,7 @@
 // ============================================================================
 
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,7 +20,6 @@ import {
   GraduationCap,
   Heart,
   MapPin,
-  Pencil,
   RefreshCw,
   Sparkles,
   Wallet,
@@ -43,8 +43,8 @@ import {
   performScholarshipLoad,
   type ScholarshipViewState,
 } from '../lib/scholarshipService';
-import type { CounsellingSummarySection } from '../lib/counsellingFlow';
 import { PROVIDER_DATA_NOTE } from '../lib/provenance';
+import { StageOneMoreMatchesCard } from './StageOneReport';
 import type { AudienceRole } from '../lib/roles';
 import type { College, StudentProfile } from '../types';
 import {
@@ -54,6 +54,8 @@ import {
 
 // Page sizes for progressive disclosure. These are not result caps: each
 // Load more button reveals the next page until every matched record is visible.
+/** Free cards shown before the ₹9 unlock: three full university matches. */
+const FREE_UNIVERSITY_CARDS = 3;
 const UNIVERSITY_RESULTS_PAGE_SIZE = 12;
 const SCHOLARSHIP_RESULTS_PAGE_SIZE = 12;
 
@@ -296,7 +298,6 @@ export function CounsellingResults({
   profile,
   role,
   mode,
-  summary,
   saved,
   onToggleSave,
   compareIds,
@@ -309,11 +310,13 @@ export function CounsellingResults({
   onOpenCompare,
   onOpenColleges,
   onOpenScholarships,
+  matchesUnlocked = false,
+  onRequestUnlock,
+  afterUniversities,
 }: {
   profile: StudentProfile;
   role: AudienceRole;
   mode: 'guest' | 'account';
-  summary: CounsellingSummarySection[];
   saved: Set<string>;
   onToggleSave: (college: College) => void;
   compareIds: string[];
@@ -326,6 +329,15 @@ export function CounsellingResults({
   onOpenCompare?: () => void;
   onOpenColleges?: () => void;
   onOpenScholarships?: () => void;
+  /**
+   * True only after a verified ₹9 unlock. No payment provider is connected in
+   * this build, so the dashboard always renders the free three-card view.
+   */
+  matchesUnlocked?: boolean;
+  /** Opens the ₹9 unlock/payment step from the fourth (promotional) card. */
+  onRequestUnlock?: () => void;
+  /** The ₹9 unlock step and the complimentary webinar, between the two sections. */
+  afterUniversities?: ReactNode;
 }) {
   const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}|${profile.specialization || ''}`;
   const [reloadTick, setReloadTick] = useState(0);
@@ -380,6 +392,9 @@ export function CounsellingResults({
     }));
     loadUniversityDiscovery(profile, {
       force: reloadTick > 0,
+      // Three matches are shown free, so only the first provider page is fetched.
+      // The rest of the catalogue waits for a verified unlock.
+      maxPages: matchesUnlocked ? undefined : 1,
       onProgress: (result) => {
         if (cancelled || result.items.length === 0) return;
         // Keep the first paint cheap: the full result may contain thousands of
@@ -431,7 +446,7 @@ export function CounsellingResults({
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, reloadTick]);
+  }, [queryKey, reloadTick, matchesUnlocked]);
 
   useEffect(() => {
     // Use the module cache when it has data. A forced refresh on every mount
@@ -516,7 +531,7 @@ export function CounsellingResults({
   const shownScholarships = scholarshipList.slice(0, visibleScholarships);
   const remainingScholarships = Math.max(0, scholarshipList.length - shownScholarships.length);
 
-  const renderUniversityCards = (cards: UniversityCardModel[]) => (
+  const renderUniversityCards = (cards: UniversityCardModel[], trailing?: ReactNode) => (
     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       {cards.map((model) => (
         <UniversityCard
@@ -529,6 +544,7 @@ export function CounsellingResults({
           onViewDetails={() => setDetailsCollege(model.college)}
         />
       ))}
+      {trailing}
     </div>
   );
 
@@ -568,6 +584,18 @@ export function CounsellingResults({
   const shownGlobal = globalCards.slice(0, visibleGlobal);
   const remainingPreferred = Math.max(0, preferredCards.length - shownPreferred.length);
   const remainingGlobal = Math.max(0, globalCards.length - shownGlobal.length);
+  // Ranked order across the existing groups, capped at the three free cards.
+  const freeMatchCards = (() => {
+    const seen = new Set<string>();
+    const ordered: UniversityCardModel[] = [];
+    for (const card of [...universitySections.bestMatches, ...preferredCards, ...globalCards]) {
+      if (seen.has(card.college.id)) continue;
+      seen.add(card.college.id);
+      ordered.push(card);
+      if (ordered.length === FREE_UNIVERSITY_CARDS) break;
+    }
+    return ordered;
+  })();
   const dataset = university.dataset;
   const pageFailures = Array.isArray(dataset?.pageErrors) ? dataset.pageErrors : [];
   const limitReached = Boolean(
@@ -589,60 +617,13 @@ export function CounsellingResults({
 
   return (
     <div className="space-y-6">
-      {/* Requirements summary */}
-      <section aria-labelledby="counselling-summary-heading" className="space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600">Your requirements</p>
-            <h2 id="counselling-summary-heading" className="font-serif text-2xl text-neutral-900">
-              The plan Juno matched against
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => onEditAnswer('flow:destination')}
-            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-indigo-400 hover:text-indigo-600"
-          >
-            <Pencil className="size-3" /> Change answers
-          </button>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {summary.map((section) => (
-            <Card key={section.title} className="p-4">
-              <h3 className="text-sm font-semibold text-neutral-800">{section.title}</h3>
-              <dl className="mt-2 space-y-1.5">
-                {section.rows.length === 0 && <p className="text-xs text-neutral-400">Not collected yet.</p>}
-                {section.rows.map((row) => (
-                  <div key={row.label} className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <dt className="text-[11px] text-neutral-400">{row.label}</dt>
-                      <dd className="break-words text-xs font-medium text-neutral-700">{row.value || 'Not provided'}</dd>
-                    </div>
-                    {row.stepId && (
-                      <button
-                        type="button"
-                        onClick={() => onEditAnswer(row.stepId!)}
-                        aria-label={`Edit ${row.label}`}
-                        className="mt-1 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-50 hover:text-indigo-600"
-                      >
-                        <Pencil className="size-3" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </dl>
-            </Card>
-          ))}
-        </div>
-      </section>
-
       {/* University recommendations — three disjoint sections, or one
           ranking-ordered list when the student chose university rankings. */}
       <section aria-labelledby="university-recommendations-heading" className="space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 id="university-recommendations-heading" className="flex items-center gap-2 text-lg font-semibold text-neutral-800">
-              <GraduationCap className="size-5 text-indigo-600" /> University recommendations
+              <GraduationCap className="size-5 text-indigo-600" /> Your university matches
             </h2>
             <p className="text-xs text-neutral-500">
               {university.loading && university.items.length === 0
@@ -712,7 +693,7 @@ export function CounsellingResults({
                 </button>
               </div>
             )}
-            {completenessNote && (
+            {matchesUnlocked && completenessNote && (
               <div role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
                 <span>
@@ -724,6 +705,8 @@ export function CounsellingResults({
               </div>
             )}
 
+            {matchesUnlocked ? (
+            <>
             <div className="space-y-2">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
@@ -903,11 +886,62 @@ export function CounsellingResults({
                 </button>
               </p>
             )}
+            </>
+            ) : (
+            <>
+            {/* Free view: three full live matches, then the promotional fourth card. */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-800">Your first three matches</h3>
+                  <p className="text-[11px] text-neutral-500">
+                    Three live {university.source || 'MeetUniversity'} matches for {profile.level || 'your level'} ·{' '}
+                    {profile.course || 'your course'}. The rest of the catalogue unlocks with the ₹9 Stage 1 offer.
+                  </p>
+                </div>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                  Showing {freeMatchCards.length} of {universityCards.length} loaded
+                </span>
+              </div>
+              {renderUniversityCards(
+                freeMatchCards,
+                <StageOneMoreMatchesCard onUnlock={onRequestUnlock} />,
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
+                <p className="text-xs text-neutral-500">
+                  Loaded {universityCards.length} live record{universityCards.length === 1 ? '' : 's'}
+                  {university.total > universityCards.length && ` of ${university.total} reported`}
+                  {university.pagesLoaded > 0 && ` · ${university.pagesLoaded} page${university.pagesLoaded === 1 ? '' : 's'} fetched`}
+                </p>
+                {university.loading && <span className="text-xs text-neutral-400">Refreshing catalogue…</span>}
+              </div>
+              {compareIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    onClick={() => {
+                      if (onOpenCompare) onOpenCompare();
+                      else setShowComparison(true);
+                    }}
+                    disabled={compareIds.length < 2}
+                    className="gap-1.5"
+                  >
+                    Compare selected ({compareIds.length})
+                  </Button>
+                  <button type="button" onClick={onClearCompare} className="text-[11px] font-medium text-neutral-500 underline hover:text-indigo-600">
+                    Clear selection
+                  </button>
+                </div>
+              )}
+            </div>
+            </>
+            )}
           </>
         )}
       </section>
 
-      {/* Scholarship recommendations */}
+      {afterUniversities}
+
+      {/* Scholarship recommendations — always free, never behind the unlock */}
       <section aria-labelledby="scholarship-recommendations-heading" className="space-y-3">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>

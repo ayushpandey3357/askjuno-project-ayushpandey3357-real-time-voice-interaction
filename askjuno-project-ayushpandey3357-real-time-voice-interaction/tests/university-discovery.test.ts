@@ -120,6 +120,43 @@ test('discovery follows every proxy page, deduplicates and caches the catalogue'
   assert.ok(requests.length > requestsBeforeCache, 'force bypasses the module cache');
 });
 
+test('maxPages caps the first load to one provider page while the matches are locked', async () => {
+  const requests = installFetch((url) => {
+    const page = Number(url.searchParams.get('page')) || 1;
+    return new Response(JSON.stringify({
+      success: true,
+      enabled: true,
+      available: true,
+      source: 'MeetUniversity',
+      items: [college(page)],
+      total: 250,
+      page,
+      pageSize: UNIVERSITY_DISCOVERY_PAGE_SIZE,
+      totalPages: 5,
+      updatedAt: '2026-12-28T00:00:00.000Z',
+      dataset: {
+        source: 'MeetUniversity',
+        complete: true,
+        upstreamTotal: 250,
+        fetchedCourses: 250,
+        globalDiscovery: true,
+      },
+    }), { status: 200 });
+  });
+
+  const locked = await loadUniversityDiscovery(PROFILE as any, { maxPages: 1 });
+  assert.equal(requests.length, 1, 'the locked dashboard fetches the first page only');
+  assert.equal(requests[0].searchParams.get('page'), '1');
+  assert.equal(locked.pagesLoaded, 1);
+  assert.equal(locked.totalPages, 5, 'the provider page count is still reported');
+  assert.equal(locked.total, 250, 'the reported match total is preserved');
+  assert.equal(locked.truncated, true, 'the remaining pages are reported as not loaded yet');
+
+  // A capped result never satisfies an uncapped (unlocked) request.
+  await loadUniversityDiscovery(PROFILE as any);
+  assert.ok(requests.length > 1, 'the uncapped load runs its own crawl');
+});
+
 test('a failed later page keeps earlier records and reports a partial result', async () => {
   installFetch((url) => {
     const page = Number(url.searchParams.get('page')) || 1;
