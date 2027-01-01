@@ -33,8 +33,10 @@ export function PlanSummarySection({
           aria-controls={contentId}
           className="flex w-full items-center justify-between gap-3 rounded-lg px-1 py-2.5 text-left transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
         >
+          {/* The rail is narrow, so a long heading wraps onto a second line
+              instead of being clipped: every section name stays readable. */}
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+            <span className="text-[11px] font-semibold uppercase leading-snug tracking-wide text-neutral-500">
               {title}
             </span>
             {answered && (

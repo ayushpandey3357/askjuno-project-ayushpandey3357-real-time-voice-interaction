@@ -30,7 +30,6 @@ import { ComparisonDashboard } from './ComparisonDashboard';
 import { loadLiveFxRates } from '../lib/fx';
 import {
   NOT_LISTED,
-  bestMatchesHeading,
   buildUniversityCards,
   rankCatalogueScholarships,
   rankUniversityRecommendations,
@@ -44,7 +43,6 @@ import {
   type ScholarshipViewState,
 } from '../lib/scholarshipService';
 import { PROVIDER_DATA_NOTE } from '../lib/provenance';
-import { StageOneMoreMatchesCard } from './StageOneReport';
 import type { AudienceRole } from '../lib/roles';
 import type { College, StudentProfile } from '../types';
 import {
@@ -52,11 +50,10 @@ import {
   type UniversityDiscoveryResult,
 } from '../lib/universityDiscovery';
 
-// Page sizes for progressive disclosure. These are not result caps: each
-// Load more button reveals the next page until every matched record is visible.
-/** Free cards shown before the ₹9 unlock: three full university matches. */
+// Page size for the scholarship list: Load more reveals the next page until
+// every matched award is visible.
+/** The three full university matches shown in the conversation dashboard. */
 const FREE_UNIVERSITY_CARDS = 3;
-const UNIVERSITY_RESULTS_PAGE_SIZE = 12;
 const SCHOLARSHIP_RESULTS_PAGE_SIZE = 12;
 
 interface UniversityViewState {
@@ -310,9 +307,6 @@ export function CounsellingResults({
   onOpenCompare,
   onOpenColleges,
   onOpenScholarships,
-  matchesUnlocked = false,
-  onRequestUnlock,
-  afterUniversities,
 }: {
   profile: StudentProfile;
   role: AudienceRole;
@@ -329,15 +323,6 @@ export function CounsellingResults({
   onOpenCompare?: () => void;
   onOpenColleges?: () => void;
   onOpenScholarships?: () => void;
-  /**
-   * True only after a verified ₹9 unlock. No payment provider is connected in
-   * this build, so the dashboard always renders the free three-card view.
-   */
-  matchesUnlocked?: boolean;
-  /** Opens the ₹9 unlock/payment step from the fourth (promotional) card. */
-  onRequestUnlock?: () => void;
-  /** The ₹9 unlock step and the complimentary webinar, between the two sections. */
-  afterUniversities?: ReactNode;
 }) {
   const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}|${profile.specialization || ''}`;
   const [reloadTick, setReloadTick] = useState(0);
@@ -349,9 +334,6 @@ export function CounsellingResults({
   const [scholarshipView, setScholarshipView] = useState<ScholarshipViewState>(INITIAL_SCHOLARSHIP_VIEW_STATE);
   const [visibleScholarships, setVisibleScholarships] = useState(SCHOLARSHIP_RESULTS_PAGE_SIZE);
   const [showNearMisses, setShowNearMisses] = useState(false);
-  const [visibleBest, setVisibleBest] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
-  const [visiblePreferred, setVisiblePreferred] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
-  const [visibleGlobal, setVisibleGlobal] = useState(UNIVERSITY_RESULTS_PAGE_SIZE);
   // One stable clock for the ranking calculation on this render pass.
   const [catalogueNow] = useState(() => new Date());
 
@@ -375,9 +357,6 @@ export function CounsellingResults({
   useEffect(() => {
     setUniversity(EMPTY_UNIVERSITY_STATE);
     setReloadTick(0);
-    setVisibleBest(UNIVERSITY_RESULTS_PAGE_SIZE);
-    setVisiblePreferred(UNIVERSITY_RESULTS_PAGE_SIZE);
-    setVisibleGlobal(UNIVERSITY_RESULTS_PAGE_SIZE);
     setVisibleScholarships(SCHOLARSHIP_RESULTS_PAGE_SIZE);
     setShowNearMisses(false);
   }, [queryKey]);
@@ -392,9 +371,8 @@ export function CounsellingResults({
     }));
     loadUniversityDiscovery(profile, {
       force: reloadTick > 0,
-      // Three matches are shown free, so only the first provider page is fetched.
-      // The rest of the catalogue waits for a verified unlock.
-      maxPages: matchesUnlocked ? undefined : 1,
+      // Only the first three matches are shown, so one provider page is enough.
+      maxPages: 1,
       onProgress: (result) => {
         if (cancelled || result.items.length === 0) return;
         // Keep the first paint cheap: the full result may contain thousands of
@@ -446,7 +424,7 @@ export function CounsellingResults({
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, reloadTick, matchesUnlocked]);
+  }, [queryKey, reloadTick]);
 
   useEffect(() => {
     // Use the module cache when it has data. A forced refresh on every mount
@@ -550,40 +528,6 @@ export function CounsellingResults({
 
   const preferredCards = universitySections.preferred;
   const globalCards = universitySections.global;
-  const hasPreferredCountries = universitySections.preferredCountries.length > 0;
-  const shortlistsPreferredOnly = universitySections.preferredShortlist;
-  const preferredCountryLabels = universitySections.preferredCountries
-    .map((country) => country.toUpperCase())
-    .join(', ');
-  const renderAlreadyShown = (cards: UniversityCardModel[], label: string) => (
-    <div className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2">
-      <p className="text-xs text-neutral-500">{label}</p>
-      <ul className="mt-1 space-y-1">
-        {cards.map((card) => (
-          <li key={card.college.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-700">
-            <button
-              type="button"
-              onClick={() => setDetailsCollege(card.college)}
-              className="font-medium text-indigo-600 underline decoration-indigo-200 underline-offset-2 hover:text-indigo-700"
-            >
-              {card.name}
-            </button>
-            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-              In Best Matches
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-  const bestPreferredCards = universitySections.bestMatches.filter((card) => card.countryPreferred);
-  const bestGlobalCards = universitySections.bestMatches.filter((card) => !card.countryPreferred);
-  const shownBest = universitySections.bestMatches.slice(0, visibleBest);
-  const remainingBest = Math.max(0, universitySections.bestMatches.length - shownBest.length);
-  const shownPreferred = preferredCards.slice(0, visiblePreferred);
-  const shownGlobal = globalCards.slice(0, visibleGlobal);
-  const remainingPreferred = Math.max(0, preferredCards.length - shownPreferred.length);
-  const remainingGlobal = Math.max(0, globalCards.length - shownGlobal.length);
   // Ranked order across the existing groups, capped at the three free cards.
   const freeMatchCards = (() => {
     const seen = new Set<string>();
@@ -596,24 +540,6 @@ export function CounsellingResults({
     }
     return ordered;
   })();
-  const dataset = university.dataset;
-  const pageFailures = Array.isArray(dataset?.pageErrors) ? dataset.pageErrors : [];
-  const limitReached = Boolean(
-    dataset?.maxPages
-    && dataset?.requestedPages
-    && dataset.requestedPages >= dataset.maxPages,
-  );
-  const providerTotal = dataset?.providerTotal ?? dataset?.upstreamTotal;
-  const providerCoverageNote = dataset?.complete === false
-    ? `MeetUniversity reports ${providerTotal != null ? `${providerTotal} course ${providerTotal === 1 ? 'record' : 'records'} provider-wide` : 'more course records in its catalogue'}; ${dataset.fetchedCourses} matching ${dataset.fetchedCourses === 1 ? 'record was' : 'records were'} fetched${dataset.requestedPages ? ` across ${dataset.requestedPages} page ${dataset.requestedPages === 1 ? 'request' : 'requests'}` : ''}${dataset.maxPages ? ` (${limitReached ? `${dataset.maxPages}-page cap reached` : `configured cap ${dataset.maxPages} pages`} × ${dataset.pageLimit ?? 200} courses)` : ''}.`
-    : '';
-  const pageFailureNote = pageFailures.length > 0
-    ? `${pageFailures.length} provider ${pageFailures.length === 1 ? 'page' : 'pages'} failed (${pageFailures.map((failure) => `page ${failure.page}`).join(', ')}), so those records are missing.`
-    : '';
-  const catalogueIncomplete = dataset?.complete === false || university.partial || university.truncated;
-  const completenessNote = catalogueIncomplete
-    ? 'The provider catalogue is not complete for this query; counts and rankings cover only the loaded records.'
-    : '';
 
   return (
     <div className="space-y-6">
@@ -693,220 +619,22 @@ export function CounsellingResults({
                 </button>
               </div>
             )}
-            {matchesUnlocked && completenessNote && (
-              <div role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
-                <span>
-                  {providerCoverageNote && `${providerCoverageNote} `}
-                  {pageFailureNote && `${pageFailureNote} `}
-                  {completenessNote}
-                  {university.total > 0 && ` The proxy reported ${university.total} matching universit${university.total === 1 ? 'y' : 'ies'}; ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded.`}
-                </span>
-              </div>
-            )}
 
-            {matchesUnlocked ? (
-            <>
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-800">
-                    {shortlistsPreferredOnly
-                      ? (universitySections.rankingPriority
-                        ? 'Best Matches in Your Preferred Countries by University Ranking'
-                        : 'Best Matches in Your Preferred Countries')
-                      : (universitySections.rankingPriority
-                        ? 'Best Matches by University Ranking'
-                        : bestMatchesHeading(catalogueIncomplete))}
-                  </h3>
-                  <p className="text-[11px] text-neutral-500">
-                    {shortlistsPreferredOnly
-                      ? universitySections.rankingPriority
-                        ? `Ordered by the live published university ranking (best first) within ${preferredCountryLabels}. Universities without a usable ranking follow the ranked list. Worldwide options outside your selected countries are listed separately below.`
-                        : `Top ranked within ${preferredCountryLabels} by course and specialisation fit, published eligibility, budget, scholarship signals and intake availability. Worldwide options outside your selected countries are listed separately below.`
-                      : universitySections.rankingPriority
-                        ? `Ordered by the live published university ranking (best first) across ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'}. Universities without a usable ranking follow the ranked list.`
-                        : catalogueIncomplete
-                          ? `Top ranked within the ${universityCards.length} unique record${universityCards.length === 1 ? '' : 's'} loaded for this query because the provider catalogue is incomplete. Remaining records are grouped below.`
-                          : 'Top ranked across every supported country by course and specialisation fit, published eligibility, budget, preferred countries, scholarship signals and intake availability. Remaining records are grouped below.'}
-                  </p>
-                </div>
-                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                  Showing {shownBest.length} of {universitySections.bestMatches.length}
-                </span>
-              </div>
-              {shortlistsPreferredOnly && universitySections.bestMatches.length === 0 ? (
-                <p role="status" className="rounded-xl border border-dashed border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  No university in {preferredCountryLabels} matches this level and course in the loaded records.
-                  Universities from other countries were not substituted here; worldwide options are listed separately below.
-                </p>
-              ) : (
-                <>
-                  {renderUniversityCards(shownBest)}
-                  {remainingBest > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-neutral-500">
-                        {universitySections.rankingPriority
-                          ? 'Load more to continue down the ranking order.'
-                          : 'Load more to see the rest of the ranked highlight list.'}
-                      </p>
-                      <Button
-                        variant="secondary"
-                        onClick={() => setVisibleBest((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, universitySections.bestMatches.length))}
-                      >
-                        Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingBest)} more
-                      </Button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {hasPreferredCountries && preferredCards.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-neutral-800">More Universities in Your Preferred Countries</h3>
-                    <p className="text-[11px] text-neutral-500">
-                      Additional matches in {preferredCountryLabels}, excluding records already in Best Matches.
-                    </p>
-                  </div>
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                    {preferredCards.length} match{preferredCards.length === 1 ? '' : 'es'}
-                  </span>
-                </div>
-                {renderUniversityCards(shownPreferred)}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-neutral-500">
-                    Showing {shownPreferred.length} of {preferredCards.length} additional preferred-country matches.
-                  </p>
-                  {remainingPreferred > 0 && (
-                    <Button
-                      variant="secondary"
-                      onClick={() => setVisiblePreferred((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, preferredCards.length))}
-                    >
-                      Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingPreferred)} more
-                    </Button>
-                  )}
-                </div>
-                {bestPreferredCards.length > 0 && (
-                  <p className="text-[11px] text-neutral-400">
-                    {bestPreferredCards.length} more preferred-country match{bestPreferredCards.length === 1 ? '' : 'es'} in Best Matches above.
-                  </p>
-                )}
-              </div>
-            )}
-
-            {(hasPreferredCountries || !universitySections.rankingPriority) && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-neutral-800">
-                      {shortlistsPreferredOnly ? 'Worldwide Options Outside Your Preferred Countries' : 'More Global Options'}
-                    </h3>
-                    <p className="text-[11px] text-neutral-500">
-                      {shortlistsPreferredOnly
-                        ? 'Universities in other countries, kept separate from your preferred-country shortlist.'
-                        : 'Additional universities outside your preferred countries, excluding records already in Best Matches.'}
-                    </p>
-                  </div>
-                  {globalCards.length > 0 && (
-                    <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-semibold text-neutral-600">
-                      {globalCards.length} option{globalCards.length === 1 ? '' : 's'}
-                    </span>
-                  )}
-                </div>
-                {globalCards.length === 0 ? (
-                  bestGlobalCards.length > 0 ? (
-                    renderAlreadyShown(
-                      bestGlobalCards,
-                      'All loaded global records are already highlighted in Best Matches above.',
-                    )
-                  ) : (
-                    <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-500">
-                      {shortlistsPreferredOnly
-                        ? 'All loaded records are in your preferred countries, so there are no additional worldwide options.'
-                        : 'No additional global records are available for this profile.'}
-                    </p>
-                  )
-                ) : (
-                  <>
-                    {renderUniversityCards(shownGlobal)}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-neutral-500">
-                        Showing {shownGlobal.length} of {globalCards.length} additional global options.
-                      </p>
-                      {remainingGlobal > 0 && (
-                        <Button
-                          variant="secondary"
-                          onClick={() => setVisibleGlobal((current) => Math.min(current + UNIVERSITY_RESULTS_PAGE_SIZE, globalCards.length))}
-                        >
-                          Load {Math.min(UNIVERSITY_RESULTS_PAGE_SIZE, remainingGlobal)} more
-                        </Button>
-                      )}
-                    </div>
-                    {bestGlobalCards.length > 0 && (
-                      <p className="text-[11px] text-neutral-400">
-                        {bestGlobalCards.length} more global option{bestGlobalCards.length === 1 ? '' : 's'} in Best Matches above.
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs text-neutral-500">
-                Loaded {universityCards.length} unique live record{universityCards.length === 1 ? '' : 's'}
-                {university.total > universityCards.length && ` of ${university.total} reported`}
-                {university.pagesLoaded > 0 && ` · ${university.pagesLoaded} page${university.pagesLoaded === 1 ? '' : 's'} fetched`}
-                {university.updatedAt && ` · updated ${new Date(university.updatedAt).toLocaleString()}`}
-              </p>
-              <div className="flex items-center gap-2">
-                {university.loading && <span className="text-xs text-neutral-400">Refreshing catalogue…</span>}
-                {compareIds.length > 0 && (
-                  <Button
-                    onClick={() => {
-                      if (onOpenCompare) onOpenCompare();
-                      else setShowComparison(true);
-                    }}
-                    disabled={compareIds.length < 2}
-                    className="gap-1.5"
-                  >
-                    Compare selected ({compareIds.length})
-                  </Button>
-                )}
-              </div>
-            </div>
-            {compareIds.length > 0 && (
-              <p className="flex items-center gap-2 text-[11px] text-neutral-400">
-                <span>{compareIds.length} of 3 selected for comparison.</span>
-                <button type="button" onClick={onClearCompare} className="font-medium text-neutral-500 underline hover:text-indigo-600">
-                  Clear selection
-                </button>
-              </p>
-            )}
-            </>
-            ) : (
-            <>
-            {/* Free view: three full live matches, then the promotional fourth card. */}
+            {/* Free view: the first three full live meets, no locked teaser. */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-neutral-800">Your first three matches</h3>
                   <p className="text-[11px] text-neutral-500">
                     Three live {university.source || 'MeetUniversity'} matches for {profile.level || 'your level'} ·{' '}
-                    {profile.course || 'your course'}. The rest of the catalogue unlocks with the ₹9 Stage 1 offer.
+                    {profile.course || 'your course'}.
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                   Showing {freeMatchCards.length} of {universityCards.length} loaded
                 </span>
               </div>
-              {renderUniversityCards(
-                freeMatchCards,
-                <StageOneMoreMatchesCard onUnlock={onRequestUnlock} />,
-              )}
+              {renderUniversityCards(freeMatchCards)}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
                 <p className="text-xs text-neutral-500">
                   Loaded {universityCards.length} live record{universityCards.length === 1 ? '' : 's'}
@@ -933,15 +661,11 @@ export function CounsellingResults({
                 </div>
               )}
             </div>
-            </>
-            )}
           </>
         )}
       </section>
 
-      {afterUniversities}
-
-      {/* Scholarship recommendations — always free, never behind the unlock */}
+        {/* Scholarship recommendations — always free, after the matches */}
       <section aria-labelledby="scholarship-recommendations-heading" className="space-y-3">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>

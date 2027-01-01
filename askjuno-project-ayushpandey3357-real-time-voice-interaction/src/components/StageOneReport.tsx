@@ -9,33 +9,21 @@
 //
 // These cards frame that surface:
 //   · what the student is looking at, and how far to trust it
-//   · the ₹9 proposed Stage 1 offer, with an unlock CTA that explains that
-//     payment is not connected (no charge, no entitlement, no success claim)
-//   · the complimentary Country Guidance Webinar
 //   · the next stage (Evaluate) with a real navigation action
+//
+// There is no paid unlock: the three matches and the scholarship
+// recommendations are the whole Stage 1 report, and nothing is gated.
 // ============================================================================
 
-import { ArrowRight, GraduationCap, Info, Lock, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, Info, ShieldCheck, Sparkles } from 'lucide-react';
 import { Badge, Button, Card } from './ui';
 import { PROVIDER_DATA_NOTE } from '../lib/provenance';
-import {
-  COUNTRY_WEBINAR,
-  getStage,
-  PROPOSED_PRICE_NOTE,
-} from '../lib/threeStageJourney.ts';
-import { PriceTag } from './journey/primitives.tsx';
+import { getStage } from '../lib/threeStageJourney.ts';
 
 const REPORT_POINTS = [
   'Matches are checked against live MeetUniversity and Scholarship Engine records — not an admission decision, and not a guarantee of a place, a fee or a deadline.',
   'Tuition, costs and application timing appear only where the provider publishes them. Anything missing stays marked as unavailable instead of being estimated.',
   'Eligibility gaps are shown as gaps so you know what to confirm with the university before you apply.',
-] as const;
-
-const REPORT_CONTENTS = [
-  'Complete university and programme matches for your profile',
-  'Indicative tuition and cost comparison where providers publish fees',
-  'Eligibility indicators and the information each university still needs',
-  'Intake and application timing where available',
 ] as const;
 
 export function StageOneReportIntro() {
@@ -62,126 +50,6 @@ export function StageOneReportIntro() {
       <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-neutral-500">
         <Info className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
         <span>{PROVIDER_DATA_NOTE}</span>
-      </p>
-    </Card>
-  );
-}
-
-/**
- * The fourth card in the free match list. It is a promotional unlock, not a
- * university: it carries no university name, city, fee or ranking, and it never
- * renders records from the MeetUniversity catalogue.
- */
-export function StageOneMoreMatchesCard({ onUnlock }: { onUnlock?: () => void }) {
-  const stage = getStage('discover');
-  return (
-    <Card
-      id="more-university-matches"
-      className="flex h-full min-w-0 flex-col justify-between gap-3 border-dashed border-indigo-200 bg-indigo-50/50 p-4"
-    >
-      <div>
-        <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-600">
-          <Lock className="size-3" aria-hidden="true" /> Locked · Stage 1 unlock
-        </p>
-        <h3 className="mt-1 text-base font-semibold text-neutral-900">250+ More University Matches</h3>
-        <p className="mt-1 text-xs leading-relaxed text-neutral-600">
-          Unlock access to more university recommendations and explore additional opportunities.
-        </p>
-      </div>
-      {/* Locked placeholder rows — pure UI, no university data behind them. */}
-      <div className="space-y-1.5" aria-hidden="true">
-        {[0, 1, 2].map((slot) => (
-          <div
-            key={slot}
-            className="flex items-center gap-2 rounded-lg border border-dashed border-indigo-200 bg-white/60 px-2 py-2"
-          >
-            <Lock className="size-3 shrink-0 text-indigo-300" />
-            <span className="h-1.5 flex-1 rounded-full bg-indigo-100" />
-            <span className="h-1.5 w-8 rounded-full bg-indigo-100/70" />
-          </div>
-        ))}
-      </div>
-      <div className="space-y-2">
-        <Button onClick={onUnlock} className="w-full gap-1.5">
-          <Lock className="size-3.5" aria-hidden="true" /> Unlock for {stage.price.display}
-        </Button>
-        <p className="text-[10px] leading-relaxed text-neutral-500">
-          Promotional preview. The exact number of additional matches depends on your profile, and no extra records
-          are loaded from MeetUniversity until the unlock is available.
-        </p>
-      </div>
-    </Card>
-  );
-}
-
-/** The ₹9 Stage 1 offer, presented only. */
-export function StageOneOffer({ onUnlock }: { onUnlock: () => void }) {
-  const stage = getStage('discover');
-  return (
-    <Card id="stage-one-offer" className="p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600">
-            Stage 1 offer · proposed
-          </p>
-          <h2 className="mt-1 font-serif text-2xl leading-tight text-neutral-900">
-            Unlock 250+ more university matches
-          </h2>
-        </div>
-        <div className="shrink-0">
-          <PriceTag price={stage.price} />
-        </div>
-      </div>
-
-      <ul className="mt-3 grid gap-1.5 sm:grid-cols-2">
-        {REPORT_CONTENTS.map((item) => (
-          <li key={item} className="flex items-start gap-2 text-sm leading-relaxed text-neutral-700">
-            <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-indigo-500" aria-hidden="true" />
-            <span>{item}</span>
-          </li>
-        ))}
-      </ul>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button onClick={onUnlock} className="gap-1.5">
-          <Lock className="size-3.5" aria-hidden="true" /> Unlock for {stage.price.display}
-        </Button>
-        <Badge tone="amber">Payment not connected</Badge>
-      </div>
-
-      <p className="mt-3 text-[11px] leading-relaxed text-neutral-500">
-        The ₹9 unlock releases the rest of the MeetUniversity matches for your profile. No payment provider is
-        connected in this build, so nothing is charged, no entitlement is created and the extra matches stay locked.{' '}
-        {PROPOSED_PRICE_NOTE}
-      </p>
-    </Card>
-  );
-}
-
-/** Complimentary Country Guidance Webinar. */
-export function StageOneWebinar({ onRegister }: { onRegister: () => void }) {
-  return (
-    <Card id="stage-one-webinar" className="p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600">
-            Included with the unlock · complimentary
-          </p>
-          <h2 className="mt-1 font-serif text-xl leading-tight text-neutral-900">{COUNTRY_WEBINAR.title}</h2>
-          <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-neutral-600">
-            {COUNTRY_WEBINAR.description}
-          </p>
-        </div>
-        <Badge tone="indigo">No cost</Badge>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button variant="secondary" onClick={onRegister} className="gap-1.5">
-          <GraduationCap className="size-3.5" aria-hidden="true" /> Reserve a webinar seat
-        </Button>
-        <span className="text-[11px] text-neutral-500">{COUNTRY_WEBINAR.format}</span>
-      </div>
-      <p className="mt-2 text-[11px] leading-relaxed text-neutral-500">
-        No separate charge — the webinar is included with the ₹9 Stage 1 unlock. {COUNTRY_WEBINAR.note}
       </p>
     </Card>
   );

@@ -81,12 +81,11 @@ import {
   threeStageJourneyEnabled,
   writeJourneyVariant,
 } from '../lib/journeyVariant';
-import { StageOneNextSteps, StageOneOffer, StageOneWebinar } from './StageOneReport';
+import { StageOneNextSteps } from './StageOneReport';
 import { StageProgressPanel } from './journey/StageProgressPanel';
 import { journeyTimeline } from '../lib/journeyTimeline';
 import { HOW_MATCHING_WORKS_TITLE, planSectionProgress } from '../lib/planSections';
 import { PlanSummarySection } from './journey/PlanSummarySection';
-import { readVerifiedStageOneUnlock } from '../lib/stageOneUnlock';
 import {
   journeyStatuses,
   readStageThreeDraft,
@@ -346,10 +345,6 @@ export function ConversationalCounsellor({
   // be shown. A saved `completed` flag can belong to an older question set; the
   // stale summary above it must not survive while the plan is incomplete.
   const planComplete = activeStep === null;
-  // Paid Stage 1 content (the extra matches and the webinar) needs a payment the
-  // backend has confirmed. No payment integration exists, so this stays false and
-  // neither the unlock nor the webinar can appear from a click or a dismissed dialog.
-  const stageOneUnlocked = readVerifiedStageOneUnlock();
   const sectionProgress = useMemo(() => planSectionProgress(plan, profile), [plan, profile]);
   const timeline = useMemo(
     () => journeyTimeline(plan, profile, { variant: journeyVariant, activeStepId: activeStep?.id ?? null }),
@@ -844,15 +839,6 @@ export function ConversationalCounsellor({
     ]);
   }, [plan, profile, journeyVariant, editingStepId]);
 
-  // The fourth match card opens the ₹9 step: bring it into view and focus its CTA.
-  const focusUnlockStep = useCallback(() => {
-    const step = document.getElementById('stage-one-offer');
-    if (!step) return;
-    step.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    const cta = step.querySelector<HTMLButtonElement>('button');
-    window.setTimeout(() => cta?.focus({ preventScroll: true }), 80);
-  }, []);
-
   const startOver = useCallback(() => {
     if (!window.confirm('Clear your answers and start the conversation again? Your saved colleges stay saved.')) return;
     const fresh = emptyCounsellingProfile();
@@ -1085,7 +1071,7 @@ export function ConversationalCounsellor({
 
       {(!threeStage || journeyTab === 'discover') && (
       <>
-      <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[18.5rem_minmax(0,1fr)]">
+      <div className="grid items-start gap-5 lg:grid-cols-[13.5rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)]">
         {/* Plan summary panel — left column */}
         <aside
           aria-labelledby="plan-summary-heading"
@@ -1214,7 +1200,7 @@ export function ConversationalCounsellor({
 
           {/* Chat on the left, the progress panel on the far right. Below lg the
               panel sits under the conversation so the chat keeps the full width. */}
-          <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_14rem] xl:grid-cols-[minmax(0,1fr)_15.5rem]">
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_14rem] xl:grid-cols-[minmax(0,1fr)_15.5rem]">
           <div className="min-w-0">
           {/* Chat transcript + composer: one conversation for typing and speaking.
               Once the plan is ready the transcript folds into a compact
@@ -1367,10 +1353,46 @@ export function ConversationalCounsellor({
               disabled={!activeStep}
               disabledHint={
                 planComplete
-                  ? 'Your plan is complete — review your recommendations below.'
+                  ? 'Your plan is complete — your matches are below.'
                   : 'Juno is preparing the next question…'
               }
             />
+
+            {/* The Stage 1 report lives inside the conversation dashboard: the
+                first three live university matches, then the always-free
+                scholarship recommendations, then the Stage 2 hand-off. */}
+            {planComplete && (
+              <div
+                id="counselling-results"
+                className="scroll-mt-20 space-y-4 border-t border-neutral-100 bg-neutral-50/50 px-4 py-4 sm:px-5"
+              >
+                <CounsellingResults
+                  profile={profile}
+                  role={role}
+                  mode={mode}
+                  saved={saved}
+                  onToggleSave={(college) => void toggleSave(college)}
+                  compareIds={compareIds}
+                  onToggleCompare={toggleCompare}
+                  onClearCompare={() => setCompareIds([])}
+                  compareColleges={compareColleges}
+                  onStartSignup={mode === 'guest' ? startSignup : undefined}
+                  onEditAnswer={beginEdit}
+                  onRecommendationsLoaded={handleRecommendationsLoaded}
+                  onOpenCompare={onOpenCompare ? openCompare : undefined}
+                  onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
+                  onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
+                />
+                {journeyVariant === 'discover' && (
+                  <StageOneNextSteps
+                    stageTwoAvailable={threeStage}
+                    onOpenStage={threeStage ? () => setJourneyTab('evaluate') : undefined}
+                    onNavigate={onNavigate}
+                    onSavePlan={onSignupReady ? startSignup : undefined}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           {/* Bottom actions */}
@@ -1411,78 +1433,6 @@ export function ConversationalCounsellor({
         </section>
       </div>
 
-      {planComplete && (
-        <div id="counselling-results" className="mt-5 scroll-mt-20 space-y-4">
-          <CounsellingResults
-            profile={profile}
-            role={role}
-            mode={mode}
-            // Only a verified payment confirmation can unlock the paid content.
-            matchesUnlocked={stageOneUnlocked}
-            onRequestUnlock={focusUnlockStep}
-            afterUniversities={
-              journeyVariant === 'discover' ? (
-                <div className="space-y-4">
-                  {/* The offer step only exists while the unlock is still unpaid. */}
-                  {!stageOneUnlocked && (
-                  <StageOneOffer
-                    onUnlock={() =>
-                      setPendingAction({
-                        title: 'Payment is not connected',
-                        description:
-                          'This build has no payment gateway and no order flow, so the ₹9 unlock cannot be completed here. Nothing has been charged, and no extra university records or webinar seat have been unlocked.',
-                        points: [
-                          'The ₹9 price is a proposal for review, not a live offer.',
-                          'Your three free matches and the scholarship recommendations stay available without any payment.',
-                          'No entitlement, receipt or paid access is created.',
-                        ],
-                        footnote: 'When a payment service is approved, this button becomes the unlock step.',
-                      })
-                    }
-                  />
-                  )}
-                  {stageOneUnlocked && (
-                  <StageOneWebinar
-                    onRegister={() =>
-                      setPendingAction({
-                        title: 'Webinar registration is not connected',
-                        description:
-                          'The complimentary Country Guidance Webinar is part of the ₹9 unlock, but registration needs a scheduling service that is not connected in this build.',
-                        points: [
-                          'No seat is reserved and no email is sent.',
-                          'Nothing is charged — the webinar is complimentary with the unlock.',
-                        ],
-                        footnote: 'Once registration is connected, the invitation and joining link will arrive by email.',
-                      })
-                    }
-                  />
-                  )}
-                </div>
-              ) : undefined
-            }
-            saved={saved}
-            onToggleSave={(college) => void toggleSave(college)}
-            compareIds={compareIds}
-            onToggleCompare={toggleCompare}
-            onClearCompare={() => setCompareIds([])}
-            compareColleges={compareColleges}
-            onStartSignup={mode === 'guest' ? startSignup : undefined}
-            onEditAnswer={beginEdit}
-            onRecommendationsLoaded={handleRecommendationsLoaded}
-            onOpenCompare={onOpenCompare ? openCompare : undefined}
-            onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
-            onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
-          />
-          {journeyVariant === 'discover' && (
-            <StageOneNextSteps
-              stageTwoAvailable={threeStage}
-              onOpenStage={threeStage ? () => setJourneyTab('evaluate') : undefined}
-              onNavigate={onNavigate}
-              onSavePlan={onSignupReady ? startSignup : undefined}
-            />
-          )}
-        </div>
-      )}
       </>
       )}
 
