@@ -141,13 +141,30 @@ test('the chat renders the active question, its selectable options and progress'
     const counsellingPosition = html.indexOf('Ask Juno counselling');
     assert.ok(summaryPosition >= 0 && summaryPosition < counsellingPosition, 'summary panel precedes counselling panel in the document');
     assert.match(html, /lg:grid-cols-\[17rem_minmax\(0,1fr\)\] xl:grid-cols-\[18\.5rem_minmax\(0,1fr\)\]/);
-    // The summary rail is an accordion that starts fully collapsed: the header
-    // button owns the toggle, and the body is `hidden` (display:none) so its
-    // sections, edit controls and spacing are removed from the layout entirely.
-    assert.match(html, /<button type="button" aria-expanded="false" aria-controls="plan-summary-body"/);
-    assert.match(html, /<div id="plan-summary-body" hidden=""/);
+    // The panel itself is always open — it is not a disclosure — so the header
+    // and all seven section headings are on screen from the first render, even
+    // though every individual section starts collapsed.
+    assert.doesNotMatch(html, /aria-controls="plan-summary-body"/);
+    assert.match(html, /<div id="plan-summary-body"/);
+    assert.doesNotMatch(html, /id="plan-summary-body" hidden/);
     assert.doesNotMatch(html, /grid-rows-\[0fr\]/);
-    // The existing content is still rendered for the expanded state.
+    for (const [index, title] of [
+      'About you',
+      'Study plans',
+      'Academics',
+      'English proficiency',
+      'Budget and funding',
+      'Priorities',
+      'How matching works',
+    ].entries()) {
+      assert.match(html, new RegExp(`aria-expanded="false" aria-controls="plan-summary-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}"`));
+      assert.ok(
+        html.indexOf(title) > html.indexOf('Edit any earlier answer.'),
+        `${title} is listed under the card intro`,
+      );
+      assert.ok(index >= 0);
+    }
+    assert.equal(html.match(/aria-expanded="false" aria-controls="plan-summary-/g)?.length, 7);
     assert.match(html, /Edit any earlier answer\./);
     assert.match(html, /How matching works/);
     assert.match(html, /\d+ of \d+ answered/);
@@ -238,9 +255,10 @@ test('a ready plan folds the transcript into a collapsed "Your conversation" acc
     assert.match(html, /Abroad/);
     // Editing an earlier answer stays available from the preserved transcript.
     assert.match(html, /Edit answer: /);
-    // The plan summary rail stays collapsed and the results region is rendered
-    // behind the folded conversation.
-    assert.match(html, /aria-expanded="false" aria-controls="plan-summary-body"/);
+    // The plan summary panel stays open with its seven headings visible; only
+    // the conversation above it is folded.
+    assert.match(html, /<div id="plan-summary-body"/);
+    assert.doesNotMatch(html, /aria-controls="plan-summary-body"/);
     assert.match(html, /id="counselling-results"/);
   } finally {
     if (original === undefined) {

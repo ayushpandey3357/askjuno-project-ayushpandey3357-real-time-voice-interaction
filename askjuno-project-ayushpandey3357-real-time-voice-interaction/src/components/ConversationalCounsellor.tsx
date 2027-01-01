@@ -302,7 +302,6 @@ export function ConversationalCounsellor({
   );
   // The whole "Your plan so far" rail starts collapsed so the counselling panel
   // keeps the focus; the sections inside keep their own accordion state.
-  const [summaryOpen, setSummaryOpen] = useState(false);
   const chatRef = useRef<HTMLDivElement | null>(null);
   // Scrolling is contained in the transcript. The page itself must never move
   // when an answer is submitted and the next question appears, so the transcript
@@ -1021,7 +1020,6 @@ export function ConversationalCounsellor({
     };
   }, [mode, user]);
 
-  const toggleSummaryPanel = useCallback(() => setSummaryOpen((open) => !open), []);
   const toggleConversation = useCallback(() => setConversationOpen((open) => !open), []);
 
   const toggleSummarySection = useCallback((title: string) => {
@@ -1096,35 +1094,19 @@ export function ConversationalCounsellor({
           {/* `p-0!` because Card ships `p-5` and both utilities appear in the
               stylesheet; the important flag keeps the accordion edge-to-edge. */}
           <Card className="overflow-hidden p-0!">
-            <h2 id="plan-summary-heading" className="m-0">
-              <button
-                type="button"
-                onClick={toggleSummaryPanel}
-                aria-expanded={summaryOpen}
-                aria-controls={SUMMARY_BODY_ID}
-                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300"
-              >
-                <ClipboardList className="size-4 shrink-0 text-indigo-500" aria-hidden="true" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-neutral-800">Your plan so far</span>
-                  <span className="block text-[11px] text-neutral-500">
-                    {sectionProgress.answered} of {sectionProgress.total} answered
-                  </span>
+            {/* The panel itself is never folded: the header and the seven section
+                headings are always on screen. Only the individual sections open. */}
+            <h2 id="plan-summary-heading" className="m-0 flex items-center gap-2.5 px-3.5 py-3">
+              <ClipboardList className="size-4 shrink-0 text-indigo-500" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-neutral-800">Your plan so far</span>
+                <span className="block text-[11px] text-neutral-500">
+                  {sectionProgress.answered} of {sectionProgress.total} answered
                 </span>
-                <ChevronDown
-                  className={`size-4 shrink-0 text-neutral-400 transition-transform duration-200 ${
-                    summaryOpen ? 'rotate-180' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
+              </span>
             </h2>
-            {/* Collapsed state removes the body from layout entirely (`hidden`
-                maps to display:none) so the closed accordion is exactly one header
-                row in every browser — no clipped-but-laid-out content, no gap. */}
             <div
               id={SUMMARY_BODY_ID}
-              hidden={!summaryOpen}
               className="border-t border-neutral-100 px-3.5 pb-3 pt-2.5 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-contain"
             >
               <p className="px-1 text-[11px] text-neutral-500">Edit any earlier answer.</p>
