@@ -627,16 +627,61 @@ test('the results page renders the university matches and both loading sections 
   assert.ok(html.indexOf('Your university matches') < html.indexOf('Scholarship recommendations'));
 });
 
-test('Stage 1 has no paid unlock: no offer card, teaser card or webinar gate', async () => {
+test('the ₹9 Stage 1 unlock can never be granted from the browser', async () => {
+  const { readVerifiedStageOneUnlock } = await import('../src/lib/stageOneUnlock.ts');
+  // No payment provider, order flow or entitlement API is connected, so there is
+  // no verified confirmation to read and the paid content stays locked.
+  assert.equal(readVerifiedStageOneUnlock(), false);
+});
+
+test('the fourth match card is a promotional unlock, not a university', async () => {
   const stageOne = await vite.ssrLoadModule('/src/components/StageOneReport.tsx');
-  // The whole proposed unlock surface is gone, not merely hidden.
-  assert.equal('StageOneOffer' in stageOne, false);
-  assert.equal('StageOneMoreMatchesCard' in stageOne, false);
-  assert.equal('StageOneWebinar' in stageOne, false);
-  const handoff = renderToStaticMarkup(createElement(stageOne.StageOneNextSteps, { stageTwoAvailable: true }));
-  assert.doesNotMatch(handoff, /₹9/);
-  assert.doesNotMatch(handoff, /Unlock for|Stage 1 offer|Payment not connected/);
-  assert.match(handoff, /Stage 2 — Evaluate/);
+  const card = renderToStaticMarkup(createElement(stageOne.StageOneMoreMatchesCard, { onUnlock: () => {} }));
+  assert.match(card, /id="more-university-matches"/);
+  assert.match(card, /250\+ More University Matches/);
+  assert.match(card, /Additional university and programme matches are available for your profile\./);
+  assert.match(card, /Unlock for ₹9/);
+  assert.match(card, /Locked/);
+  // It is not a fabricated university record: no location, fee, ranking or fit score.
+  assert.doesNotMatch(card, /preference fit|Rank |TUITION|\/year|Eligibility/);
+  assert.match(card, /Promotional preview\./);
+  // The card itself is the button that opens the unlock step.
+  assert.match(card, /^<button[^>]*id="more-university-matches"[^>]*type="button"/);
+  assert.doesNotMatch(card, /<button[^>]*>[^<]*<button/);
+});
+
+test('the ₹9 unlock dialog shows the price, the benefits and no payment claim', async () => {
+  const stageOne = await vite.ssrLoadModule('/src/components/StageOneReport.tsx');
+  const dialog = renderToStaticMarkup(
+    createElement(stageOne.StageOneUnlockDialog, { open: true, onClose: () => {}, onProceed: () => {} }),
+  );
+  assert.match(dialog, /role="dialog"/);
+  assert.match(dialog, /aria-modal="true"/);
+  assert.match(dialog, /Unlock 250\+ more university matches/);
+  assert.match(dialog, /₹9/);
+  assert.match(dialog, /Continue to pay ₹9/);
+  assert.match(dialog, /Not now/);
+  assert.match(dialog, /complimentary Country Guidance Webinar/);
+  // Presentation only: no success, charge or entitlement is claimed.
+  assert.match(dialog, /No payment provider is connected/i);
+  assert.doesNotMatch(dialog, /payment (successful|complete|received)|already paid|unlocked successfully/i);
+  assert.doesNotMatch(dialog, /seat (reserved|confirmed)|booking confirmed/i);
+
+  const closed = renderToStaticMarkup(
+    createElement(stageOne.StageOneUnlockDialog, { open: false, onClose: () => {}, onProceed: () => {} }),
+  );
+  assert.equal(closed, '');
+});
+
+test('the complimentary webinar card claims no reservation', async () => {
+  const stageOne = await vite.ssrLoadModule('/src/components/StageOneReport.tsx');
+  const webinar = renderToStaticMarkup(createElement(stageOne.StageOneWebinar, { onRegister: () => {} }));
+  assert.match(webinar, /id="stage-one-webinar"/);
+  assert.match(webinar, /Complimentary Country Guidance Webinar/);
+  assert.match(webinar, /No cost/);
+  assert.match(webinar, /Reserve a webinar seat/);
+  assert.match(webinar, /complimentary/i);
+  assert.doesNotMatch(webinar, /registration (confirmed|complete)|seat (reserved|confirmed)/i);
 });
 
 test('a live scholarship row renders every required card field', async () => {
@@ -1008,15 +1053,13 @@ test('a completed Stage 1 plan renders the matches and scholarships inside the c
     assert.match(html, /Your university matches/);
     assert.match(html, /Loading live university recommendations from MeetUniversity/);
     assert.match(html, /Scholarship recommendations/);
-    assert.doesNotMatch(html, /Unlock for ₹9/);
-    assert.doesNotMatch(html, /Payment not connected/);
-    assert.doesNotMatch(html, /Stage 1 offer/);
-    assert.doesNotMatch(html, /id="stage-one-offer"/);
-    assert.doesNotMatch(html, /id="more-university-matches"/);
-    assert.doesNotMatch(html, /250\+ More University Matches/);
+    // No payment is connected, so nothing paid renders: no webinar, no dialog
+    // and no payment claim. (The fourth unlock card renders with live match data.)
     assert.doesNotMatch(html, /Country Guidance Webinar/);
     assert.doesNotMatch(html, /Reserve a webinar seat/);
     assert.doesNotMatch(html, /id="stage-one-webinar"/);
+    assert.doesNotMatch(html, /role="dialog"/);
+    assert.doesNotMatch(html, /payment (successful|complete|received)|already paid|unlocked successfully/i);
     assert.match(html, /Stage 2 — Evaluate/);
     assert.match(html, /₹1,999/);
     assert.match(html, /Open Stage 2 · Evaluate/);

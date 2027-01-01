@@ -43,6 +43,7 @@ import {
   type ScholarshipViewState,
 } from '../lib/scholarshipService';
 import { PROVIDER_DATA_NOTE } from '../lib/provenance';
+import { StageOneMoreMatchesCard } from './StageOneReport';
 import type { AudienceRole } from '../lib/roles';
 import type { College, StudentProfile } from '../types';
 import {
@@ -307,6 +308,8 @@ export function CounsellingResults({
   onOpenCompare,
   onOpenColleges,
   onOpenScholarships,
+  matchesUnlocked = false,
+  onRequestUnlock,
 }: {
   profile: StudentProfile;
   role: AudienceRole;
@@ -323,6 +326,14 @@ export function CounsellingResults({
   onOpenCompare?: () => void;
   onOpenColleges?: () => void;
   onOpenScholarships?: () => void;
+  /**
+   * True only when a payments backend has confirmed the ₹9 Stage 1 unlock. This
+   * build has no payment provider, so it is always false and the dashboard shows
+   * the three free matches plus the promotional fourth card.
+   */
+  matchesUnlocked?: boolean;
+  /** Opens the ₹9 unlock step from the fourth (promotional) card. */
+  onRequestUnlock?: () => void;
 }) {
   const queryKey = `${profile.destination}|${profile.location}|${profile.level}|${profile.course}|${profile.specialization || ''}`;
   const [reloadTick, setReloadTick] = useState(0);
@@ -371,8 +382,9 @@ export function CounsellingResults({
     }));
     loadUniversityDiscovery(profile, {
       force: reloadTick > 0,
-      // Only the first three matches are shown, so one provider page is enough.
-      maxPages: 1,
+      // Three matches are free, so only the first provider page is fetched. The
+      // extra matches are loaded after a confirmed unlock.
+      maxPages: matchesUnlocked ? undefined : 1,
       onProgress: (result) => {
         if (cancelled || result.items.length === 0) return;
         // Keep the first paint cheap: the full result may contain thousands of
@@ -424,7 +436,7 @@ export function CounsellingResults({
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, reloadTick]);
+  }, [queryKey, reloadTick, matchesUnlocked]);
 
   useEffect(() => {
     // Use the module cache when it has data. A forced refresh on every mount
@@ -528,15 +540,16 @@ export function CounsellingResults({
 
   const preferredCards = universitySections.preferred;
   const globalCards = universitySections.global;
-  // Ranked order across the existing groups, capped at the three free cards.
-  const freeMatchCards = (() => {
+  // Ranked order across the existing groups: capped at the three free cards
+  // until the unlock is confirmed, then every loaded match is shown.
+  const matchCards = (() => {
     const seen = new Set<string>();
     const ordered: UniversityCardModel[] = [];
     for (const card of [...universitySections.bestMatches, ...preferredCards, ...globalCards]) {
       if (seen.has(card.college.id)) continue;
       seen.add(card.college.id);
       ordered.push(card);
-      if (ordered.length === FREE_UNIVERSITY_CARDS) break;
+      if (!matchesUnlocked && ordered.length === FREE_UNIVERSITY_CARDS) break;
     }
     return ordered;
   })();
@@ -620,21 +633,27 @@ export function CounsellingResults({
               </div>
             )}
 
-            {/* Free view: the first three full live meets, no locked teaser. */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-neutral-800">Your first three matches</h3>
+                  <h3 className="text-sm font-semibold text-neutral-800">
+                    {matchesUnlocked ? 'All your university matches' : 'Your first three matches'}
+                  </h3>
                   <p className="text-[11px] text-neutral-500">
-                    Three live {university.source || 'MeetUniversity'} matches for {profile.level || 'your level'} ·{' '}
-                    {profile.course || 'your course'}.
+                    {matchesUnlocked
+                      ? `Every live ${university.source || 'MeetUniversity'} match loaded for `
+                      : `Three live ${university.source || 'MeetUniversity'} matches for `}
+                    {profile.level || 'your level'} · {profile.course || 'your course'}.
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                  Showing {freeMatchCards.length} of {universityCards.length} loaded
+                  Showing {matchCards.length} of {universityCards.length} loaded
                 </span>
               </div>
-              {renderUniversityCards(freeMatchCards)}
+              {renderUniversityCards(
+                matchCards,
+                matchesUnlocked ? undefined : <StageOneMoreMatchesCard onUnlock={onRequestUnlock} />,
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3">
                 <p className="text-xs text-neutral-500">
                   Loaded {universityCards.length} live record{universityCards.length === 1 ? '' : 's'}

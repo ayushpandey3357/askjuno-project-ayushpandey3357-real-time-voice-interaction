@@ -81,11 +81,12 @@ import {
   threeStageJourneyEnabled,
   writeJourneyVariant,
 } from '../lib/journeyVariant';
-import { StageOneNextSteps } from './StageOneReport';
+import { StageOneNextSteps, StageOneUnlockDialog, StageOneWebinar } from './StageOneReport';
 import { StageProgressPanel } from './journey/StageProgressPanel';
 import { journeyTimeline } from '../lib/journeyTimeline';
 import { HOW_MATCHING_WORKS_TITLE, planSectionProgress } from '../lib/planSections';
 import { PlanSummarySection } from './journey/PlanSummarySection';
+import { readVerifiedStageOneUnlock } from '../lib/stageOneUnlock';
 import {
   journeyStatuses,
   readStageThreeDraft,
@@ -345,6 +346,11 @@ export function ConversationalCounsellor({
   // be shown. A saved `completed` flag can belong to an older question set; the
   // stale summary above it must not survive while the plan is incomplete.
   const planComplete = activeStep === null;
+  // The ₹9 Stage 1 unlock and the webinar it includes need a payment a backend
+  // has confirmed. No payment provider is connected in this build, so this stays
+  // false and the extra matches and the webinar can never appear from a click.
+  const stageOneUnlocked = readVerifiedStageOneUnlock();
+  const [unlockDialogOpen, setUnlockDialogOpen] = useState(false);
   const sectionProgress = useMemo(() => planSectionProgress(plan, profile), [plan, profile]);
   const timeline = useMemo(
     () => journeyTimeline(plan, profile, { variant: journeyVariant, activeStepId: activeStep?.id ?? null }),
@@ -1382,7 +1388,25 @@ export function ConversationalCounsellor({
                   onOpenCompare={onOpenCompare ? openCompare : undefined}
                   onOpenColleges={onNavigate ? () => onNavigate('colleges') : undefined}
                   onOpenScholarships={onNavigate ? () => onNavigate('scholarships') : undefined}
+                  matchesUnlocked={stageOneUnlocked}
+                  onRequestUnlock={() => setUnlockDialogOpen(true)}
                 />
+                {stageOneUnlocked && journeyVariant === 'discover' && (
+                  <StageOneWebinar
+                    onRegister={() =>
+                      setPendingAction({
+                        title: 'Webinar registration is not connected',
+                        description:
+                          'The unlock is confirmed, so the complimentary Country Guidance Webinar is included — but registration needs a scheduling service that is not connected in this build.',
+                        points: [
+                          'No seat is reserved and no email is sent.',
+                          'Nothing extra is charged: the webinar is included with the ₹9 unlock.',
+                        ],
+                        footnote: 'Once registration is connected, the invitation and joining link arrive by email.',
+                      })
+                    }
+                  />
+                )}
                 {journeyVariant === 'discover' && (
                   <StageOneNextSteps
                     stageTwoAvailable={threeStage}
@@ -1435,6 +1459,25 @@ export function ConversationalCounsellor({
 
       </>
       )}
+
+      <StageOneUnlockDialog
+        open={unlockDialogOpen && !stageOneUnlocked}
+        onClose={() => setUnlockDialogOpen(false)}
+        onProceed={() => {
+          setUnlockDialogOpen(false);
+          setPendingAction({
+            title: 'Payment is not connected',
+            description:
+              'This build has no payment gateway and no order flow, so the ₹9 unlock cannot be completed here. Nothing has been charged, and no extra university records or webinar seat have been unlocked.',
+            points: [
+              'The ₹9 price is a proposal for review, not a live charge.',
+              'Your three matches and the scholarship recommendations stay available without any payment.',
+              'No entitlement, receipt or paid access is created.',
+            ],
+            footnote: 'When a payment service is approved and connected, this button becomes the payment step.',
+          });
+        }}
+      />
 
       <PendingActionDialog
         open={Boolean(pendingAction)}
